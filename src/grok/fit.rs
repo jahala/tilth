@@ -384,7 +384,8 @@ pub(super) mod tests {
                     "> ambiguous",
                     "## doc",
                     "not parsed",
-                    "matched by the name",
+                    "> By name:",
+                    "> 7 calls of `f` left out:",
                     "huge.rs",
                 ] {
                     assert!(out.contains(note), "{budget}: no {note:?} in {out}");

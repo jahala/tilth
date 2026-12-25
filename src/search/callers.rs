@@ -548,8 +548,8 @@ fn path_depth(path: &Path, scope: &Path) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::format::calls_by_name_note;
     use crate::budget::DEFAULT_BUDGET;
+    use crate::format::{calls_by_name_note, elsewhere_note};
     use crate::search::{window, Door, Find, Names};
     use std::fmt::Write as _;
     use tilth_core::program::cache::OutlineCache;
@@ -1029,7 +1029,7 @@ mod tests {
                 out.contains("engine.go:8 [caller: Engine.ServeHTTP]"),
                 "{out}"
             );
-            assert!(out.contains("matched by the name `handle`"), "{out}");
+            assert!(out.contains(&calls_by_name_note("handle")), "{out}");
         }
         let multi = callers_of(
             "Engine.handle,ServeHTTP",
@@ -1125,5 +1125,67 @@ mod tests {
             out.contains("2 functions affected across 2 hops.\n"),
             "{out}"
         );
+    }
+
+    /// The callers of a project's own `Error`: a test file calls the
+    /// `Error` of the package it imports, which the answer leaves out and
+    /// counts, whether or not a caller is left.
+    #[test]
+    fn a_caller_search_leaves_out_and_counts_the_calls_an_import_leads_elsewhere() {
+        let dir = tempfile::tempdir().unwrap();
+        let write = |file: &str, text: &str| std::fs::write(dir.path().join(file), text).unwrap();
+        write("go.mod", "module example.com/gin\n");
+        write(
+            "errors.go",
+            "package gin\n\nfunc Error() string { return \"\" }\n",
+        );
+        write(
+            "errors_test.go",
+            "package gin\n\nimport \"github.com/a/require\"\n\n\
+             func TestError(t *testing.T) {\n\trequire.Error(t)\n\trequire.Error(t)\n}\n",
+        );
+        let callers = || {
+            callers_of(
+                "Error",
+                Walk::new(dir.path(), WalkConfig::default()),
+                0,
+                false,
+            )
+        };
+        let note = elsewhere_note(2, ["Error"]).unwrap();
+        let out = callers();
+        assert!(out.contains(&note), "{out}");
+        assert!(!out.contains("errors_test.go"), "{out}");
+
+        write("use.go", "package gin\n\nfunc use() { Error() }\n");
+        let out = callers();
+        assert!(out.contains(&format!("— 1 call site\n{note}\n")), "{out}");
+        assert!(!out.contains("errors_test.go"), "{out}");
+    }
+
+    /// The second hop takes the callers of `New`, a caller of the target,
+    /// and `errors.New()` is none of them.
+    #[test]
+    fn a_second_hop_leaves_out_and_counts_the_calls_an_import_leads_elsewhere() {
+        let dir = tempfile::tempdir().unwrap();
+        let write = |file: &str, text: &str| std::fs::write(dir.path().join(file), text).unwrap();
+        write("go.mod", "module example.com/gin\n");
+        write(
+            "gin.go",
+            "package gin\n\nfunc setup() {}\n\nfunc New() { setup() }\n\nfunc Default() { New() }\n",
+        );
+        write(
+            "fail.go",
+            "package gin\n\nimport \"errors\"\n\nfunc fail() error { return errors.New(\"x\") }\n",
+        );
+        let out = callers_of(
+            "setup",
+            Walk::new(dir.path(), WalkConfig::default()),
+            0,
+            false,
+        );
+        assert!(out.contains("2 functions affected across 2 hops."), "{out}");
+        assert!(out.contains(&elsewhere_note(1, ["New"]).unwrap()), "{out}");
+        assert!(!out.contains("fail.go"), "{out}");
     }
 }

@@ -874,8 +874,7 @@ mod tests {
     /// name, and only then.
     #[test]
     fn a_blast_says_when_its_callers_were_matched_by_name() {
-        let note =
-            "> Calls are matched by the name `default`; what each is called on is not checked.";
+        let note = calls_by_name_note("default");
         let out = blast_of_default(
             "fn main() {\n    let c = Config::default();\n    let p = Pool::default();\n}\n",
         );
@@ -888,6 +887,61 @@ mod tests {
             out.contains("default: 1 caller\n  main.rs:2  main\n"),
             "{out}"
         );
-        assert!(!out.contains("matched by the name"), "{out}");
+        assert!(!out.contains("By name:"), "{out}");
+    }
+
+    /// `context.go` imports the package whose `Default` it calls, so an edit
+    /// to this package's `Default` does not reach it. The answer says so
+    /// even where that leaves no caller at all.
+    #[test]
+    fn a_blast_leaves_out_and_counts_the_calls_an_import_leads_elsewhere() {
+        let dir = tempfile::tempdir().unwrap();
+        let write = |file: &str, text: &str| {
+            let path = dir.path().join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        };
+        write("go.mod", "module example.com/gin\n");
+        write(
+            "binding/binding.go",
+            "package binding\n\nfunc Default(m string) int { return 1 }\n",
+        );
+        write(
+            "context.go",
+            "package gin\n\nimport \"example.com/gin/binding\"\n\n\
+             func (c *Context) Bind() { binding.Default(c.m) }\n",
+        );
+        let gin = dir.path().join("gin.go");
+        std::fs::write(
+            &gin,
+            "package gin\n\nfunc Default() *Engine { return &Engine{} }\n",
+        )
+        .unwrap();
+        let blast = || {
+            blast_radius(
+                &gin,
+                "func Default(n int) *Engine",
+                "func Default() *Engine",
+                &canonical::path(dir.path()).unwrap(),
+                &tilth_core::BloomFilterCache::new(),
+                WalkConfig::default(),
+            )
+            .expect("blast radius")
+        };
+        let note = elsewhere_note(1, ["Default"]).unwrap();
+        let out = blast();
+        assert!(
+            out.contains(&format!("Default: 0 callers\n{note}\n")),
+            "{out}"
+        );
+        assert!(!out.contains("context.go"), "{out}");
+
+        write(
+            "app/main.go",
+            "package main\n\nimport \"example.com/gin\"\n\nfunc main() { gin.Default() }\n",
+        );
+        let out = blast();
+        let caller = format!("Default: 1 caller\n{note}\n  app/main.go:5  main\n");
+        assert!(out.contains(&caller), "{out}");
     }
 }

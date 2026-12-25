@@ -192,7 +192,7 @@ fn a_grok_answer_prints_the_same_after_its_checkout_is_gone() {
     for read in [
         "> ambiguous:",
         "## delegate body",
-        "matched by the name `ping`",
+        "> By name: what a call of `ping`",
         "was not searched: store/big.py",
         "scope \"clac\"",
         "left out (budget: 24000)",

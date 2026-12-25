@@ -927,6 +927,7 @@ fn collect_siblings(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::format::{calls_by_name_note, elsewhere_note};
     use std::fmt::Write as _;
     use std::io::Write;
     use tilth_core::program::fixtures::UNREAD_THEIRS_FIXTURE;
@@ -1481,7 +1482,7 @@ mod tests {
     fn print_notes_callers_matched_by_name() {
         let tmp = tempfile::tempdir().unwrap();
         fx_c(tmp.path());
-        let note = "> Calls are matched by the name `run`; what each is called on is not checked.";
+        let note = calls_by_name_note("run");
         let out = whole(&grok_fx_c(tmp.path(), "Engine::run"), tmp.path());
         assert!(
             out.contains(&format!("## callers (2)\n{note}\n  src/engine.rs\n")),
@@ -1489,7 +1490,7 @@ mod tests {
         );
         let out = whole(&grok_fx_c(tmp.path(), "step"), tmp.path());
         assert!(out.contains("## callers (1)\n  src/engine.rs\n"), "{out}");
-        assert!(!out.contains("matched by the name"), "{out}");
+        assert!(!out.contains("By name:"), "{out}");
     }
 
     /// The issue's fixture: `Engine` and `Other` both define `run`, and the
@@ -1532,27 +1533,27 @@ mod tests {
     fn print_notes_tests_matched_by_name() {
         let tmp = tempfile::tempdir().unwrap();
         engine_and_other_tests(tmp.path());
-        let note = "> Calls are matched by the name `run`; what each is called on is not checked.";
+        let note = calls_by_name_note("run");
         let out = whole(&grok_fx_c(tmp.path(), "Engine::run"), tmp.path());
         assert!(out.contains(&format!("## tests (1)\n{note}\nt ")), "{out}");
         let out = whole(&grok_fx_c(tmp.path(), "step"), tmp.path());
         assert!(out.contains("## tests (1)\ns "), "{out}");
-        assert!(!out.contains("matched by the name"), "{out}");
+        assert!(!out.contains("By name:"), "{out}");
     }
 
     /// A top-level function is called by its bare name or through its
-    /// module. `errors.New("x")` names another package's `New`, so a count
-    /// that holds it says it was matched by name; `m.Make()` from another
-    /// package names this one by its package clause, though neither the
-    /// file nor its directory is called `m`.
+    /// module. A count that holds `c.New()`, a call on a value, says it was
+    /// matched by name; `m.Make()` from another package names this one by
+    /// its package clause, though neither the file nor its directory is
+    /// called `m`.
     #[test]
     fn grok_says_when_a_top_level_functions_callers_were_matched_by_name() {
         let tmp = tempfile::tempdir().unwrap();
         write_fixture(
             tmp.path(),
             "lib/core.go",
-            "package m\n\nimport \"errors\"\n\nfunc New() int { return 1 }\n\n\
-             func use() error { return errors.New(\"x\") }\n\nfunc Make() int { return 2 }\n",
+            "package m\n\nfunc New() int { return 1 }\n\n\
+             func use(c Maker) int { return c.New() }\n\nfunc Make() int { return 2 }\n",
         );
         write_fixture(
             tmp.path(),
@@ -1572,6 +1573,47 @@ mod tests {
                 "{spec}"
             );
         }
+    }
+
+    /// `errors.New()` and `require.New()` call the `New` of the package their
+    /// file imports, so the target's lists hold neither and one line counts
+    /// both. `m.New()` is imported too, and is the target.
+    #[test]
+    fn grok_leaves_out_and_counts_the_calls_an_import_leads_elsewhere() {
+        let tmp = tempfile::tempdir().unwrap();
+        write_fixture(tmp.path(), "go.mod", "module example.com/demo\n");
+        write_fixture(
+            tmp.path(),
+            "m/core.go",
+            "package m\n\nimport \"errors\"\n\nfunc New() int { return 1 }\n\n\
+             func use() error { return errors.New(\"x\") }\n",
+        );
+        write_fixture(
+            tmp.path(),
+            "app/main.go",
+            "package main\n\nimport \"example.com/demo/m\"\n\nfunc main() { _ = m.New() }\n",
+        );
+        write_fixture(
+            tmp.path(),
+            "m/core_test.go",
+            "package m\n\nimport \"github.com/a/require\"\n\n\
+             func TestNew(t *testing.T) { require.New(t); New() }\n",
+        );
+        let result = grok_fx_c(tmp.path(), "New");
+        assert_eq!(
+            (result.total_callers, result.callers_matched_by_name),
+            (1, false)
+        );
+        assert_eq!(
+            (result.total_tests, result.tests_matched_by_name),
+            (1, false)
+        );
+        let out = whole(&result, tmp.path());
+        let note = elsewhere_note(2, ["New"]).unwrap();
+        assert!(
+            out.contains(&format!("## callers (1)\n{note}\n  app/main.go\n")),
+            "{out}"
+        );
     }
 
     /// Many callers in test files fill the tests section; the callers section
