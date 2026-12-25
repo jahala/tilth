@@ -207,6 +207,8 @@ src/
 │                    SearchResult, FacetKind, FacetTotals
 ├── format.rs        Output headers, line numbering, hashlines, the
 │                    wording several tools print
+├── folders.rs       Holds: what a folder's name says of the files below
+│                    it, for a search's ranking and the overview
 ├── strip.rs         Which lines of a source text are noise: plain
 │                    comments, debug logs, repeated blank lines
 ├── blast.rs         The callers an edit may have broken
@@ -1010,8 +1012,12 @@ named boosts and penalties add the rest:
 A `Place` is what a path says its file is: whether it is in the tests
 (`is_test_file`), and what it `Holds`. That is the first of these that fits:
 vendored code (`venv`; the walk skips the other folders of foreign code),
-documentation (`docs/`, prose), an example (`examples/`, `samples/`,
-fixtures, mocks), generated code, or the project's own code. A file in the
+documentation (`docs/`, `docs_src/`, prose), an example (`examples/`,
+`samples/`, fixtures, mocks), generated code (a `generated/` folder,
+`schema.generated.ts`, `monster_generated.h`), or the project's own code. The
+folder names are in `src/folders.rs`, which the overview reads too: its `dirs`
+line leaves out each folder named there, tooling included (`scripts/`,
+`bench/`), which a search ranks as the project's code. A file in the
 tests loses 120, unless the query asks for tests by one of its words
 (`asks_for_tests`), and what it holds costs it up to 250.
 

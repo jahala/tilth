@@ -140,6 +140,7 @@ src/
     mod.rs             run(): `tilth install <host>` adds tilth to the host's config, with one read and one write. InstallError says why it could not.
     hosts.rs           HOSTS, a row for each of the 23: where its config is (Place) and the format and key of its servers. A test holds the README's list to it.
     config.rs          with_tilth(): the text of a config with tilth's entry in it, and all its owner wrote kept (comments, key order, what they set on the entry). Reads no file.
+  folders.rs           Holds: what a folder's name says of the files below it (docs, examples, tooling, generated, vendored), for the ranking of a search and the overview's `dirs` line. A folder of tests is the library's to tell (test_dir()).
   strip.rs             Which lines of a source text are noise (plain comments, debug logs, repeated blank lines), for read and search.
   blast.rs             Blast radius: the callers of definitions touched by edits, as data (Blast), and its text. Above diff and search, whose matching and wording it uses.
   format.rs            Output formatting helpers, and the wording several tools print.
