@@ -246,6 +246,17 @@ pub(super) struct Nearer {
     pub(super) import_line: Option<u32>,
 }
 
+impl Nearer {
+    /// Its place in `known`, which it joins if it is new there.
+    fn place_in(self, known: &mut Vec<Self>) -> usize {
+        let place = known.iter().position(|one| *one == self);
+        place.unwrap_or_else(|| {
+            known.push(self);
+            known.len() - 1
+        })
+    }
+}
+
 /// What a name in a file says of the target, the surest first.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum Meaning {
@@ -691,12 +702,7 @@ impl<'t> File<'t> {
                             packages: tie.nearer.clone(),
                             import_line: line_of_import(tie),
                         };
-                        let known = nearer.iter().position(|known| *known == one);
-                        let place = known.unwrap_or(nearer.len());
-                        if place == nearer.len() {
-                            nearer.push(one);
-                        }
-                        Meaning::UnlessNearer(link, place)
+                        Meaning::UnlessNearer(link, one.place_in(&mut nearer))
                     }
                     meaning => meaning,
                 },

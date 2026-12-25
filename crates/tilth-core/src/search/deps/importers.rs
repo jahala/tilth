@@ -173,21 +173,15 @@ const DEFAULT: &str = "default";
 fn is_reached_through(text: &str, module: &str, name: &str) -> bool {
     mentions_of(text, module).any(|at| {
         let after = text[at.end..].trim_start();
-        let member = ["?.", "::", "."]
-            .iter()
-            .find_map(|on| after.strip_prefix(on));
-        match member {
-            Some(member) => {
-                let rest = member.trim_start().strip_prefix(name);
-                rest.is_some_and(|rest| !rest.starts_with(is_word_char))
-            }
-            None => {
-                let before = text[..at.start].trim_end().strip_suffix('=');
-                let names = before.and_then(|before| before.trim_end().strip_suffix('}'));
-                let names = names.and_then(|names| Some(names.rsplit_once('{')?.1));
-                names.is_some_and(|names| mentions(names.as_bytes(), name))
-            }
+        let mut dots = ["?.", "::", "."].iter();
+        if let Some(member) = dots.find_map(|dot| after.strip_prefix(dot)) {
+            let rest = member.trim_start().strip_prefix(name);
+            return rest.is_some_and(|rest| !rest.starts_with(is_word_char));
         }
+        let before = text[..at.start].trim_end().strip_suffix('=');
+        let names = before.and_then(|before| before.trim_end().strip_suffix('}'));
+        let names = names.and_then(|names| Some(names.rsplit_once('{')?.1));
+        names.is_some_and(|names| mentions(names.as_bytes(), name))
     })
 }
 
@@ -381,9 +375,11 @@ fn importer_from(file: &Path, wanted: &[Wanted<'_>], search: Search<'_>) -> Opti
         Some(read)
     })?;
     let text: Vec<&str> = content.lines().collect();
-    let uses = |module: Option<&str>, name: &str| match module {
-        Some(module) => is_reached_through(&content, module, name),
-        None => mentions(content.as_bytes(), name),
+    let uses = |module: Option<&str>, name: &str| {
+        module.map_or_else(
+            || mentions(content.as_bytes(), name),
+            |module| is_reached_through(&content, module, name),
+        )
     };
     let mut importer = Importer {
         path: file.to_path_buf(),

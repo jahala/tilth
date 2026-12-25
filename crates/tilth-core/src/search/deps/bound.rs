@@ -10,13 +10,12 @@ use tree_sitter::Node;
 
 use super::taken::is_name;
 use crate::imports::statements;
-use crate::lang::definitions::{Definition, Reader, Thing};
+use crate::lang::definitions::{Definition, Reader};
 use crate::lang::import_rules::{Binding, Members, Reference, ancestors, is_under};
 use crate::lang::table::spec;
 use crate::lang::treesitter::{FUNCTION_KINDS, declares_function, is_pattern};
 use crate::parsed::Parsed;
 use crate::source::mentions_of;
-use crate::types::Lang;
 
 /// The names of one file.
 pub(crate) struct Names<'t> {
@@ -274,15 +273,13 @@ impl<'t> Names<'t> {
     }
 
     /// Whether other files can hold more of what `definition` names, so that it
-    /// takes the name from none of theirs: a namespace of C++, but no module of
-    /// Rust, and a module or a class of Ruby.
+    /// takes the name from none of theirs: a namespace of C++, and a module or a
+    /// class of Ruby.
     fn is_open(&self, definition: &Definition) -> bool {
         let spec = spec(self.parsed.lang());
         let package = spec.imports.package.as_ref();
         let is_program = package.is_some_and(|p| matches!(p.members, Members::Program));
-        let thing = definition.thing();
-        (thing == Thing::Module && self.parsed.lang() != Lang::Rust)
-            || (is_program && thing.is_type())
+        definition.is_open_module() || (is_program && definition.thing().is_type())
     }
 
     /// The bytes a name declared at `node` holds in: the function, the module
@@ -323,6 +320,7 @@ fn function_of(node: Node) -> Node {
 mod tests {
     use super::*;
     use crate::parsed::parse;
+    use crate::types::Lang;
 
     /// Whether the file gives `till` a meaning of its own at each place that has
     /// it before a `.`, a `::` or a `(`, but for those of its imports.
