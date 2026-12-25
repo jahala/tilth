@@ -28,9 +28,9 @@ pub(crate) struct CallForms {
     /// What stands before a `.` is always a value, as `::` parts the names of
     /// modules and types.
     pub(crate) dot_follows_value: bool,
-    /// A macro can open a namespace, so that what is in one can look like it
-    /// stands outside.
-    pub(crate) macros_open_namespaces: bool,
+    /// A macro can open a namespace or a class, or hide where a class starts,
+    /// so that what is in one can look like it stands outside.
+    pub(crate) macros_open_scopes: bool,
     /// Reads the type whose values a definition is called on though it stands
     /// outside of it: `Path` of Kotlin's `fun Path.open()`.
     pub(crate) extended_type: Option<for<'t> fn(Node, &'t str) -> Option<&'t str>>,
@@ -46,7 +46,7 @@ impl CallForms {
     pub(crate) const PLAIN: Self = Self {
         members_bare: false,
         dot_follows_value: false,
-        macros_open_namespaces: false,
+        macros_open_scopes: false,
         extended_type: None,
         bases: &[],
     };

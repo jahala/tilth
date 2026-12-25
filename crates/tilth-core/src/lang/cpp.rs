@@ -143,7 +143,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     call_forms: CallForms {
         members_bare: true,
         dot_follows_value: true,
-        macros_open_namespaces: true,
+        macros_open_scopes: true,
         bases: &["base_class_clause"],
         ..CallForms::PLAIN
     },

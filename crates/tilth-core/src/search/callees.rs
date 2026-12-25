@@ -408,15 +408,16 @@ impl<'r, 't: 'r> Reach<'r, 't> {
             } => (*is_scoped, Some(names[0]), names.last().copied()),
             _ => (false, None, None),
         };
+        let is_on_own = matches!(call.through, Through::Own);
         // The type a definition is called on, if its name can be all that ties
         // the call to it.
         let called_on = |place: &'r Place| -> Option<Option<&'r str>> {
             match &place.held {
                 _ if call.is_macro() => (place.thing == Thing::Macro).then_some(None),
-                held if is_scoped => {
-                    let is_open = forms.macros_open_namespaces && *held == Held::Alone(None);
-                    is_open.then_some(None)
+                Held::Alone(None) if forms.macros_open_scopes && (is_scoped || is_on_own) => {
+                    Some(None)
                 }
+                _ if is_scoped => None,
                 _ if place.thing == Thing::Field && !place.is_outlined => None,
                 _ if place.extends.is_some() => Some(place.extends.as_deref()),
                 Held::Type(by) => Some(by.as_deref()),
@@ -1329,6 +1330,27 @@ fun weigh() {}
                 "sort extern",
                 "write extern"
             ]
+        );
+    }
+
+    /// Nothing shows that a macro opened a class around `grow`, and what is
+    /// called on `this` is always a member of one. On another value it is not
+    /// said to be the member.
+    #[test]
+    fn a_cpp_call_on_this_finds_a_member_whose_class_a_macro_hides() {
+        let files = [
+            (
+                "main.cc",
+                "#include \"buffer.h\"\nclass Memory : public Buffer {\n  void run() {\n    this->grow(1);\n    other.shrink(1);\n  }\n};\n",
+            ),
+            (
+                "buffer.h",
+                "BEGIN_CLASS(Buffer)\nvoid grow(int n) {}\nvoid shrink(int n) {}\nEND_CLASS\n",
+            ),
+        ];
+        assert_eq!(
+            callees_of_run(&files),
+            ["grow buffer.h:1 by name", "shrink extern"]
         );
     }
 
