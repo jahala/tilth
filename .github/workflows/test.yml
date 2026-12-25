@@ -2,7 +2,8 @@ name: Test
 
 # The test suite on every platform a release ships a binary for. It runs
 # when a change can alter a test's outcome: the code, the tests, the
-# prompts the binary embeds, the toolchain, the manifests or a workflow.
+# prompts the binary embeds, the documents and `garden.json`, which tests
+# compare with the code, the toolchain, the manifests or a workflow.
 on:
   push:
     branches: [main]
@@ -11,6 +12,8 @@ on:
       - "crates/**"
       - "tests/**"
       - "prompts/**"
+      - "**.md"
+      - "garden.json"
       - "Cargo.*"
       - "rust-toolchain.toml"
       - ".github/workflows/**"

@@ -103,7 +103,7 @@ The toolchain is pinned in `rust-toolchain.toml`. Clippy's lints change between 
 | Workflow | Runs |
 |---|---|
 | `ci.yml` | On every push and pull request, on Linux: format, clippy, docs without a warning, the library's publish dry-run, the release-profile panic and nesting tests, both crates on their `rust-version`. It lints `prompts/` and `AGENTS.md`, and fails if `AGENTS.md` is not what its script makes. |
-| `test.yml` | `cargo test --workspace` on Linux, macOS and Windows, when the code, tests, prompts, toolchain, manifests or workflows change. |
+| `test.yml` | `cargo test --workspace` on Linux, macOS and Windows, when the code, tests, prompts, documents, toolchain, manifests or workflows change. |
 | `fuzz.yml` | Each target in `fuzz/`, on a pull request that changes the code it tests. |
 | `semver.yml` | `cargo semver-checks`, when `tilth-core` changes. |
 | `release.yml` | On a tag: the checks above on the version, a build per platform, and `release_smoke.py` on each packaged binary before anything is published. A pull request that changes the release runs its build and smoke jobs too. |
