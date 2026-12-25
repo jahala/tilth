@@ -1881,7 +1881,10 @@ again after deleting the repository it came from, and another fails if
    (`FileStatus`, and `ModeChange` for its mode) comes from git's own
    header lines, as an empty or binary file has no others. A file starts
    at a `diff --git` line, or, in a patch from `diff -u`, at a
-   `--- `/`+++ ` pair that a hunk follows. A patch file with text but no
+   `--- `/`+++ ` pair that a hunk follows. Its path comes from the lines
+   that name one side each, and loses the prefix git wrote (`PREFIXES`)
+   when both sides carry one, as a patch file is written under its
+   author's settings. A patch file with text but no
    file is an error, never "No changes."
 5. **`overlay::compute_overlay`** takes both sides of each `FileDiff`
    (`sides::Texts`, which asks one git for all that git holds of up to 256
