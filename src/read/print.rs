@@ -358,8 +358,9 @@ fn view(answer: &FileAnswer) -> Printed<'_> {
         Body::Large { outline, whole } => {
             let outline = outline_view(head, outline);
             // An outline that saves too little gives way to the full view, but
-            // only where that fits the budget: cut to fit, it would show the first lines and hide everything after
-            // them, where the outline names them all.
+            // only where that fits the budget: cut to fit, it would show the
+            // first lines and hide everything after them, where the outline
+            // names them all.
             let saves = outline_saves_enough(outline.outline.text(), estimate_tokens(head.bytes));
             match whole {
                 Some(whole) if !saves => whole_or_outline(head, whole, outline),
