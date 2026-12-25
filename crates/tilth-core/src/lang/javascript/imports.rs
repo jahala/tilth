@@ -6,8 +6,8 @@ use std::path::{Path, PathBuf};
 use tree_sitter::Node;
 
 use crate::lang::import_rules::{
-    Binding, CommonJsExport, Import, ImportRules, Origin, Outside, ReExports, Reference, Resolver,
-    Statements, Takes, Target, module_by_directory, source_by_shape, text, unquote,
+    Around, Binding, CommonJsExport, Import, ImportRules, Origin, Outside, ReExports, Reference,
+    Resolver, Statements, Takes, Target, module_by_directory, source_by_shape, text, unquote,
 };
 use crate::manifests::Manifests;
 
@@ -44,6 +44,14 @@ pub(crate) const IMPORTS: ImportRules = ImportRules {
         }),
     }),
     module_name,
+    around: Some(Around {
+        holds: |file| {
+            file.parent()
+                .filter(|_| is_index(file))
+                .map(Path::to_path_buf)
+        },
+        words: &["'.'", "\".\"", "..'", "..\"", "./'", "./\""],
+    }),
     package: None,
     names_type: None,
     program_wide: None,

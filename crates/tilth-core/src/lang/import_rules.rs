@@ -28,6 +28,9 @@ pub(crate) struct ImportRules {
     /// The name an import gives a file's module, which nearly every import
     /// of the file spells.
     pub(crate) module_name: fn(&Path, &Manifests) -> Option<String>,
+    /// How an import names the module around its file without the module's
+    /// name. `None` for a language where every import spells one.
+    pub(crate) around: Option<Around>,
     /// The packages its names are in. `None` for a language where a name
     /// says all of it (Elixir), or where only a path leads to a name.
     pub(crate) package: Option<Package>,
@@ -60,6 +63,7 @@ impl ImportRules {
         source_in: source_by_shape,
         resolver: None,
         module_name: module_by_stem,
+        around: None,
         package: None,
         names_type: None,
         program_wide: None,
@@ -67,6 +71,16 @@ impl ImportRules {
         private_names: None,
         prototypes: None,
     };
+}
+
+/// How an import names the module around its file: Rust's `super::Till`,
+/// Python's `from . import till`.
+pub(crate) struct Around {
+    /// The directory of the files that are in the module of the file at this
+    /// path. `None` for one that no file is in.
+    pub(crate) holds: fn(&Path) -> Option<PathBuf>,
+    /// Such an import has one of these in its text.
+    pub(crate) words: &'static [&'static str],
 }
 
 /// The packages the names of a language are in.

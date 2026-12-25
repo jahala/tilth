@@ -140,6 +140,7 @@ const IMPORTS: ImportRules = ImportRules {
     resolver: None,
     module_name: module_by_stem,
     // A module's files share its names, and only the build says which they are.
+    around: None,
     package: Some(Package {
         around: |_, _| vec![String::new()],
         members: Members::Program,

@@ -7,9 +7,9 @@ use std::sync::Arc;
 use tree_sitter::Node;
 
 use crate::lang::import_rules::{
-    Binding, Import, ImportRules, Origin, Outside, ReExports, Reference, Resolver, Statements,
-    Takes, Target, compact, module_by_directory, module_by_stem, source_by_shape, spelled_exactly,
-    text,
+    Around, Binding, Import, ImportRules, Origin, Outside, ReExports, Reference, Resolver,
+    Statements, Takes, Target, compact, module_by_directory, module_by_stem, source_by_shape,
+    spelled_exactly, text,
 };
 use crate::manifests::Manifests;
 use crate::source::read_source;
@@ -46,6 +46,14 @@ pub(crate) const IMPORTS: ImportRules = ImportRules {
             module_by_stem(file, manifests)
         }
     },
+    around: Some(Around {
+        holds: |file| {
+            file.parent()
+                .filter(|_| is_init(file))
+                .map(Path::to_path_buf)
+        },
+        words: &["from ."],
+    }),
     package: None,
     names_type: None,
     program_wide: None,

@@ -375,6 +375,7 @@ const IMPORTS: ImportRules = ImportRules {
     source_in: directive_module,
     resolver: None,
     module_name: module_by_stem,
+    around: None,
     package: None,
     names_type: Some(names_module),
     program_wide: None,

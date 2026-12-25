@@ -118,6 +118,7 @@ const IMPORTS: ImportRules = ImportRules {
     source_in: source_by_shape,
     resolver: None,
     module_name: module_by_stem,
+    around: None,
     package: Some(Package {
         around: |node, src| one_package(node, "package_header", src),
         members: Members::Jvm,

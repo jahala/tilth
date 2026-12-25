@@ -18,7 +18,9 @@ use crate::error::TilthError;
 use crate::imports::{
     Taken, Unit, is_external, reached_by_import, references, resolves_imports, written_out,
 };
-use crate::lang::import_rules::{Binding, CommonJsExport, ImportRules, Members, Reference, Takes};
+use crate::lang::import_rules::{
+    Binding, CommonJsExport, Import, ImportRules, Members, Reference, Takes,
+};
 use crate::lang::table::spec;
 use crate::lang::{
     detect_file_type, detect_file_type_with_content, is_test_file, manifest_root, refine_lang,
@@ -669,9 +671,15 @@ fn uses(path: &Path, parsed: &Parsed, manifests: &Manifests) -> (Vec<LocalDep>, 
         .collect();
     uses_local.sort_by(|a, b| a.unit.path().cmp(b.unit.path()));
 
+    // Rust's `use shop::Till` can name what the file's own `mod shop` holds.
+    let is_own = |import: &Import| {
+        let first = import.source.split_once("::").map(|(first, _)| first);
+        first.is_some_and(|first| user.own().is_module(first) || user.own().holds(first))
+    };
     // External deps: one per module the imports name that is not local
     let external = elsewhere.into_iter().filter(|import| {
         is_external(&import.source, lang)
+            && !is_own(import)
             && !is_stdlib(&import.source, lang)
             && is_valid_module_path(&import.source)
     });
@@ -927,10 +935,18 @@ fn importers_of(
         .flat_map(|t| module_stems(t, search.manifests))
         .collect();
     let names: HashSet<&std::ffi::OsStr> = targets.iter().filter_map(|t| t.file_name()).collect();
+    let around: Vec<(PathBuf, &[&str])> = targets
+        .iter()
+        .filter_map(|target| {
+            let around = import_rules_of(target)?.around.as_ref()?;
+            Some(((around.holds)(target)?, around.words))
+        })
+        .collect();
     let wanted = Wanted {
         targets,
         modules: &modules,
         stems: &stems,
+        around: &around,
         names: &names,
     };
     let files = super::walk::walker(search.walk)?
@@ -948,6 +964,9 @@ struct Wanted<'a> {
     modules: &'a [String],
     /// Each target's `module_stems`.
     stems: &'a [String],
+    /// For each target that a file can be in the module of, the directory of
+    /// those files, and what one's import of it says in place of a stem.
+    around: &'a [(PathBuf, &'static [&'static str])],
     /// Each target's file name.
     names: &'a HashSet<&'a std::ffi::OsStr>,
 }
@@ -982,13 +1001,15 @@ fn importer_from(file: &Path, wanted: &Wanted<'_>, search: Search<'_>) -> Option
     let Wanted {
         targets,
         stems,
+        around,
         names,
         ..
     } = *wanted;
     let content = crate::source::read_source(file).ok().flatten()?;
-    if !stems
-        .iter()
-        .any(|s| memchr::memmem::find(content.as_bytes(), s.as_bytes()).is_some())
+    let holds = |word: &str| memchr::memmem::find(content.as_bytes(), word.as_bytes()).is_some();
+    let mut around = around.iter().filter(|(dir, _)| file.starts_with(dir));
+    if !stems.iter().any(|stem| holds(stem))
+        && !around.any(|(_, words)| words.iter().any(|word| holds(word)))
     {
         return None;
     }
@@ -1001,7 +1022,7 @@ fn importer_from(file: &Path, wanted: &Wanted<'_>, search: Search<'_>) -> Option
     let mentions_wanted = keep(&content);
     let may_take_all = ["import *", "export *", "exports", "export ="]
         .iter()
-        .any(|all| memchr::memmem::find(content.as_bytes(), all.as_bytes()).is_some());
+        .any(|all| holds(all));
     if !mentions_wanted && !may_take_all {
         return None;
     }
@@ -1964,6 +1985,64 @@ mod tests {
             calls_of(&files, "till.c"),
             owned(&[("app.c", 2, "ring", Link::ByName)])
         );
+    }
+
+    /// An import of the module around a file spells no name of it.
+    #[test]
+    fn an_import_of_the_module_around_is_found_without_its_name() {
+        let cases: [(&str, &[(&str, &str)]); 4] = [
+            (
+                "zed/__init__.py",
+                &[
+                    ("zed/__init__.py", "def open_it():\n    pass\n"),
+                    ("zed/a.py", "from . import open_it\n\nopen_it()\n"),
+                    ("zed/sub/b.py", "from .. import open_it\n\nopen_it()\n"),
+                ],
+            ),
+            (
+                "zed/index.ts",
+                &[
+                    ("zed/index.ts", "export function open_it() {}\n"),
+                    ("zed/a.ts", "import { open_it } from \".\";\n\nopen_it();\n"),
+                    (
+                        "zed/sub/b.ts",
+                        "import { open_it } from '../';\n\nopen_it();\n",
+                    ),
+                ],
+            ),
+            (
+                "src/zed.rs",
+                &[
+                    ("src/zed.rs", "mod a;\nmod sub;\npub fn open_it() {}\n"),
+                    (
+                        "src/zed/a.rs",
+                        "use super::open_it;\n\nfn f() { open_it() }\n",
+                    ),
+                    (
+                        "src/zed/sub/b.rs",
+                        "use super::super::*;\n\nfn f() { open_it() }\n",
+                    ),
+                ],
+            ),
+            (
+                "src/lib.rs",
+                &[
+                    ("src/lib.rs", "mod zed;\npub fn open_it() {}\n"),
+                    (
+                        "src/zed.rs",
+                        "use crate::open_it;\n\nfn f() { open_it() }\n",
+                    ),
+                    ("src/tax/b.rs", "fn f() {\n\n    crate::open_it() }\n"),
+                ],
+            ),
+        ];
+        for (target, files) in cases {
+            let expected: Vec<_> = files[1..]
+                .iter()
+                .map(|(file, _)| (*file, 3, "open_it", Link::Imports))
+                .collect();
+            assert_eq!(calls_of(files, target), owned(&expected), "{target}");
+        }
     }
 
     /// Past the cap, the names other files import are searched first, and
