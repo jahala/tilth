@@ -2087,7 +2087,9 @@ again after deleting the repository it came from, and another fails if
 5. **`overlay::compute_overlay`** reads both sides of each `FileDiff`,
    outlines them (`symbols`) and matches their symbols (`matching`: by
    identity, then by the same text, then by a similar one). Members are
-   qualified by their type (`A::run`), so same-named methods stay apart.
+   qualified by their type (`A::run`), so same-named methods stay apart,
+   and one whose type was renamed is a rename. A rename by a similar text
+   says whether the signature changed beside the name, or the body alone.
    The outline's walk gives each symbol with its node, its name's place
    and the end of its header (`outline::Declared`), so nothing is looked up
    again by line or by text. The signature of a function, however its
@@ -2145,7 +2147,7 @@ again after deleting the repository it came from, and another fails if
     whose name or lines hold a substring, and to the files whose path does,
     each whole, if `--search` was passed.
 11. **Blast radius** (`warnings::compute_blast`) — for each symbol whose signature
-    changed, moved or not, count its callers, gated on `--blast`
+    changed, moved, renamed or neither, count its callers, gated on `--blast`
     (`Warning::Blast`, and `Warning::BlastSkipped` for files too large to
     search).
 12. **Conflict detection** — where the new side is the working tree,

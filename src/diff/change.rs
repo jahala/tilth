@@ -129,10 +129,12 @@ pub(crate) enum ChangeType {
     Added,
     Deleted,
     Edited(Edit),
+    /// The symbol has another name, or is in another type or module.
     Renamed {
         old_name: String,
         /// Its enclosing types and modules then, as in [`SymbolChange`].
         old_parent: String,
+        edit: Option<Edit>,
     },
     /// The symbol is in another file now. Both files show the change.
     Moved {
@@ -150,13 +152,13 @@ pub(crate) enum OtherEnd {
 }
 
 impl ChangeType {
-    /// What changed in the text of a symbol that is on both sides under its
-    /// name.
+    /// What changed in a symbol that is on both sides, besides its name and
+    /// its place.
     pub(crate) fn edit(&self) -> Option<Edit> {
         match self {
             Self::Edited(edit) => Some(*edit),
-            Self::Moved { edit, .. } => *edit,
-            _ => None,
+            Self::Renamed { edit, .. } | Self::Moved { edit, .. } => *edit,
+            Self::Added | Self::Deleted | Self::Unchanged => None,
         }
     }
 

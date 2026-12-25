@@ -86,10 +86,11 @@ fn change_of(
 
 /// The change to a symbol that was `old` under another name or in another
 /// type.
-fn renamed(old: &DiffSymbol) -> ChangeType {
+fn renamed(old: &DiffSymbol, edit: Option<Edit>) -> ChangeType {
     ChangeType::Renamed {
         old_name: old.identity.name.clone(),
         old_parent: old.parent.clone(),
+        edit,
     }
 }
 
@@ -187,7 +188,7 @@ impl<'a> Matching<'a> {
         let [old, new] = self.left();
         for (old, new) in same_text(&old, &new) {
             if let (&[old], &[new]) = (&old[..], &new[..]) {
-                let change = renamed(&self.old[old]);
+                let change = renamed(&self.old[old], None);
                 self.take(
                     Versions::Both(old, new),
                     change,
@@ -213,11 +214,7 @@ impl<'a> Matching<'a> {
             if self.old_taken[old] || self.new_taken[new] {
                 continue;
             }
-            let change = if before.identity.name == after.identity.name {
-                ChangeType::Edited(Edit::Body)
-            } else {
-                renamed(before)
-            };
+            let change = renamed(before, Some(edit_between(before, after)));
             self.take(Versions::Both(old, new), change, MatchConfidence::Fuzzy);
         }
     }
@@ -631,6 +628,35 @@ pub(super) mod tests {
             &fuzzy[0].change,
             ChangeType::Renamed { old_name, .. } if old_name == "handle_request"
         ));
+    }
+
+    /// A method whose type was renamed says so, and what of it was edited.
+    #[test]
+    fn a_method_whose_type_was_renamed_says_what_was_edited() {
+        let old = "impl A {\n    pub fn total(first: i32, second: i32) -> i32 {\n        \
+                   let sum = first + second;\n        sum\n    }\n}\n";
+        let renamed = old.replace("impl A", "impl B");
+        for (edit, edited) in [
+            (
+                Edit::Signature,
+                renamed.replace("second: i32", "second: u8"),
+            ),
+            (
+                Edit::Body,
+                renamed.replace("        sum\n", "        sum + 1\n"),
+            ),
+        ] {
+            let changes = changes_for(Lang::Rust, old, &edited);
+            let total = changes.iter().find(|c| c.name == "total").unwrap();
+            assert!(
+                matches!(
+                    &total.change,
+                    ChangeType::Renamed { old_parent, edit: Some(what), .. }
+                        if old_parent == "A" && *what == edit
+                ),
+                "{total:#?}"
+            );
+        }
     }
 
     #[test]

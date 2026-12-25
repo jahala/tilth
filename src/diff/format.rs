@@ -515,12 +515,12 @@ fn row_note(change: &SymbolChange) -> Option<String> {
         let n = span?.count();
         Some(format!("{n} {}", noun(n, "line", "lines")))
     };
-    let length = match (&change.change, edited_part(change)) {
+    let length = match (&change.change, change.change.edit()) {
         (ChangeType::Added, _) => Some(format!("new, {}", lines(change.spans.after())?)),
         (ChangeType::Deleted, _) => Some(format!("deleted, {}", lines(change.spans.before())?)),
-        (_, Some(part @ ("body" | "text"))) => {
+        (_, Some(Edit::Body)) => {
             let old = change.spans.before()?.count();
-            Some(format!("{part}, {old}→{}", lines(change.spans.after())?))
+            Some(format!("body, {old}→{}", lines(change.spans.after())?))
         }
         _ => None,
     };
@@ -533,14 +533,17 @@ fn row_note(change: &SymbolChange) -> Option<String> {
 /// What happened to a symbol, as its view says it: `body changed`, or `moved
 /// from src/a.rs, signature changed`.
 fn change_label(change: &SymbolChange) -> String {
-    let edit = edited_part(change).map(|part| format!("{part} changed"));
+    let edit = change.change.edit().map(|edit| match edit {
+        Edit::Signature => "signature changed",
+        Edit::Body => "body changed",
+    });
     let what = match &change.change {
         ChangeType::Added => "added",
         ChangeType::Deleted => "deleted",
         ChangeType::Unchanged => "unchanged",
         ChangeType::Renamed { .. } => "renamed",
         ChangeType::Moved { .. } => "moved",
-        ChangeType::Edited(_) => return edit.unwrap_or_default(),
+        ChangeType::Edited(_) => return edit.unwrap_or_default().to_owned(),
     };
     let mut label = what.to_owned();
     label.extend(other_end(&change.change).map(|end| format!(" {end}")));
@@ -558,21 +561,9 @@ fn other_end(change: &ChangeType) -> Option<String> {
         ChangeType::Renamed {
             old_name,
             old_parent,
+            ..
         } => Some(format!("from {}", qualified(old_parent, old_name))),
         _ => None,
-    }
-}
-
-/// The part of a symbol that changed. A rename changes the signature, so a
-/// renamed symbol whose text is not the same but for the name says only
-/// that.
-fn edited_part(change: &SymbolChange) -> Option<&'static str> {
-    match (&change.change, change.match_confidence) {
-        (ChangeType::Renamed { .. }, MatchConfidence::Fuzzy) => Some("text"),
-        (other, _) => other.edit().map(|edit| match edit {
-            Edit::Signature => "signature",
-            Edit::Body => "body",
-        }),
     }
 }
 
@@ -779,6 +770,7 @@ mod tests {
                 ChangeType::Renamed {
                     old_name: "old_fn".to_string(),
                     old_parent: String::new(),
+                    edit: None,
                 },
             ),
             make_change(

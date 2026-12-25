@@ -756,7 +756,7 @@ fn search_keeps_each_file_with_its_own_label() {
 }
 
 /// A rename says what the symbol was called, with its type where that is
-/// what changed, and that its text changed too.
+/// what changed, and what else changed in it.
 #[test]
 fn a_renamed_symbol_names_what_it_was() {
     let renamed = TOTAL.replace("total", "sum_of");
@@ -767,9 +767,15 @@ fn a_renamed_symbol_names_what_it_was() {
         (
             TOTAL,
             &longer,
-            "a.rs: [→] sum_of L1 (from total; text, 7→8 lines)",
+            "a.rs: [→] sum_of L1 (from total; body, 7→8 lines)",
         ),
         (&of("A"), &of("B"), "a.rs: [→] B::total L4 (from A::total)"),
+        (
+            &of("A"),
+            &of("B").replace("-> u32", "-> u64"),
+            "a.rs: [→] B::total — fn total(items: &[u32]) -> u32 → \
+             fn total(items: &[u32]) -> u64 L4 (from A::total)",
+        ),
     ] {
         let rows = rows(&[("a.rs", before)], &[("a.rs", after)]);
         assert!(rows.iter().any(|r| r == row), "no {row:?} in {rows:#?}");
