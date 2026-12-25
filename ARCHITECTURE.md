@@ -2146,7 +2146,7 @@ again after deleting the repository it came from, and another fails if
     changed, moved or not, count its callers, gated on `--blast`
     (`Warning::Blast`, and `Warning::BlastSkipped` for files too large to
     search).
-12. **Conflict detection** — only on `Source::Uncommitted`,
+12. **Conflict detection** — where the new side is the working tree,
     `conflicts::detect_conflicts` reads each tracked file the answer keeps
     for merge conflicts (`tilth_core::program::conflict::find`), into its
     `FileOverlay.conflicts`. The base text of a `diff3` conflict is on

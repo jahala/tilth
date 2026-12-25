@@ -33,6 +33,8 @@ pub(crate) enum Answer {
     Function {
         file: FileOverlay,
         function: Function,
+        /// Whether the new file is on disk, so its lines can be read there.
+        on_disk: bool,
     },
     Log {
         range: String,

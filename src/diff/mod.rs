@@ -156,6 +156,8 @@ struct Changes {
     files: Vec<FileOverlay>,
     /// Untracked files past [`untracked::CAP`], neither read nor shown.
     untracked_left_out: usize,
+    /// Where each file's new side was read from.
+    new_side: Side,
 }
 
 /// The files `source` changed in `repo`, with moves matched across all of
@@ -184,6 +186,7 @@ fn changes(source: &Source, repo: &Path, scope: Option<&ScopeSpec>) -> Result<Ch
     Ok(Changes {
         files: cross_file_matching(files),
         untracked_left_out,
+        new_side: sides.new,
     })
 }
 
@@ -233,6 +236,7 @@ pub(crate) fn answer(request: &Request) -> Result<Answer, DiffError> {
     let Changes {
         mut files,
         untracked_left_out,
+        new_side,
     } = changes(from, repo, scope.as_ref())?;
     if files.is_empty() && scope.is_none() {
         return Ok(Answer::Nothing(Nothing::Changes));
@@ -269,7 +273,7 @@ pub(crate) fn answer(request: &Request) -> Result<Answer, DiffError> {
     }
 
     // Git writes conflict markers only into files it tracks.
-    if *from == Source::Uncommitted {
+    if new_side == Side::WorkingTree {
         for file in files
             .iter_mut()
             .filter(|f| f.status != FileStatus::Untracked)
@@ -295,6 +299,7 @@ pub(crate) fn answer(request: &Request) -> Result<Answer, DiffError> {
             Answer::Function {
                 function: function(&file, name),
                 file,
+                on_disk: matches!(new_side, Side::WorkingTree | Side::File(_)),
             }
         }
     })

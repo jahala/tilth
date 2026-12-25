@@ -31,7 +31,11 @@ pub(crate) fn print(answer: &Answer, budget: Option<u64>) -> String {
             expanded,
         } => format_overview(files, warnings, label, expanded, budget),
         Answer::File { file, warnings } => format_file_detail(file, warnings, budget),
-        Answer::Function { file, function } => format_function_detail(file, function, budget),
+        Answer::Function {
+            file,
+            function,
+            on_disk,
+        } => format_function_detail(file, function, *on_disk, budget),
         Answer::Log {
             range,
             commits,
@@ -288,10 +292,12 @@ fn format_file_detail(overlay: &FileOverlay, warnings: &[Warning], budget: Optio
 }
 
 /// Format detailed view of the one function of a file's diff that `function`
-/// found, or why it found none.
+/// found, or why it found none. A cut one names the lines to read instead
+/// where they are `on_disk`.
 fn format_function_detail(
     overlay: &FileOverlay,
     function: &Function,
+    on_disk: bool,
     budget: Option<u64>,
 ) -> String {
     let path = shown::path(&overlay.path);
@@ -321,9 +327,15 @@ fn format_function_detail(
                 holds: Item::Line,
                 parts: vec![Part::plain(change_lines(change))],
             });
+            let is_there = on_disk && change.is_in_new_file();
+            let how = if is_there {
+                format!("Read {span} of {path} with tilth_read, or pass a larger budget.")
+            } else {
+                "Pass a larger budget.".to_string()
+            };
             (
                 format!("# Diff: {path} — {marker} {name} ({span})\n  {name} ({label})\n"),
-                format!("Read {span} of {path} with tilth_read, or pass a larger budget."),
+                how,
             )
         }
         Function::Ambiguous {
@@ -899,7 +911,8 @@ mod tests {
 
     /// The function view of the symbol `name` names in `overlay`.
     fn function_detail(overlay: &FileOverlay, name: &str, budget: Option<u64>) -> String {
-        format_function_detail(overlay, &crate::diff::function(overlay, name), budget)
+        let function = crate::diff::function(overlay, name);
+        format_function_detail(overlay, &function, true, budget)
     }
 
     fn line(kind: DiffLineKind, line: u32, content: &str) -> ViewLine {
@@ -1023,6 +1036,42 @@ mod tests {
             ),
             "{out}"
         );
+    }
+
+    /// The lines of a symbol that is gone from the file, or of a file that is
+    /// not the one on disk, are read nowhere under their numbers.
+    #[test]
+    fn a_cut_function_names_lines_to_read_only_where_they_are() {
+        let lines = Versions::Both(LineRange::one(4), LineRange::one(9));
+        let moved = |other: OtherEnd| ChangeType::Moved { other, edit: None };
+        let there = PathBuf::from("src/there.rs");
+        for (change, spans, on_disk, reads) in [
+            (ChangeType::Edited(Edit::Body), lines, true, true),
+            (ChangeType::Edited(Edit::Body), lines, false, false),
+            (moved(OtherEnd::From(there.clone())), lines, true, true),
+            (moved(OtherEnd::To(there)), lines, true, false),
+            (
+                ChangeType::Deleted,
+                Versions::Old(LineRange::one(4)),
+                true,
+                false,
+            ),
+        ] {
+            let mut change = make_change("big", change);
+            change.spans = spans;
+            change.lines = (1..=200)
+                .map(|i| line(DiffLineKind::Context, i, "let value = compute(i);"))
+                .collect();
+            let label = format!("{:?}, on disk: {on_disk}", change.change);
+            let overlay = make_overlay("src/lib.rs", vec![change]);
+            let out = format_function_detail(&overlay, &Function::Found(0), on_disk, Some(200));
+            assert_eq!(
+                out.contains("Read L9-9 of src/lib.rs"),
+                reads,
+                "{label}: {out}"
+            );
+            assert_eq!(out.contains("with tilth_read"), reads, "{label}: {out}");
+        }
     }
 
     // Function detail — "not found" message
@@ -1233,7 +1282,12 @@ mod tests {
             (Item::Conflict, words('k', 0..1)),
             (Item::Line, words('l', lines)),
         ];
-        (Answer::Function { file, function }, holds)
+        let answer = Answer::Function {
+            file,
+            function,
+            on_disk: true,
+        };
+        (answer, holds)
     }
 
     /// Five commits of no, one and several files.

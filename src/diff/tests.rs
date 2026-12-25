@@ -1085,6 +1085,25 @@ fn a_code_file_in_a_patch_says_why_it_lists_no_symbols() {
     assert!(function.contains(why), "{function}");
 }
 
+/// `HEAD` compares with the working tree too, where the conflict is.
+#[test]
+fn a_diff_from_a_revision_shows_the_conflicts_it_ends_in() {
+    let dir = repo_with(&[("a.rs", "fn a() {\n    1\n}\n")]);
+    let conflicted = "fn a() {\n<<<<<<< ours\n    2\n=======\n    3\n>>>>>>> theirs\n}\n";
+    write_files(dir.path(), &[("a.rs", conflicted)]);
+    let head = Source::Rev("HEAD".to_owned());
+    for (source, has_conflict) in [
+        (Source::Uncommitted, true),
+        (head, true),
+        (Source::Staged, false),
+    ] {
+        git(dir.path(), &["add", "a.rs"]);
+        let out = diff_at(dir.path(), source, None).unwrap();
+        let shown = out.contains("# Conflicts: 1 in a.rs");
+        assert_eq!(shown, has_conflict, "{out}");
+    }
+}
+
 /// The header counts files as files and symbols as symbols, each kind of
 /// change by its own word, so its numbers add up from the lines below.
 #[test]
