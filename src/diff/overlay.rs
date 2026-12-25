@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use rayon::prelude::*;
+use tilth_core::program::lang::outline_language;
 use tilth_core::{FileType, OutlineKind, detect_file_type_with_content};
 
 use super::change::{FileOverlay, LineCounts, SymbolChange};
@@ -73,7 +74,9 @@ pub(super) fn compute_overlay(file_diff: &FileDiff, sides: &Sides, repo: &Path) 
         // symbol as added or deleted. Skip it and keep the reason; the lines
         // still show.
         Err(e) => {
-            overlay.read_error = Some(e);
+            // A text file shows all it has from the patch alone.
+            let is_whole = matches!(e, Unread::InPatchAlone) && !has_symbols(&file_diff.path);
+            overlay.read_error = (!is_whole).then_some(e);
             (Vec::new(), String::new())
         }
         Ok((old, new)) => {
@@ -96,6 +99,12 @@ pub(super) fn compute_overlay(file_diff: &FileDiff, sides: &Sides, repo: &Path) 
         overlay,
         alone: alone.collect(),
     }
+}
+
+/// Whether the file at `path` is code whose symbols a diff lists, by its name.
+fn has_symbols(path: &Path) -> bool {
+    let file_type = detect_file_type_with_content(path, "");
+    matches!(file_type, FileType::Code(lang) if outline_language(lang).is_some())
 }
 
 fn is_import_or_export(kind: OutlineKind) -> bool {

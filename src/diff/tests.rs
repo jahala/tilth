@@ -1036,6 +1036,29 @@ fn a_pair_and_a_patch_show_a_text_file_s_line_counts() {
     }
 }
 
+/// Only the file whose symbols are missing says so.
+#[test]
+fn a_code_file_in_a_patch_says_why_it_lists_no_symbols() {
+    let dir = tempfile::tempdir().unwrap();
+    let in_patch = |name: &str| format!("--- a/{name}\n+++ b/{name}\n@@ -1 +1 @@\n-a\n+b\n");
+    let patch = ["a.rs", "notes.md", "Dockerfile"].map(in_patch).concat();
+    write_files(dir.path(), &[("change.patch", &patch)]);
+    let source = || Source::Patch(PathBuf::from("change.patch"));
+    let why = "symbols unavailable: a patch does not hold the whole file";
+    let overview = diff_at(dir.path(), source(), None).unwrap();
+    let files = overview.lines().filter(|line| line.starts_with("## "));
+    assert_eq!(
+        files.collect::<Vec<_>>(),
+        [
+            format!("## a.rs (+1/\u{2212}1, {why})"),
+            "## notes.md (+1/\u{2212}1)".to_owned(),
+            "## Dockerfile (+1/\u{2212}1)".to_owned(),
+        ]
+    );
+    let function = diff_at(dir.path(), source(), Some("a.rs:f")).unwrap();
+    assert!(function.contains(why), "{function}");
+}
+
 /// The header counts files as files and symbols as symbols, each kind of
 /// change by its own word, so its numbers add up from the lines below.
 #[test]

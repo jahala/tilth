@@ -105,6 +105,9 @@ pub(crate) enum Unread {
         shown::path(root)
     )]
     Outside { path: PathBuf, root: PathBuf },
+    /// A patch holds the lines around each change alone.
+    #[error("a patch does not hold the whole file")]
+    InPatchAlone,
     #[error("larger than the {} read limit", source::max_file_size_label())]
     TooLarge,
 }

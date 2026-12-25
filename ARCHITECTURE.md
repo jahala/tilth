@@ -2105,7 +2105,8 @@ again after deleting the repository it came from, and another fails if
    Each side reads the file by the path the patch names on that side; in
    a file pair that path starts at the side's own root. When a side
    cannot be read, the file keeps its lines and has no symbols, and the
-   formatters say why (`read_error`).
+   formatters say why (`read_error`). A patch has no side to read, which
+   a file with no symbols to list does not say.
 6. **Untracked files** (`untracked::untracked`) — a diff whose new side is
    the working tree, uncommitted or from a revision, adds each file git
    neither tracks nor ignores
