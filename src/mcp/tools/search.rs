@@ -34,7 +34,7 @@ impl<'a> Request<'a> {
                 .ok_or("missing required parameter: query")?,
             kind: args.one_of("kind", &Kind::NAMED)?.unwrap_or(Kind::Symbol),
             scope: args.string("scope")?,
-            root: args.string("root")?.map(Path::new),
+            root: args.root()?,
             glob: args.string("glob")?,
             context: args.string("context")?.map(Path::new),
             expand: args

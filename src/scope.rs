@@ -62,18 +62,6 @@ pub enum ScopeError {
         shown::path(path)
     )]
     NoRootFor { name: &'static str, path: PathBuf },
-    /// The argument `name` is relative, and so is the `root` to place it.
-    #[error(
-        "relative {name} \"{}\" cannot be resolved: \"root\" is itself relative (\"{}\"). \
-         Set \"root\" to an absolute checkout directory (the server cannot see your shell's cwd).",
-        shown::path(path),
-        shown::path(root)
-    )]
-    RelativeRoot {
-        name: &'static str,
-        path: PathBuf,
-        root: PathBuf,
-    },
     /// The call needs the server's root, and the server has none.
     #[error(
         "the server has no project root: the directory it was launched in \
@@ -100,7 +88,6 @@ impl ScopeError {
             Self::IsFile { .. }
             | Self::GlobInFile { .. }
             | Self::NoRootFor { .. }
-            | Self::RelativeRoot { .. }
             | Self::WideServerRoot { .. } => Exit::Refused,
             Self::Denied { .. } => Exit::Denied,
         }
@@ -344,12 +331,9 @@ pub fn cli(raw: &Path, walk: WalkConfig) -> Result<Scope, ScopeError> {
 /// ([`anchor_path`]), with the note to open the answer with when the call
 /// fell back to `root`.
 ///
-/// When `scope` is absent, the scope is `root` when it is absolute: it is
-/// the caller's checkout, and searching the server's root instead answered
-/// from the wrong tree in worktree setups. Otherwise it is `server_root`,
-/// the project the server was started for ([`default_dir`]). A bare
-/// repo-wide search (no `scope`, no `root`) must keep working: that is the
-/// default flow of every session.
+/// When `scope` is absent, the scope is `root`, the caller's checkout, or
+/// without one `server_root`, the project the server was started for
+/// ([`default_dir`]).
 ///
 /// A file resolves to [`Scope::File`]; each tool decides what a file means
 /// to it. A file never falls back to `root`: that widened a narrowing
@@ -363,9 +347,8 @@ pub(crate) fn mcp(
     server_root: Option<&ServerRoot>,
     walk: WalkConfig,
 ) -> Result<(Scope, Option<Fallback>), ScopeError> {
-    let absolute_root = root.filter(|r| r.is_absolute());
     let Some(raw) = scope else {
-        let scope = absolute_root.map_or_else(|| default_dir(server_root), Ok)?;
+        let scope = root.map_or_else(|| default_dir(server_root), Ok)?;
         return Ok((Scope::Dir(scope.to_path_buf()), None));
     };
     let raw = Path::new(raw);
@@ -385,11 +368,11 @@ pub(crate) fn mcp(
     //
     // With no project at all, "/" lets the hint scan inside a checkout
     // only.
-    let project = absolute_root
+    let project = root
         .or_else(|| server_root.map(ServerRoot::dir))
         .unwrap_or_else(|| Path::new("/"));
     let hint = missing_scope_hint(raw, &resolved, project, walk);
-    let Some(root) = absolute_root else {
+    let Some(root) = root else {
         return Err(ScopeError::MissingWithoutRoot {
             scope: raw.to_path_buf(),
             hint,
@@ -424,15 +407,9 @@ impl fmt::Display for Fallback {
     }
 }
 
-/// Anchor a caller-supplied path/scope under the absolute-path discipline:
-/// the server cannot see the caller's live directory, so a relative path is
-/// only resolvable when an absolute `root` is supplied to anchor it.
-///
-/// - **Absolute** path → used as-is (`root` ignored).
-/// - **Relative** path + **absolute** `root` → joined under `root`.
-/// - **Relative** path + **relative** `root` → `Err` (a relative root
-///   reintroduces the cwd hazard it was meant to remove).
-/// - **Relative** path + **no** `root` → `Err`.
+/// `raw`, placed under `root`, an absolute path, when it is relative. The
+/// server cannot see the caller's working directory, so without a `root` a
+/// relative path is refused.
 ///
 /// `name` names the offending argument in the error (e.g. `path` / `scope`).
 pub(crate) fn anchor_path(
@@ -443,18 +420,11 @@ pub(crate) fn anchor_path(
     if raw.is_absolute() {
         return Ok(raw.to_path_buf());
     }
-    match root {
-        Some(r) if r.is_absolute() => Ok(r.join(raw)),
-        Some(root) => Err(ScopeError::RelativeRoot {
-            name,
-            path: raw.to_path_buf(),
-            root: root.to_path_buf(),
-        }),
-        None => Err(ScopeError::NoRootFor {
-            name,
-            path: raw.to_path_buf(),
-        }),
-    }
+    let root = root.ok_or_else(|| ScopeError::NoRootFor {
+        name,
+        path: raw.to_path_buf(),
+    })?;
+    Ok(root.join(raw))
 }
 
 /// The folder a tool works in for a call that names none: the server's root,
@@ -703,7 +673,7 @@ mod tests {
         let typo = dir.path().join("src/serach");
         let far = dir.path().join("docs/zz\nqq");
         let file = Scope::File(PathBuf::from("/p/src/x.py"));
-        let no_anchor = |root| anchor_path(Path::new("x.rs"), root, "path").unwrap_err();
+        let no_anchor = anchor_path(Path::new("x.rs"), None, "path").unwrap_err();
         let rows = [
             (
                 cli(&typo, walk).unwrap_err(),
@@ -739,15 +709,9 @@ mod tests {
                     .into(),
             ),
             (
-                no_anchor(None),
+                no_anchor,
                 "relative path \"x.rs\" cannot be resolved: pass an absolute path, or set \"root\" to \
                  an absolute checkout directory (the server cannot see your shell's cwd)."
-                    .into(),
-            ),
-            (
-                no_anchor(Some(Path::new("sub"))),
-                "relative path \"x.rs\" cannot be resolved: \"root\" is itself relative (\"sub\"). Set \
-                 \"root\" to an absolute checkout directory (the server cannot see your shell's cwd)."
                     .into(),
             ),
             (
@@ -1018,23 +982,6 @@ mod tests {
     }
 
     #[test]
-    fn mcp_no_arg_relative_root_keeps_the_server_root() {
-        // A relative root cannot anchor anything (the server cannot see the
-        // caller's cwd), so an omitted scope keeps the default flow.
-        let tmp = tempfile::tempdir().unwrap();
-        let scope = None;
-        let (scope, warning) = mcp(
-            scope,
-            Some(Path::new("rel")),
-            Some(&ServerRoot::named(tmp.path())),
-            WalkConfig::default(),
-        )
-        .unwrap();
-        assert_eq!(scope, Scope::Dir(tmp.path().to_path_buf()));
-        assert!(warning.is_none());
-    }
-
-    #[test]
     fn mcp_relative_arg_no_root_errors() {
         // A relative scope with no root is unresolvable (same hazard as omitted).
         let scope = Some("src");
@@ -1045,27 +992,6 @@ mod tests {
             ScopeError::NoRootFor {
                 name: "scope",
                 path
-            }
-        );
-    }
-
-    #[test]
-    fn mcp_relative_arg_relative_root_errors() {
-        // A relative root reintroduces the cwd hazard, so it must be refused.
-        let scope = Some("src");
-        let err = mcp(
-            scope,
-            Some(std::path::Path::new("relative/root")),
-            None,
-            WalkConfig::default(),
-        )
-        .unwrap_err();
-        assert_eq!(
-            err,
-            ScopeError::RelativeRoot {
-                name: "scope",
-                path: "src".into(),
-                root: "relative/root".into(),
             }
         );
     }
@@ -1178,7 +1104,7 @@ mod tests {
     }
 
     #[test]
-    fn mcp_with_absolute_root_anchors_relative_scope() {
+    fn mcp_with_root_anchors_relative_scope() {
         // mcp(Some(abs_root)) must resolve a relative scope under root,
         // not under cwd — same contract as resolve_read_path.
         let tmp = tempfile::tempdir().unwrap();
