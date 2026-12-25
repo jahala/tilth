@@ -46,12 +46,12 @@ pub mod __fuzz {
     use tilth_core::{BloomFilterCache, FileType, WalkConfig};
 
     pub use crate::read::outline::code::outline;
-    pub use tilth_core::Lang;
+    pub use tilth_core::{Lang, LineRange};
 
     /// Wrapper: `strip_noise` is `pub(crate)`, so we re-export via a function
     /// rather than `pub use` (which Rust forbids for less-visible items).
     #[must_use]
-    pub fn strip_noise(content: &str, path: &Path, def_range: Option<(u32, u32)>) -> HashSet<u32> {
+    pub fn strip_noise(content: &str, path: &Path, def_range: Option<LineRange>) -> HashSet<u32> {
         crate::strip::strip_noise(content, path, def_range)
     }
 

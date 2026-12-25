@@ -20,17 +20,17 @@ pub const WRAPPER_KINDS: &[&str] = &[
 /// annotation or a TypeScript class decorator is inside its declaration.)
 pub(crate) const DECORATOR_KINDS: &[&str] = &["decorator", "attribute_item"];
 
-/// The first row of the decorators or attributes beside definition `node`
+/// Where the decorators or attributes beside definition `node` start
 /// (the decorators of a Python `decorated_definition`, a TypeScript
 /// member's, a Rust item's attributes), with comments between them. `None`
 /// when no decorator sits right before it.
 #[must_use]
-pub fn decorators_start(node: tree_sitter::Node) -> Option<usize> {
+pub fn decorators_start(node: tree_sitter::Node) -> Option<tree_sitter::Point> {
     let mut first = None;
     let mut prev = node.prev_named_sibling();
     while let Some(sibling) = prev {
         if DECORATOR_KINDS.contains(&sibling.kind()) {
-            first = Some(sibling.start_position().row);
+            first = Some(sibling.start_position());
         } else if !sibling.kind().contains("comment") {
             break;
         }
@@ -526,6 +526,7 @@ pub(crate) fn compiled_query(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::lines::line_of;
 
     #[test]
     fn node_text_mode_controls_multiline_truncation() {
@@ -707,12 +708,12 @@ mod tests {
             stack.extend(node.children(&mut cursor));
         }
         assignments.sort_by_key(tree_sitter::Node::start_byte);
-        let verdicts: Vec<(usize, String, bool)> = assignments
+        let verdicts: Vec<(u32, String, bool)> = assignments
             .iter()
             .map(|&a| {
                 let name = binds(a).expect("a plain name");
                 let rebound = rebinds(a, &name, &lines, binds, |n| n.kind() == "class_definition");
-                (a.start_position().row + 1, name, rebound)
+                (line_of(a), name, rebound)
             })
             .collect();
         let expect = |row, name: &str, rebound| (row, name.to_string(), rebound);

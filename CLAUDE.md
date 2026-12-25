@@ -49,6 +49,7 @@ crates/tilth-core/src/
   cache.rs             OutlineCache — text outlines by (path, line cap) and parses (Parsed) by path, each checked by mtime, and code outlines (Outline) by path, checked by the text they were made from. Shared across tools.
   canonical.rs         canonical::path(), the one way a path is resolved on disk (normalize_path() collapses `.` and `..` by the text alone): on Windows it spells `\\?\C:\…` as `C:\…` wherever that names the same file. clippy.toml forbids fs::canonicalize and Path::canonicalize elsewhere.
   shown.rs             shown::path(), the one way a path becomes text: quotes and escapes a name holding a control character. clippy.toml forbids Path::display and to_string_lossy elsewhere.
+  lines.rs             LineRange: a range of lines, first and last, from 1, both included. line_of(), lines_of() and lines_between() take a node's or two points' lines, and hold the rule for one that ends at column 0; lines_through() goes on to the line the end is on, for the definitions of search, call sites and the diff's look-up.
   types.rs             Shared types, plain data: Lang, FileType, OutlineEntry, OutlineKind, TestEntry, TestKind.
   error.rs             TilthError: what the library itself raises, an unusable query or a file it cannot read.
 src/
@@ -157,6 +158,8 @@ AGENTS.md              User-facing copy of the MCP instructions. Generated from 
 ```
 
 A module uses only the modules below it, in `src/`, in `crates/tilth-core/src/`, and in the library's `lang/` and `search/`. `tests/structure/layers.rs` holds each order as data and fails on a use that does not go down it, and on a module it does not name; `ARCHITECTURE.md` explains it.
+
+A range of lines is a `LineRange`, never a pair. A line is a `u32` from 1 and a tree's row a `usize` from 0; `tests/structure/lines.rs` fails on a row turned into a line in the production code of either crate outside `crates/tilth-core/src/lines.rs`. Nothing yet fails on a pair.
 
 The library's modules are private, so an item in it that nothing uses fails the build as dead code. The program takes a documented item from the library's root, and any other from `tilth_core::program`, which names each one. To use a new one, add it to that list; `tests/structure/program.rs` fails on an item there that the program no longer uses.
 

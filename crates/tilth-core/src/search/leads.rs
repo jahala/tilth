@@ -646,7 +646,7 @@ impl<'a, 't> CallingFile<'a, 't> {
         // stand for another there.
         let mut rows = spec(self.parsed.lang()).defines.rows.iter();
         let is_exported = !rows.any(|row| row.thing == Thing::Export)
-            || lines[place.lines.0 as usize - 1]
+            || lines[place.lines.first() as usize - 1]
                 .trim_start()
                 .starts_with("export");
         place.thing == Thing::Function && is_alone && is_exported

@@ -951,6 +951,7 @@ fn importer_from(file: &Path, wanted: &Wanted<'_>, search: Search<'_>) -> Option
     };
     let parsed = Parsed::new(content, lang)?;
     let content = parsed.text();
+    let text: Vec<&str> = content.lines().collect();
     let mut lines = Vec::new();
     let mut statements = String::new();
     let (mut bindings, mut declares) = (Vec::new(), false);
@@ -976,13 +977,8 @@ fn importer_from(file: &Path, wanted: &Wanted<'_>, search: Search<'_>) -> Option
             continue;
         };
         taken.retain(|taken| wanted(taken).as_ref() == Some(&resolved));
-        let (start_line, end_line) = reference.lines();
-        let statement = content
-            .lines()
-            .skip(start_line as usize - 1)
-            .take((end_line - start_line) as usize + 1)
-            .collect::<Vec<_>>()
-            .join("\n");
+        let covered = reference.lines();
+        let statement = covered.of(&text).join("\n");
         // A star statement takes every name without spelling one. Passing
         // them on (`export *`, a star import in a package's entry file, or
         // a CommonJS file's exports) carries the target to the file's own
@@ -995,7 +991,7 @@ fn importer_from(file: &Path, wanted: &Wanted<'_>, search: Search<'_>) -> Option
         if !(keep(&statement) || passes_every_name || (takes.every_name && mentions_wanted)) {
             continue;
         }
-        lines.push(start_line);
+        lines.push(covered.first());
         if through {
             via.get_or_insert(resolved);
         }

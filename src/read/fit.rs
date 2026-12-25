@@ -6,7 +6,10 @@
 use std::borrow::{Borrow, Cow};
 use std::iter::once;
 
+use tilth_core::LineRange;
+
 use crate::fit::{bytes, counted, left_out, longest};
+use crate::format::span;
 use crate::types::estimate_tokens;
 
 /// The text a read was asked for, before a budget cuts it.
@@ -146,7 +149,7 @@ impl<'a> Text<'a> {
     /// needs, if any.
     fn closing_with(&self, kept: usize, budget: u64, of: &str, need: Option<u64>) -> String {
         let rest = self.rest(kept);
-        let next = rest.first().map_or(0, |&(line, _)| line);
+        let next = rest.first().map_or(0, |lines| lines.first());
         let count = self.total() - kept;
         let what = match self.holds {
             Holds::Line => counted([(count, ("line", "lines"))]) + of,
@@ -188,12 +191,12 @@ impl<'a> Text<'a> {
 
     /// The lines of the file to read for what the first `kept` leave out:
     /// the rest of the block they end in, and each block after it.
-    fn rest(&self, mut kept: usize) -> Vec<(u32, u32)> {
+    fn rest(&self, mut kept: usize) -> Vec<LineRange> {
         let mut rest = Vec::new();
         for block in &self.blocks {
             match block.numbers.get(kept) {
                 Some(&from) => {
-                    rest.push((from, block.end));
+                    rest.extend(LineRange::new(from, block.end));
                     kept = 0;
                 }
                 None => kept -= block.numbers.len(),
@@ -220,17 +223,8 @@ pub(super) fn rows<S: Borrow<str>>(
 }
 
 /// `ranges` as the argument that reads them, at either door.
-fn section(ranges: &[(u32, u32)]) -> String {
-    let ranges: Vec<String> = ranges
-        .iter()
-        .map(|(start, end)| {
-            if start == end {
-                start.to_string()
-            } else {
-                format!("{start}-{end}")
-            }
-        })
-        .collect();
+fn section(ranges: &[LineRange]) -> String {
+    let ranges: Vec<String> = ranges.iter().map(|&lines| span(lines)).collect();
     argument("section", "sections", &ranges)
 }
 
@@ -253,6 +247,7 @@ mod tests {
     use super::super::{Answer, Related, Request, Show, View, answer, print, read};
     use super::{Holds, Lines, Text, bytes};
     use crate::fit::fits;
+    use tilth_core::LineRange;
     use tilth_core::program::cache::OutlineCache;
     use tilth_core::program::shown;
 
@@ -272,7 +267,7 @@ mod tests {
         /// The next line and the budget it needs.
         needs: Option<(u32, u64)>,
         /// The ranges to read after it, or from the next line on.
-        ranges: Vec<(u32, u32)>,
+        ranges: Vec<LineRange>,
     }
 
     impl Left {
@@ -296,7 +291,7 @@ mod tests {
             assert!(ranges.len() <= 20, "one call reads 20 ranges: {last}");
             let ranges = ranges.iter().map(|range| {
                 let (from, to) = range.split_once('-').unwrap_or((range, range));
-                (from.parse().unwrap(), to.parse().unwrap())
+                lines(from.parse().unwrap(), to.parse().unwrap())
             });
             let ranges = ranges.collect();
             Self {
@@ -361,7 +356,7 @@ mod tests {
             match ask {
                 Ask::Lines(ranges, _) => every_line(ranges),
                 Ask::Whole(view) => {
-                    let mut lines = every_line(&[(1, self.lines)]);
+                    let mut lines = every_line(&[lines(1, self.lines)]);
                     lines.retain(|&n| view.shows(n));
                     lines
                 }
@@ -373,7 +368,7 @@ mod tests {
     #[derive(Clone, Debug)]
     enum Ask {
         /// These ranges, with hash anchors or without.
-        Lines(Vec<(u32, u32)>, bool),
+        Lines(Vec<LineRange>, bool),
         Whole(Shown),
     }
 
@@ -416,22 +411,23 @@ mod tests {
                     return Show::View { view, related };
                 }
             };
-            let ranges: Vec<String> = ranges.iter().map(|(a, b)| format!("{a}-{b}")).collect();
+            let text = |range: &LineRange| format!("{}-{}", range.first(), range.last());
+            let ranges: Vec<String> = ranges.iter().map(text).collect();
             match <[String; 1]>::try_from(ranges) {
                 Ok([range]) => Show::Section { range, anchors },
                 Err(ranges) => Show::Sections { ranges, anchors },
             }
         }
 
-        /// Every kind of text a read is asked for, of a file of `lines`
+        /// Every kind of text a read is asked for, of a file of `last`
         /// lines: ranges alone, several, out of order and overlapping, the
         /// most one call takes, and each view.
-        fn every(lines: u32) -> Vec<Self> {
-            let twenty = (0..20).map(|i| (1 + i * 3, 2 + i * 3)).collect();
+        fn every(last: u32) -> Vec<Self> {
+            let twenty = (0..20).map(|i| lines(1 + i * 3, 2 + i * 3)).collect();
             vec![
-                Self::Lines(vec![(2, lines)], false),
-                Self::Lines(vec![(1, 40), (45, 46), (50, lines)], false),
-                Self::Lines(vec![(50, 52), (1, 30), (20, lines)], true),
+                Self::Lines(vec![lines(2, last)], false),
+                Self::Lines(vec![lines(1, 40), lines(45, 46), lines(50, last)], false),
+                Self::Lines(vec![lines(50, 52), lines(1, 30), lines(20, last)], true),
                 Self::Lines(twenty, false),
                 Self::Whole(Shown::Full),
                 Self::Whole(Shown::Anchored),
@@ -449,8 +445,12 @@ mod tests {
         line as usize * 7 % 60
     }
 
-    fn every_line(ranges: &[(u32, u32)]) -> Vec<u32> {
-        ranges.iter().flat_map(|&(from, to)| from..=to).collect()
+    fn lines(first: u32, last: u32) -> LineRange {
+        LineRange::new(first, last).unwrap()
+    }
+
+    fn every_line(ranges: &[LineRange]) -> Vec<u32> {
+        ranges.iter().flat_map(|range| range.numbers()).collect()
     }
 
     /// The numbers of the lines `out` shows, in print order.
@@ -508,7 +508,7 @@ mod tests {
             let mut read = shown(&out);
             if let Some((line, need)) = left.needs {
                 assert!(need > left.budget, "{budget}:\n{out}");
-                let alone = file.read(Ask::Lines(vec![(line, line)], false).show(), need);
+                let alone = file.read(Ask::Lines(vec![LineRange::one(line)], false).show(), need);
                 assert_eq!(shown(&alone), [line], "{alone}");
                 read.push(line);
             }
@@ -556,7 +556,7 @@ mod tests {
             Ask::Whole(Shown::Full),
             Ask::Whole(Shown::Stripped),
             Ask::Whole(Shown::Signature),
-            Ask::Lines(vec![(1, 1)], false),
+            Ask::Lines(vec![LineRange::one(1)], false),
         ] {
             let out = file.read(ask.show(), 300);
             let left = Left::of(&out);

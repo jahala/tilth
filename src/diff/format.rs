@@ -3,14 +3,15 @@ use std::fmt::Write;
 use std::path::Path;
 
 use crate::fit::counted;
-use crate::format::{names_phrase, noun, rel, skipped_files_note};
+use crate::format::{names_phrase, noun, rel, skipped_files_note, span};
 use crate::types::{Skip, estimate_tokens};
+use tilth_core::LineRange;
 use tilth_core::program::shown;
 
 use super::fit::{Doc, Item, Part, Section};
 use super::{
     Answer, ChangeType, CommitSummary, DiffLineKind, Edit, FileOverlay, FileStatus, Function, Gap,
-    MatchConfidence, Nothing, OtherEnd, Span, SymbolChange, ViewLine, Warning, qualified,
+    MatchConfidence, Nothing, OtherEnd, SymbolChange, ViewLine, Warning, qualified,
 };
 
 // ---------------------------------------------------------------------------
@@ -145,7 +146,7 @@ fn tally<'a>(diffs: impl IntoIterator<Item = &'a [FileOverlay]>) -> String {
                             OtherEnd::From(old) => (old.as_path(), file.path.as_path()),
                             OtherEnd::To(new) => (file.path_before(), new.as_path()),
                         };
-                        moves.insert((from, to, symbol.qualified_name(), symbol.old_span));
+                        moves.insert((from, to, symbol.qualified_name(), symbol.spans.before()));
                     }
                     ChangeType::Unchanged => {}
                 }
@@ -309,7 +310,7 @@ fn format_function_detail(
             let change = &overlay.symbol_changes[*i];
             let marker = format_marker(&change.change, &change.match_confidence);
             let label = change_label(change);
-            let (line, end_line) = change.span();
+            let span = format!("L{}-{}", change.span().first(), change.span().last());
             let name = change.qualified_name();
             sections.push(Section {
                 heading: String::new(),
@@ -318,12 +319,8 @@ fn format_function_detail(
                 parts: vec![Part::plain(change_lines(change))],
             });
             (
-                format!(
-                    "# Diff: {path} — {marker} {name} (L{line}-{end_line})\n  {name} ({label})\n"
-                ),
-                format!(
-                    "Read L{line}-{end_line} of {path} with tilth_read, or pass a larger budget."
-                ),
+                format!("# Diff: {path} — {marker} {name} ({span})\n  {name} ({label})\n"),
+                format!("Read {span} of {path} with tilth_read, or pass a larger budget."),
             )
         }
         Function::Ambiguous {
@@ -473,15 +470,10 @@ fn format_marker(change: &ChangeType, confidence: &MatchConfidence) -> String {
     }
 }
 
-/// Number of lines in a span.
-fn span_len((start, end): (u32, u32)) -> u32 {
-    end.saturating_sub(start) + 1
-}
-
 /// Format one symbol change as a single overview line (used inside file sections).
 fn format_symbol_line(change: &SymbolChange) -> String {
     let marker = format_marker(&change.change, &change.match_confidence);
-    let (line_no, _) = change.span();
+    let line_no = change.span().first();
 
     let mut s = format!("{marker:<8} {}", change.qualified_name());
 
@@ -506,16 +498,16 @@ fn format_symbol_line(change: &SymbolChange) -> String {
 /// went, and how long its text is and was. A row shows a changed signature
 /// itself.
 fn row_note(change: &SymbolChange) -> Option<String> {
-    let lines = |span: Option<Span>| {
-        let n = span_len(span?);
+    let lines = |span: Option<LineRange>| {
+        let n = span?.count();
         Some(format!("{n} {}", noun(n, "line", "lines")))
     };
     let length = match (&change.change, edited_part(change)) {
-        (ChangeType::Added, _) => Some(format!("new, {}", lines(change.new_span)?)),
-        (ChangeType::Deleted, _) => Some(format!("deleted, {}", lines(change.old_span)?)),
+        (ChangeType::Added, _) => Some(format!("new, {}", lines(change.spans.after())?)),
+        (ChangeType::Deleted, _) => Some(format!("deleted, {}", lines(change.spans.before())?)),
         (_, Some(part @ ("body" | "text"))) => {
-            let old = span_len(change.old_span?);
-            Some(format!("{part}, {old}→{}", lines(change.new_span)?))
+            let old = change.spans.before()?.count();
+            Some(format!("{part}, {old}→{}", lines(change.spans.after())?))
         }
         _ => None,
     };
@@ -575,11 +567,11 @@ fn edited_part(change: &SymbolChange) -> Option<&'static str> {
 /// One changed symbol's section, under `name`: its heading, any signature
 /// change, and its patch lines.
 fn change_section(name: &str, change: &SymbolChange) -> Section {
-    let (line, end_line) = change.span();
+    let (first, last) = (change.span().first(), change.span().last());
     let marker = format_marker(&change.change, &change.match_confidence);
     let label = change_label(change);
     Section {
-        heading: format!("\n## {marker} {name} — {label} (L{line}-{end_line})\n"),
+        heading: format!("\n## {marker} {name} — {label} (L{first}-{last})\n"),
         names: Some(Item::Symbol),
         holds: Item::Line,
         parts: vec![Part::plain(change_lines(change))],
@@ -629,8 +621,7 @@ fn gap_words(gap: &Gap) -> String {
         (gap.changed as usize, changed),
     ]);
     match gap.lines {
-        Some((first, last)) if first == last => format!("{what} (L{first})"),
-        Some((first, last)) => format!("{what} (L{first}-{last})"),
+        Some(lines) => format!("{what} (L{})", span(lines)),
         None => what,
     }
 }
@@ -708,7 +699,7 @@ mod tests {
     use super::*;
     use crate::diff::{
         ChangeType, Conflict, DiffLine, DiffLineKind, FileOverlay, LineCounts, MatchConfidence,
-        SymbolChange,
+        SymbolChange, Versions,
     };
     use std::path::PathBuf;
     use tilth_core::OutlineKind;
@@ -732,6 +723,13 @@ mod tests {
         }
     }
 
+    /// A symbol from line 42 on in both files, to line `old` in the one and
+    /// `new` in the other.
+    fn spans(old: u32, new: u32) -> Versions<LineRange> {
+        let to = |last| LineRange::new(42, last).unwrap();
+        Versions::Both(to(old), to(new))
+    }
+
     fn make_change(name: &str, change: ChangeType) -> SymbolChange {
         SymbolChange {
             name: name.to_string(),
@@ -739,8 +737,7 @@ mod tests {
             kind: OutlineKind::Function,
             change,
             match_confidence: MatchConfidence::Exact,
-            old_span: Some((42, 51)),
-            new_span: Some((42, 53)),
+            spans: spans(51, 53),
             old_sig: None,
             new_sig: None,
             lines: Vec::new(),
@@ -754,8 +751,7 @@ mod tests {
             kind: OutlineKind::Function,
             change: ChangeType::Edited(Edit::Signature),
             match_confidence: MatchConfidence::Exact,
-            old_span: Some((42, 51)),
-            new_span: Some((42, 51)),
+            spans: spans(51, 51),
             old_sig: Some(old.to_string()),
             new_sig: Some(new.to_string()),
             lines: Vec::new(),

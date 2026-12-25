@@ -7,9 +7,10 @@ use tree_sitter::Node;
 
 use crate::lang::import_rules::{
     Binding, Import, ImportRules, ModDecl, Origin, Outside, Reference, Resolver, Statements,
-    Target, compact, join_path, last_name, line_of, module_by_directory, module_by_stem,
-    source_by_shape, spelled_exactly, text, unquote,
+    Target, compact, join_path, last_name, module_by_directory, module_by_stem, source_by_shape,
+    spelled_exactly, text, unquote,
 };
+use crate::lines::line_of;
 use crate::manifests::Manifests;
 
 pub(crate) const IMPORTS: ImportRules = ImportRules {
