@@ -11,8 +11,8 @@ use tilth_core::program::scope::enclosing_definition_at;
 use tilth_core::program::{canonical, shown};
 use tilth_core::{LineRange, Walk, WalkConfig};
 
-use crate::budget::DEFAULT_BUDGET;
 use crate::config::Config;
+use crate::fit::DEFAULT_BUDGET;
 use crate::fit::fits;
 use crate::search::Kind;
 use crate::types::estimate_tokens;

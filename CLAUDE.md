@@ -89,9 +89,10 @@ src/
     mod.rs             The request both doors build (Request), answer(): analyze_deps and the canonical scope, into an Answer. deps() is answer() then print::print().
     print.rs           print(): writes an Answer to its budget, as the longest prefix of its steps (Step, Page::steps) that fits with the lines that count the rest, and reads nothing; a test in it fails if it names a read.
   list/
-    mod.rs             Request (a walk and an Ask: Tree or Files) and list(): one parallel walk into the tree's or the flat list's answer, fitted and printed.
+    mod.rs             Request (a walk and an Ask: Tree, Map or Files) and list(): one parallel walk into the tree's or the flat list's answer, fitted and printed.
+    names.rs           The names a map (the CLI's --map, which no MCP tool offers) shows beside a code file, from its outline.
     fit.rs             Cuts either answer to its budget: the longest prefix of its steps that fits. The tree's steps go level by level, folders before files; the flat list's in path order.
-    print.rs           Writes the tree with rollups (tilth_list) and the flat list (the CLI's glob query), as far as the fit keeps them, with the counts of the rest; reads nothing, and a test in it fails if it names a read.
+    print.rs           Writes the tree with rollups (tilth_list, and the map with its names) and the flat list (the CLI's glob query), as far as the fit keeps them, with the counts of the rest; reads nothing, and a test in it fails if it names a read.
   diff/
     mod.rs             Structural diff types, the request both doors build (Request, Ask, Source), answer(): every read, into an Answer (Nothing, Overview, File, Function, Log) with Warning values and each file's conflicts. diff() is answer() then format::print().
     error.rs           DiffError: why a diff has no answer, with GitError and Error whole in it. Unread: why one file of an answer shows no symbols.
@@ -141,9 +142,7 @@ src/
   strip.rs             Which lines of a source text are noise (plain comments, debug logs, repeated blank lines), for read and search.
   blast.rs             Blast radius: the callers of definitions touched by edits, as data (Blast), and its text. Above diff and search, whose matching and wording it uses.
   format.rs            Output formatting helpers, and the wording several tools print.
-  fit.rs               What every fit to a budget shares: fits, the left-out line, prefix (largest fitting count of steps), longest (the same, with the lines that count the rest), fair_share (what each of several parts may take).
-  budget.rs            DEFAULT_BUDGET, and the older cut not yet rebuilt on fit: apply (by position).
-  map.rs               Codebase map generation (CLI only, disabled as MCP tool).
+  fit.rs               What every fit to a budget shares: DEFAULT_BUDGET, fits, the left-out line, prefix (largest fitting count of steps), longest (the same, with the lines that count the rest), fair_share (what each of several parts may take).
   overview/
     mod.rs             fingerprint(): the project overview an MCP session opens with, one function per line of it, and the deadline its parts share.
     sample.rs          The walks behind it: count_sources(), the languages of the whole tree up to a cap, and sample_files(), the top of the project and of each workspace member, which the dirs and tests lines describe.

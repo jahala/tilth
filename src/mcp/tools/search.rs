@@ -43,7 +43,7 @@ impl<'a> Request<'a> {
             full: args.boolean("full")?.unwrap_or(false),
             budget: args
                 .whole_number("budget", 1)?
-                .unwrap_or(crate::budget::DEFAULT_BUDGET),
+                .unwrap_or(crate::fit::DEFAULT_BUDGET),
             gitignore: args.boolean("gitignore")?,
         })
     }

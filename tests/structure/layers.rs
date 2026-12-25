@@ -29,9 +29,8 @@ const PROGRAM: Order = &[
     &["fit"],
     // Why a read, a search or a grok failed.
     &["error"],
-    &["budget"],
     // The tools that use no other.
-    &["read", "list", "deps", "map", "overview", "install"],
+    &["read", "list", "deps", "overview", "install"],
     // They show a file as `read` does.
     &["diff", "search"],
     // They build on a search or a diff.
