@@ -10,6 +10,7 @@ use tilth_core::program::table::spec;
 use tilth_core::{BloomFilterCache, Lang, OutlineKind, Parsed, Walk, WalkConfig, outline_entries};
 
 use super::answer::ResolvedTarget;
+use super::fit;
 use super::target::{
     Resolved, TargetSpec, find_by_start_line, find_entry_at_line, parse_target_spec, resolve,
     resolve_by_name, resolve_by_path_line,
