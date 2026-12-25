@@ -1545,6 +1545,21 @@ mod tests {
         assert!(links_in(&files).contains(&app));
     }
 
+    #[test]
+    fn a_cycle_of_files_that_pass_each_other_on_whole_ends() {
+        let files = [
+            ("impl.ts", "export function alpha() {}\n"),
+            (
+                "a.ts",
+                "export * as impl from \"./impl\";\nexport * as b from \"./b\";\n",
+            ),
+            ("b.ts", "export * as a from \"./a\";\n"),
+            ("app.ts", "import { a } from \"./b\";\na.impl.alpha();\n"),
+        ];
+        let app = ("app.ts".to_owned(), true, Some("b.ts".to_owned()));
+        assert!(links_in(&files).contains(&app));
+    }
+
     /// A Rust module gives its names on by `pub use`, and to the modules in it
     /// by any `use`.
     #[test]

@@ -518,51 +518,47 @@ fn module_stem(file: &Path) -> Option<&str> {
 /// `export = a` and an assignment to `module.exports` or to a property of the
 /// exports, by names or by an object that holds them.
 fn exported(root: Node, src: &str) -> Vec<Binding> {
-    let mut out = Vec::new();
     let mut cursor = root.walk();
-    for statement in root.named_children(&mut cursor) {
-        match statement.kind() {
-            "export_statement" if statement.child_by_field_name("source").is_none() => {
-                out.extend(re_exported(statement, src));
-                let assigned = || statement.child(1).filter(|sign| sign.kind() == "=");
-                let value = statement
-                    .child_by_field_name("value")
-                    .or_else(|| assigned()?.next_named_sibling());
-                out.extend(
-                    value
-                        .into_iter()
-                        .flat_map(|value| held_by_exports(value, src)),
-                );
-            }
-            "expression_statement" => {
-                let first = statement.named_child(0);
-                let is_set = |node: &Node| node.kind() == "assignment_expression";
-                let mut sets = first.filter(is_set);
-                while let Some(set) = sets {
-                    let (left, right) = (
-                        set.child_by_field_name("left"),
-                        set.child_by_field_name("right"),
-                    );
-                    sets = right.filter(is_set);
-                    let (Some(left), Some(value)) = (left, right) else {
-                        break;
-                    };
-                    if is_module_exports(left, src) {
-                        out.extend(held_by_exports(value, src));
-                    } else if is_exports_property(left, src) && value.kind() == "identifier" {
-                        let name = left
-                            .child_by_field_name("property")
-                            .or_else(|| left.child_by_field_name("index"));
-                        out.extend(
-                            name.map(|name| Binding::member(&name_at(name, src), text(value, src))),
-                        );
-                    }
-                }
-            }
-            _ => {}
+    let statements = root.named_children(&mut cursor);
+    let exported = statements.flat_map(|statement| match statement.kind() {
+        "export_statement" if statement.child_by_field_name("source").is_none() => {
+            let assigned = || statement.child(1).filter(|sign| sign.kind() == "=");
+            let value = statement
+                .child_by_field_name("value")
+                .or_else(|| assigned()?.next_named_sibling());
+            let held = value.map_or_else(Vec::new, |value| held_by_exports(value, src));
+            [re_exported(statement, src), held].concat()
         }
+        "expression_statement" => set_on_exports(statement, src),
+        _ => Vec::new(),
+    });
+    exported.collect()
+}
+
+/// What `statement` sets as the exports of its file, or as one of them:
+/// `exports = module.exports = a`, `exports.b = a`.
+fn set_on_exports(statement: Node, src: &str) -> Vec<Binding> {
+    fn set(node: Node) -> Option<(Node, Node)> {
+        let (left, right) = (
+            node.child_by_field_name("left")?,
+            node.child_by_field_name("right")?,
+        );
+        (node.kind() == "assignment_expression").then_some((left, right))
     }
-    out
+    let first = statement.named_child(0).and_then(set);
+    let sets = std::iter::successors(first, |&(_, value)| set(value));
+    let exported = sets.flat_map(|(left, value)| {
+        if is_module_exports(left, src) {
+            return held_by_exports(value, src);
+        }
+        let name = left
+            .child_by_field_name("property")
+            .or_else(|| left.child_by_field_name("index"))
+            .filter(|_| is_exports_property(left, src) && value.kind() == "identifier");
+        let export = name.map(|name| Binding::member(&name_at(name, src), text(value, src)));
+        export.into_iter().collect()
+    });
+    exported.collect()
 }
 
 /// What a file exports by exporting `value` as a whole: the name it is, or

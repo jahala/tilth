@@ -100,7 +100,9 @@ impl PassesOn {
             return HashSet::new();
         };
         let spelled = given.iter().flat_map(|given| match given {
-            Binding::Source { name } | Binding::Member { name, .. } => vec![name.as_str()],
+            Binding::Source { name } | Binding::Member { name, .. } => {
+                vec![name.split('.').next().unwrap_or(name)]
+            }
             Binding::Glob => names.iter().map(String::as_str).collect(),
         });
         spelled.collect()
@@ -123,43 +125,44 @@ impl PassesOn {
             Binding::Member { name, member } if member == DEFAULT => Some(name),
             _ => None,
         };
-        let is_whole = |of: &str| matches!(binding, Binding::Source { .. }) && of == DEFAULT;
-        let of_one = |given: &Binding| match (binding, given) {
-            (
-                Binding::Member { name, member },
-                Binding::Member {
-                    name: by,
-                    member: of,
-                },
-            ) if member == by => Some(Binding::member(name, of)),
-            (Binding::Source { name }, Binding::Member { name: by, member }) if is_whole(by) => {
-                Some(Binding::member(name, member))
+        let any_name = |module| names.iter().any(|name| uses(module, name));
+        let of_one = |given: &Binding| {
+            let Some(by) = given.name() else {
+                return match binding {
+                    Binding::Member { member, .. } if names.contains(member) => {
+                        Some(binding.clone())
+                    }
+                    Binding::Glob => any_name(None).then_some(Binding::Glob),
+                    _ => whole
+                        .filter(|whole| any_name(Some(whole)))
+                        .map(|whole| Binding::source(whole)),
+                };
+            };
+            // `impl` of `mid.impl`: the target is in a module the file holds.
+            let (first, inner) = by
+                .split_once('.')
+                .map_or((by, None), |(first, inner)| (first, Some(inner)));
+            let renamed = |name: &str| match (given, inner) {
+                (Binding::Member { member, .. }, _) => Some(Binding::member(name, member)),
+                (_, None) => Some(Binding::source(name)),
+                (_, Some(inner)) => {
+                    uses(Some(name), inner).then(|| Binding::source(&format!("{name}.{inner}")))
+                }
+            };
+            match binding {
+                Binding::Glob => uses(None, by).then(|| given.clone()),
+                Binding::Member { name, member } if member == first => renamed(name),
+                Binding::Source { name } if by == DEFAULT => renamed(name),
+                _ => whole.filter(|whole| uses(Some(whole), by)).map(|whole| {
+                    // Files that pass one another on whole would make a path
+                    // longer for ever, so it is of two names at most.
+                    if matches!(given, Binding::Source { .. }) && inner.is_none() {
+                        Binding::source(&format!("{whole}.{by}"))
+                    } else {
+                        Binding::source(whole)
+                    }
+                }),
             }
-            (Binding::Member { name, member: of }, Binding::Source { name: by }) if of == by => {
-                Some(Binding::source(name))
-            }
-            (Binding::Source { name }, Binding::Source { name: by }) if is_whole(by) => {
-                Some(Binding::source(name))
-            }
-            (Binding::Member { member, .. }, Binding::Glob) if names.contains(member) => {
-                Some(binding.clone())
-            }
-            (Binding::Glob, Binding::Glob) => names
-                .iter()
-                .any(|name| uses(None, name))
-                .then_some(Binding::Glob),
-            (Binding::Glob, Binding::Source { name } | Binding::Member { name, .. }) => {
-                uses(None, name).then(|| given.clone())
-            }
-            (_, Binding::Glob) => whole
-                .filter(|whole| names.iter().any(|name| uses(Some(whole), name)))
-                .map(|whole| Binding::source(whole)),
-            (_, Binding::Member { name, .. }) => whole
-                .filter(|whole| uses(Some(whole), name))
-                .map(|whole| Binding::source(whole)),
-            (_, Binding::Source { name }) => whole
-                .filter(|whole| uses(Some(whole), name))
-                .map(|whole| Binding::source(&format!("{whole}.{name}"))),
         };
         given.iter().filter_map(of_one).collect()
     }
