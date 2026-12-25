@@ -12,9 +12,8 @@ use tilth_core::program::shown;
 use tilth_core::program::siblings::ResolvedSibling;
 
 use super::answer::{
-    Body, CallSites, CallerBody, CallerPart, Callers, Capped, Entry, Fence, FenceLine, Impact,
-    Layout, LeftOut, Locations, OtherReading, Overview, Part, Reading, Rows, Section, Site,
-    Uncalled,
+    Body, CallSites, CallerBody, CallerPart, Callers, Entry, Fence, FenceLine, Impact, Layout,
+    LeftOut, Locations, OtherReading, Overview, Part, Reading, Rows, Section, Site, Uncalled,
 };
 use super::callers::called_name;
 use super::symbol::word_pattern;
@@ -23,7 +22,9 @@ use crate::format::{
     self, FILES_SHOWN, calls_by_name_note, capped_list, elsewhere_note, names_phrase, noun, rel,
     skipped_files_note,
 };
-use crate::types::{FacetKind, Hit, HitKind, SearchResult, Skip, UsagesAre, estimate_tokens};
+use crate::types::{
+    Capped, FacetKind, Hit, HitKind, SearchResult, Skip, UsagesAre, estimate_tokens,
+};
 
 /// What a search calls its hits, and a caller search its own, singular and
 /// plural.
