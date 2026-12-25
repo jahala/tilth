@@ -337,13 +337,11 @@ pub(super) fn read_code(path: &Path) -> Option<Parsed> {
     read_target(path, Some(lang)).ok().flatten()
 }
 
-/// The names `entries` and their members only declare, without a body: an
+/// The names `entries` and all they hold only declare, without a body: an
 /// interface's or a trait's methods.
 fn declared_only(entries: &[OutlineEntry]) -> HashSet<&str> {
-    let with_members = entries
-        .iter()
-        .chain(entries.iter().flat_map(|e| &e.children));
-    let (declared, bodied): (Vec<_>, Vec<_>) = with_members.partition(|entry| entry.bodiless);
+    let entries = with_members(entries).into_iter();
+    let (declared, bodied): (Vec<_>, Vec<_>) = entries.partition(|entry| entry.bodiless);
     let bodied: HashSet<&str> = bodied.iter().flat_map(|entry| entry.names()).collect();
     let declared = declared.iter().flat_map(|entry| entry.names());
     declared.filter(|name| !bodied.contains(name)).collect()
@@ -700,7 +698,7 @@ fn exported_names<'a>(
     lang: Lang,
 ) -> Vec<&'a str> {
     let mut names = declared.to_vec();
-    for entry in entries {
+    for entry in with_members(entries) {
         match entry.kind {
             OutlineKind::Import => {}
             // A clause specifier is a name other files import from here,
@@ -712,7 +710,7 @@ fn exported_names<'a>(
                     names.push(&entry.name);
                 }
             }
-            _ => collect_symbol_names(entry, &mut names),
+            _ => names.extend(entry.names()),
         }
     }
     let names = names.into_iter().filter_map(|name| spelled(name, lang));
@@ -874,15 +872,11 @@ fn choose_names(
 // Internal helpers
 // ---------------------------------------------------------------------------
 
-/// Collect symbol names from an outline entry and its children.
-fn collect_symbol_names<'a>(entry: &'a OutlineEntry, out: &mut Vec<&'a str>) {
-    out.extend(entry.names());
-    for child in &entry.children {
-        // Include public methods of classes/structs/impls
-        if !matches!(child.kind, OutlineKind::Import | OutlineKind::Export) {
-            out.extend(child.names());
-        }
-    }
+/// `entries` and all they hold, each before what it holds.
+fn with_members<'a>(entries: &'a [OutlineEntry]) -> Vec<&'a OutlineEntry> {
+    let members =
+        |entry: &'a OutlineEntry| std::iter::once(entry).chain(with_members(&entry.children));
+    entries.iter().flat_map(members).collect()
 }
 
 /// What a use in another file spells of `name`, which an entry has in `lang`:
@@ -1781,7 +1775,7 @@ mod tests {
     /// use of it is spelled with, once, or for nothing.
     #[test]
     fn a_name_is_exported_as_the_word_that_spells_it() {
-        let cases: [(Lang, &str, &[&str]); 5] = [
+        let cases: [(Lang, &str, &[&str]); 7] = [
             (
                 Lang::Cpp,
                 "template <typename T> struct Shelf {};\ntemplate <> struct Shelf<int> {};\ntemplate <> struct Shelf<a::Book> {};\nstruct Till {\n  ~Till() {}\n  bool operator==(int o) { return o; }\n  auto operator<=>(int o) { return o; }\n  operator bool() { return true; }\n};\n",
@@ -1802,6 +1796,17 @@ mod tests {
                 Lang::Kotlin,
                 "fun `opens at nine`() {}\nfun open() {}\n",
                 &["`opens at nine`", "open"],
+            ),
+            // The members of a type in a block of its namespace.
+            (
+                Lang::CSharp,
+                "namespace Shop {\n  class Till {\n    void Open() {}\n  }\n}\n",
+                &["Open", "Shop", "Till"],
+            ),
+            (
+                Lang::Ruby,
+                "module Shop\n  class Till\n    def open\n    end\n  end\nend\n",
+                &["Shop", "Till", "open"],
             ),
         ];
         for (lang, source, names) in cases {
@@ -1878,6 +1883,20 @@ mod tests {
             calls_of(&files, "till.c"),
             owned(&[("app.c", 2, "ring", Link::ByName)])
         );
+    }
+
+    /// Ruby writes a call that takes no argument as the name alone.
+    #[test]
+    fn a_bare_ruby_call_among_arguments_is_tied_by_the_require() {
+        let files = [
+            ("till.rb", "def brew(n = 1)\nend\n"),
+            (
+                "app.rb",
+                "require_relative 'till'\nputs brew 1\nfoo(brew)\nfoo 1, brew\n",
+            ),
+        ];
+        let expected = [2, 3, 4].map(|line| ("app.rb", line, "brew", Link::Imports));
+        assert_eq!(calls_of(&files, "till.rb"), owned(&expected));
     }
 
     /// An import of the module around a file spells no name of it.
