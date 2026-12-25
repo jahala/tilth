@@ -395,7 +395,9 @@ fn imports_resolve_to_the_units_a_reader_opens() {
     let dir = tempfile::tempdir().unwrap();
     fs::write(dir.path().join("go.mod"), "module example.com/shop\n").unwrap();
     fs::create_dir(dir.path().join("cart")).unwrap();
-    fs::write(dir.path().join("cart").join("cart.go"), "package cart\n").unwrap();
+    for file in ["cart.go", "item.go"] {
+        fs::write(dir.path().join("cart").join(file), "package cart\n").unwrap();
+    }
     fs::write(dir.path().join("util.ts"), "export const x = 1;\n").unwrap();
 
     let go = "package main\n\nimport \"example.com/shop/cart\"\n";
