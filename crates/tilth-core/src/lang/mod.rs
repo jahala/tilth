@@ -29,10 +29,10 @@ pub(crate) mod tsx;
 pub(crate) mod typescript;
 
 use std::collections::HashMap;
-use std::ffi::OsStr;
 use std::path::Path;
 use std::sync::LazyLock;
 
+use crate::data::DataFormat;
 use crate::lang::table::spec;
 use crate::types::{FileType, Lang};
 
@@ -57,9 +57,10 @@ pub fn detect_file_type(path: &Path) -> FileType {
             // Non-code extensions stay enumerated here.
             match ext {
                 "md" | "mdx" | "rst" => FileType::Markdown,
-                "json" | "yaml" | "yml" | "toml" | "xml" | "ini" => FileType::StructuredData,
+                "xml" | "ini" => FileType::StructuredData,
                 "csv" | "tsv" => FileType::Tabular,
                 "log" => FileType::Log,
+                _ if DataFormat::of(path).is_some() => FileType::StructuredData,
                 _ => FileType::Other,
             }
         }
@@ -124,8 +125,10 @@ pub fn test_convention(path: &Path, scope: &Path) -> Option<&'static str> {
             _ => None,
         };
         let dirs = path.strip_prefix(scope).ok()?.parent()?;
-        dirs.components()
-            .find_map(|dir| test_dir(dir.as_os_str(), lang))
+        // The outermost that follows one names it.
+        dirs.ancestors()
+            .filter_map(|dir| test_dir(dir, lang))
+            .last()
     })
 }
 
@@ -137,23 +140,26 @@ pub fn is_test_file(path: &Path, scope: &Path) -> bool {
     test_convention(path, scope).is_some()
 }
 
-/// The test convention a directory named `name` follows for a file of
-/// `lang`. In every language, and for a file in none, that is `tests/` (Rust,
-/// Python, PHP), `test/` (JavaScript, Ruby, Elixir, and the `src/test/` of
-/// Java, Kotlin and Scala), `spec/` (Ruby), `__tests__/` (JavaScript),
-/// `Tests/` (Swift) or `*.Tests/` (C#). A language adds its own
-/// (`TestRules::directory`): Kotlin's `commonTest/`.
+/// The test convention the directory `dir` follows for a file of `lang`, by
+/// its own name. In every language, and for a file in none, that is `tests/`
+/// (Rust, Python, PHP), `test/` (JavaScript, Ruby, Elixir, and the `src/test/`
+/// of Java, Kotlin and Scala), `spec/` (Ruby) or `specs/`, `__tests__/`
+/// (JavaScript), `Tests/` (Swift), `Test/` or `*.Tests/` (C#). A language adds
+/// its own (`TestRules::directory`): Kotlin's `commonTest/`, and Scala's
+/// `src/it/scala/`, which the folders above it tell too.
 #[must_use]
-pub fn test_dir(name: &OsStr, lang: Option<Lang>) -> Option<&'static str> {
-    let name = name.to_str()?;
+pub fn test_dir(dir: &Path, lang: Option<Lang>) -> Option<&'static str> {
+    let name = dir.file_name()?.to_str()?;
     match name {
         "tests" => Some("tests/"),
         "test" => Some("test/"),
         "spec" => Some("spec/"),
+        "specs" => Some("specs/"),
         "__tests__" => Some("__tests__/"),
         "Tests" => Some("Tests/"),
+        "Test" => Some("Test/"),
         _ if name.ends_with(".Tests") => Some("*.Tests/"),
-        _ => (spec(lang?).tests.directory)(name),
+        _ => (spec(lang?).tests.directory)(dir),
     }
 }
 
@@ -295,6 +301,8 @@ mod tests {
             ("src/greet.spec.cts", true),
             ("test.js", true),
             ("spec.js", true),
+            ("src/greet-test.js", true),
+            ("src/test-greet.mjs", true),
             ("src/__tests__/greet.tsx", true),
             ("test/greet.mjs", true),
             ("src/test/java/acme/AppTest.java", true),
@@ -317,6 +325,9 @@ mod tests {
             ("integrationTests/java/acme/AppIT.java", true),
             ("src/testFixtures/java/acme/Orders.java", true),
             ("core/testSlow/src/Slow.scala", true),
+            ("core/src/it/scala/acme/Db.scala", true),
+            ("specs/greet.cs", true),
+            ("Test/Greet.cs", true),
             ("NewTypesTests/PetTests.cs", true),
             ("AppUITests/LaunchCase.swift", true),
             ("main.py", false),
@@ -339,6 +350,9 @@ mod tests {
             ("orders-test/src/main/kotlin/App.kt", false),
             ("src/main/java/acme/test_utils/App.java", false),
             ("src/abTest/index.ts", false),
+            ("src/contest-page.ts", false),
+            ("src/it/unibo/App.scala", false),
+            ("src/main/scala/it/scala/App.scala", false),
             ("Contests/Contest.cs", false),
             ("testdata/proto/a.pb.go", false),
         ] {
@@ -365,6 +379,8 @@ mod tests {
             ("a.spec.js", "*.spec.*"),
             ("a_test.ts", "*_test.*"),
             ("a_spec.js", "*_spec.*"),
+            ("a-test.js", "*-test.*"),
+            ("test-a.js", "test-*.*"),
             ("a_spec.rb", "*_spec.rb"),
             ("a_test.rb", "*_test.rb"),
             ("a_test.exs", "*_test.exs"),

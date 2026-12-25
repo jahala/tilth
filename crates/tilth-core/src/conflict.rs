@@ -2,6 +2,8 @@
 
 use tree_sitter::{Point, Range};
 
+use crate::lines::LineStart;
+
 /// The fewest times a marker repeats its character: git's default.
 const MARKER_LENGTH: usize = 7;
 
@@ -65,25 +67,6 @@ fn marker(line: &str) -> Option<(Marker, usize)> {
     (length >= MARKER_LENGTH && ends).then_some((marker, length))
 }
 
-/// Where a line starts.
-#[derive(Clone, Copy)]
-struct LineStart {
-    byte: usize,
-    row: usize,
-}
-
-impl LineStart {
-    /// The lines from this one up to `end`.
-    fn to(self, end: Self) -> Range {
-        Range {
-            start_byte: self.byte,
-            end_byte: end.byte,
-            start_point: Point::new(self.row, 0),
-            end_point: Point::new(end.row, 0),
-        }
-    }
-}
-
 /// A conflict whose last marker is still to come.
 struct Unclosed {
     /// How often its markers repeat their character.
@@ -101,13 +84,10 @@ struct Unclosed {
 pub fn find(text: &str) -> Vec<Conflict> {
     let mut found = Vec::new();
     let mut unclosed: Option<Unclosed> = None;
-    let mut next = LineStart { byte: 0, row: 0 };
-    for (row, content) in text.split_inclusive('\n').enumerate() {
+    let mut next = LineStart::default();
+    for content in text.split_inclusive('\n') {
         let line = next;
-        next = LineStart {
-            byte: line.byte + content.len(),
-            row: row + 1,
-        };
+        next = line.after(content);
         let Some((marker, length)) = marker(content) else {
             continue;
         };
@@ -331,12 +311,7 @@ def three():
         assert_defines(
             Lang::Rust,
             RUST,
-            &[
-                ("one", 1, 7),
-                ("S", 9, 9),
-                ("impl S", 11, 13),
-                ("two", 12, 12),
-            ],
+            &[("one", 1, 7), ("S", 9, 9), ("S", 11, 13), ("two", 12, 12)],
         );
         assert_defines(
             Lang::Python,

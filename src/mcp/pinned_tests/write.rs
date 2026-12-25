@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use tilth_core::program::{canonical, shown};
 
 use super::{assert_pinned, tool_answer};
-use crate::format::line_hash;
+use crate::anchor::Anchor;
 use crate::git::tests::{git, repo};
 
 const GEOMETRY: &str = "pub fn area(w: u32, h: u32) -> u32 {\n    w * h\n}\n";
@@ -15,13 +15,12 @@ const PLOT: &str = "use crate::geometry::area;\n\npub fn plot() -> u32 {\n    ar
 const NOTES: &str = "one\ntwo\n";
 
 /// The anchor of `GEOMETRY`'s line `n`, as `tilth_read` prints it.
-fn anchor(n: usize) -> String {
-    let line = GEOMETRY.lines().nth(n - 1).unwrap();
-    format!("{n}:{:03x}", line_hash(line.as_bytes()))
+fn anchor(n: u32) -> String {
+    Anchor::of(n, GEOMETRY.lines().nth(n as usize - 1).unwrap()).to_string()
 }
 
 /// A hash edit of `GEOMETRY`'s line `n` to `content`.
-fn edit(n: usize, content: &str) -> Value {
+fn edit(n: u32, content: &str) -> Value {
     json!({"path": "src/geometry.rs", "edits": [{"start": anchor(n), "content": content}]})
 }
 

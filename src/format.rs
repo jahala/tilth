@@ -354,51 +354,6 @@ pub fn number_lines(content: &str, start: u32) -> String {
     out
 }
 
-// ---------------------------------------------------------------------------
-// Hashline support (edit mode)
-// ---------------------------------------------------------------------------
-
-/// FNV-1a hash of a line, truncated to 12 bits (3 hex chars).
-/// Used as a per-line content checksum for edit-mode anchors.
-pub(crate) fn line_hash(bytes: &[u8]) -> u16 {
-    let mut h: u32 = 0x811c_9dc5;
-    for &b in bytes {
-        h ^= u32::from(b);
-        h = h.wrapping_mul(0x0100_0193);
-    }
-    (h & 0xFFF) as u16
-}
-
-/// Format lines with hashline anchors: `{line}:{hash}|{content}`
-/// Used in edit mode so the agent can reference lines by content hash.
-pub fn hashlines(content: &str, start: u32) -> String {
-    hashlines_of(content.lines(), start)
-}
-
-/// [`hashlines`] over lines already split, so an empty last line, which
-/// `str::lines` gives no line of its own, shows with its anchor.
-pub fn hashlines_of<'a>(lines: impl IntoIterator<Item = &'a str>, start: u32) -> String {
-    let mut out = String::new();
-    for (i, line) in lines.into_iter().enumerate() {
-        let num = start as usize + i;
-        let hash = line_hash(line.as_bytes());
-        let _ = writeln!(out, "{num}:{hash:03x}|{line}");
-    }
-    out
-}
-
-/// Parse a hashline anchor `"42:a3f"` into `(line_number, hash)`.
-/// Inverse of the format produced by [`hashlines`].
-pub(crate) fn parse_anchor(s: &str) -> Option<(usize, u16)> {
-    let (line_str, hash_str) = s.split_once(':')?;
-    let line: usize = line_str.trim().parse().ok()?;
-    if line == 0 {
-        return None; // 1-indexed
-    }
-    let hash = u16::from_str_radix(hash_str.trim(), 16).ok()?;
-    Some((line, hash))
-}
-
 /// Path relative to scope for cleaner output, as [`shown::path`] prints it.
 /// Falls back to full path.
 pub(crate) fn rel(path: &Path, scope: &Path) -> String {
@@ -421,6 +376,25 @@ pub(crate) fn shown_unit(unit: &Unit, path: &Path) -> String {
         Unit::Package(_) if path.is_empty() => "./".to_string(),
         Unit::Package(_) => format!("{path}/"),
     }
+}
+
+/// True if `query` appears in `text` as a whole identifier — flanked by
+/// non-word characters (anything outside `[A-Za-z0-9_]`) or string ends.
+pub(crate) fn contains_identifier(text: &str, query: &str) -> bool {
+    if query.is_empty() {
+        return false;
+    }
+    text.match_indices(query).any(|(abs, _)| {
+        let bytes = text.as_bytes();
+        let before_ok = abs == 0 || !is_word_byte(bytes[abs - 1]);
+        let end_pos = abs + query.len();
+        let after_ok = end_pos == bytes.len() || !is_word_byte(bytes[end_pos]);
+        before_ok && after_ok
+    })
+}
+
+fn is_word_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_'
 }
 
 #[cfg(test)]

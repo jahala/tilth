@@ -8,20 +8,16 @@ tilth is one binary. It works as a command-line tool and as an MCP server, which
 
 ```
 $ tilth fastapi/dependencies/utils.py
-# fastapi/dependencies/utils.py (1026 lines, ~9.6k tokens)
+# fastapi/dependencies/utils.py (1026 lines, ~9.6k tokens) [outline]
 
-[1-]   imports: dataclasses, inspect, sys
-[86-110]     fn ensure_multipart_is_installed
-           def ensure_multipart_is_installed() -> None
-[113-125]    fn get_parameterless_sub_dependant
-           def get_parameterless_sub_dependant(*, depends: params.Depends, path: str) -> Dependant
-[128-179]    fn get_flat_dependant
-           def get_flat_dependant(
+[1-]   imports: dataclasses(2), inspect, sys, collections.abc, contextlib, and 21 more
+[71-75]      var multipart_not_installed_error
+[76-83]      var multipart_incorrect_install_error
+[86-110]     def ensure_multipart_is_installed() -> None
+[113-125]    def get_parameterless_sub_dependant(*, depends: params.Depends, path: str) -> Dependant
 ...
-[203-215]    fn _get_signature
-           def _get_signature(call: Callable[..., Any]) -> inspect.Signature
-[218-232]    fn get_typed_signature
-           def get_typed_signature(call: Callable[..., Any]) -> inspect.Signature
+[203-215]    def _get_signature(call: Callable[..., Any]) -> inspect.Signature
+[218-232]    def get_typed_signature(call: Callable[..., Any]) -> inspect.Signature
 ...
 ```
 
@@ -309,6 +305,8 @@ claude --disallowedTools "Bash,Grep,Glob"
 
 The rule counts tokens, not lines, so a 120-line module prints whole and a file of a few very long lines gets an outline.
 
+The outline of a JSON, YAML or TOML file lists its keys and list items with their lines, from the top level down to the depth that fits. A cut one says how much each key leaves out (`steps: 2 of 9 items`), and lines that could not be read are named.
+
 A search prints a line of up to 400 characters whole. A longer line, such as one in a bundle or a data file, prints as a 400-character window around the match and ends with the line's length: `…xxx needle xxx… [6011 chars]`.
 
 When the output is piped to another program, the command-line tool prints the full file, the way `cat` would. MCP reads and terminal reads follow the table.
@@ -400,12 +398,12 @@ Search walks the whole tree, so time grows with the size of the repository.
 
 tilth is about 29,000 lines of Rust, plus as many again in tests, with no runtime dependencies.
 
-- **tree-sitter** parses 17 languages: Rust, TypeScript, TSX, JavaScript, Python, Go, Java, Scala, C, C++, Ruby, PHP, C#, Swift, Kotlin, Elixir and Bash. tilth uses it for definitions, callees, callers and outlines. Dockerfile and Make files are recognised but not parsed.
+- **tree-sitter** parses 17 languages: Rust, TypeScript, TSX, JavaScript, Python, Go, Java, Scala, C, C++, Ruby, PHP, C#, Swift, Kotlin, Elixir and Bash. tilth uses it for definitions, callees, callers and outlines. It also reads the keys and list items of JSON, YAML and TOML files, for their outlines alone. Dockerfile and Make files are recognised but not parsed.
 - **ripgrep's crates** (`grep-regex`, `grep-searcher`) run content search.
-- The **ignore** crate walks directories in parallel. By default tilth searches every file, including gitignored ones, and skips common build and dependency folders such as `node_modules`, `target` and `.venv`.
+- The **ignore** crate walks directories in parallel. By default tilth searches every file, including gitignored ones, and skips common build and dependency folders such as `node_modules`, `target`, `.venv` and `site-packages`.
 - To honor `.gitignore`, `.ignore` and Git exclude rules as well, set `TILTH_RESPECT_GITIGNORE=1` before starting tilth, or pass `--respect-gitignore` on the CLI. Over MCP, `tilth_search` and `tilth_list` take `gitignore: true` or `false` to choose for a single call.
 - A `.tilthignore` file uses the `.gitignore` syntax and is always honored, whatever the gitignore setting. It applies to its own directory and everything below, also when the search scope starts deeper. Use it for folders tilth should never search.
-- **DashMap** holds the outline cache: text outlines keyed by file and line cap, and each file's text with its parsed tree, keyed by file, each invalidated when its file's modified time changes; and what a code file declares, keyed by file and kept only for the text it was made from.
+- **DashMap** holds the outline cache: for each file, its parsed tree and its outlines, kept only while the file holds the text they were made from. A file rewritten with its old modification time (`cp -p`, `tar -x`) is read anew.
 
 Definitions and usages are searched in parallel through `rayon::join`. Callees are resolved when a definition is expanded. tilth finds the calls with tree-sitter queries and ties each to what it can mean in the file itself, in the files it imports and, in Go, in the rest of its package. The callers query runs the same patterns in reverse across the codebase, with a `memchr` pre-filter to skip files that cannot match.
 

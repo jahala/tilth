@@ -7,7 +7,7 @@ use std::path::Path;
 
 use super::fit::{self, Step, count};
 use super::{Answer, Body, Request};
-use crate::budget::DEFAULT_BUDGET;
+use crate::fit::DEFAULT_BUDGET;
 use crate::fit::{counted, left_out};
 use crate::format::{
     BY_NAME, and_more, calls_by_name_note, elsewhere_note, more_by_name, names_phrase, noun, rel,
@@ -58,11 +58,12 @@ impl Page<'_> {
         let skipped = &self.answer.skipped_large;
         let skipped = skipped_files_note(Skip::TooLarge, skipped, &held, self.scope());
         // With no caller to show, the file that may hold one comes first.
-        let (first, last) = if self.answer.callers.is_empty() && self.answer.tests.is_empty() {
-            (skipped, None)
-        } else {
-            (None, skipped)
-        };
+        let (first, last) =
+            if self.answer.callers.rows.is_empty() && self.answer.tests.rows.is_empty() {
+                (skipped, None)
+            } else {
+                (None, skipped)
+            };
         self.definition(&mut out, first.as_deref());
         self.callees(&mut out);
         self.callers(&mut out);
@@ -162,27 +163,29 @@ impl Page<'_> {
         let _ = writeln!(
             out,
             "\n## callees ({} internal, {} extern)",
-            answer.total_callees_internal, answer.total_callees_external
+            answer.callees_internal.found, answer.callees_external.found
         );
         let shown = count(self.kept, Step::Callee);
-        let internal = shown.min(answer.callees_internal.len());
+        let internal = shown.min(answer.callees_internal.rows.len());
         self.by_file(
             out,
-            answer.callees_internal[..internal].iter().map(|callee| {
-                let mut row = format!(
-                    "{:<20} [{}-{}]   {}",
-                    callee.name,
-                    callee.lines.first(),
-                    callee.lines.last(),
-                    callee.signature.as_deref().unwrap_or("")
-                );
-                if callee.by_name {
-                    let _ = write!(row, " {BY_NAME}");
-                }
-                (callee.file.as_path(), callee.lines.first(), row)
-            }),
+            answer.callees_internal.rows[..internal]
+                .iter()
+                .map(|callee| {
+                    let mut row = format!(
+                        "{:<20} [{}-{}]   {}",
+                        callee.name,
+                        callee.lines.first(),
+                        callee.lines.last(),
+                        callee.signature.as_deref().unwrap_or("")
+                    );
+                    if callee.by_name {
+                        let _ = write!(row, " {BY_NAME}");
+                    }
+                    (callee.file.as_path(), callee.lines.first(), row)
+                }),
         );
-        for name in &answer.callees_external[..shown - internal] {
+        for name in &answer.callees_external.rows[..shown - internal] {
             let _ = writeln!(out, "{name:<20} extern");
         }
         self.and_more(out, Step::Callee);
@@ -202,14 +205,14 @@ impl Page<'_> {
     fn callers(&self, out: &mut String) {
         let answer = self.answer;
         let elsewhere = elsewhere_note(answer.calls_elsewhere, [answer.target.name.as_str()]);
-        if answer.callers.is_empty() && elsewhere.is_none() {
+        if answer.callers.rows.is_empty() && elsewhere.is_none() {
             return;
         }
         self.counted_heading(out, Step::Caller, answer.callers_matched_by_name);
         if let Some(note) = elsewhere {
             let _ = writeln!(out, "{note}");
         }
-        let kept = &answer.callers[..count(self.kept, Step::Caller)];
+        let kept = &answer.callers.rows[..count(self.kept, Step::Caller)];
         self.by_file(
             out,
             kept.iter().map(|m| {
@@ -222,12 +225,12 @@ impl Page<'_> {
 
     fn siblings(&self, out: &mut String) {
         let answer = self.answer;
-        if answer.siblings.is_empty() {
+        if answer.siblings.rows.is_empty() {
             return;
         }
         let path = rel(&answer.target.path, self.scope());
         let _ = writeln!(out, "\n## siblings ({path})");
-        for sibling in &answer.siblings[..count(self.kept, Step::Sibling)] {
+        for sibling in &answer.siblings.rows[..count(self.kept, Step::Sibling)] {
             let _ = writeln!(
                 out,
                 "{:<24} [{}-{}]   {}",
@@ -242,11 +245,11 @@ impl Page<'_> {
 
     fn tests(&self, out: &mut String) {
         let answer = self.answer;
-        if answer.tests.is_empty() {
+        if answer.tests.rows.is_empty() {
             return;
         }
         self.counted_heading(out, Step::Test, answer.tests_matched_by_name);
-        for test in &answer.tests[..count(self.kept, Step::Test)] {
+        for test in &answer.tests.rows[..count(self.kept, Step::Test)] {
             let path = rel(&test.path, self.scope());
             let _ = writeln!(out, "{:<35} {path}:{}", test.test_name, test.line);
         }
@@ -336,7 +339,7 @@ mod tests {
     use crate::grok::SiblingEntry;
     use crate::grok::fit::{
         steps,
-        tests::{answer, bare, request},
+        tests::{answer, bare, request, with_more},
     };
 
     /// A body line longer than the line width shows its start and its
@@ -367,12 +370,12 @@ mod tests {
     #[test]
     fn print_counts_the_siblings_the_caps_left_out() {
         let mut answer = bare();
-        answer.siblings = vec![SiblingEntry {
+        let peer = SiblingEntry {
             name: "peer".into(),
             lines: LineRange::new(5, 8).unwrap(),
             label: "fn".into(),
-        }];
-        answer.total_siblings = 17;
+        };
+        answer.siblings = with_more([peer], 16);
         let out = print(&answer, &request(u64::MAX));
         assert!(out.contains("... and 16 more"));
     }

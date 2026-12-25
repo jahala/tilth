@@ -88,12 +88,12 @@ fn a_hash_edit_past_the_time_limit_lands_without_its_blast_radius() {
             "fn user() {\n    target(1);\n}\n",
         )
         .unwrap();
-        let hash = crate::format::line_hash(b"pub fn target(x: u32) -> u32 {");
+        let anchor = crate::anchor::Anchor::of(1, "pub fn target(x: u32) -> u32 {");
         let edit = json!({
             "files": [{
                 "path": "lib.rs",
                 "edits": [{
-                    "start": format!("1:{hash:03x}"),
+                    "start": anchor.to_string(),
                     "content": "pub fn target(x: u64) -> u64 {",
                 }],
             }],
@@ -111,9 +111,9 @@ fn a_hash_edit_past_the_time_limit_lands_without_its_blast_radius() {
 
     let text = edit_target(&out_of_time);
     assert!(
-        text.contains(
+        text.ends_with(
             "── blast radius ──\ncallers of `target` not checked: \
-             the search ran past the 0s time limit (TILTH_TIMEOUT)\n"
+             the search ran past the 0s time limit (TILTH_TIMEOUT)"
         ),
         "{text}"
     );
@@ -233,4 +233,39 @@ fn a_write_is_an_error_when_every_file_failed() {
             );
         }
     }
+}
+
+/// A relative `root` names no folder, as the server cannot see where the
+/// caller stands. Every tool refuses it, also where it would place nothing:
+/// an answer from the server's own checkout would pass for one from the
+/// caller's.
+#[test]
+fn every_tool_refuses_a_relative_root() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("x.rs");
+    std::fs::write(&file, "fn x() {}\n").unwrap();
+    let new = dir.path().join("new.rs");
+    let config = Config::default();
+    let services = Services::new(config, true, Some(ServerRoot::named(dir.path())));
+    for (tool, mut arguments) in [
+        ("tilth_search", json!({ "query": "x" })),
+        ("tilth_read", json!({ "path": file })),
+        ("tilth_list", json!({ "patterns": ["*"] })),
+        ("tilth_deps", json!({ "path": file })),
+        ("tilth_grok", json!({ "target": "x" })),
+        ("tilth_diff", json!({ "a": file, "b": file })),
+        (
+            "tilth_write",
+            json!({ "files": [{ "path": new, "mode": "overwrite", "content": "" }] }),
+        ),
+    ] {
+        arguments["root"] = "some/checkout".into();
+        let (text, is_error) = call_tool(&services, tool, &arguments);
+        assert!(is_error, "{tool}: {text}");
+        assert_eq!(
+            text, "root must be an absolute path, got \"some/checkout\"",
+            "{tool}"
+        );
+    }
+    assert!(!new.exists());
 }

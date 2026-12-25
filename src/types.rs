@@ -37,6 +37,33 @@ impl std::fmt::Display for ViewMode {
     }
 }
 
+/// The first rows of a list, up to a cap, and how many the list held.
+#[derive(Clone, Debug)]
+pub(crate) struct Capped<T> {
+    pub rows: Vec<T>,
+    pub found: usize,
+}
+
+impl<T> Default for Capped<T> {
+    fn default() -> Self {
+        Self::first(Vec::new(), 0)
+    }
+}
+
+impl<T> Capped<T> {
+    /// The first `cap` of `rows`.
+    pub(crate) fn first(mut rows: Vec<T>, cap: usize) -> Self {
+        let found = rows.len();
+        rows.truncate(cap);
+        Self { rows, found }
+    }
+
+    /// How many rows the cap left out.
+    pub(crate) fn left_out(&self) -> usize {
+        self.found - self.rows.len()
+    }
+}
+
 /// A single search hit, carrying enough context for ranking and display.
 #[derive(Debug, Clone)]
 pub struct Hit {

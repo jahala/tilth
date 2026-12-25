@@ -8,7 +8,6 @@ use tilth_core::program::definitions::{Definitions, Name, Reader, Thing};
 use tilth_core::program::lang::outline_language;
 use tilth_core::program::lines::{line_of, lines_between};
 use tilth_core::program::outline::{heading_text, parse_markdown};
-use tilth_core::program::parser;
 use tilth_core::program::scope::{
     base_type_name, definition_owner, names_definition, names_module, split_qualified,
 };
@@ -17,9 +16,10 @@ use tilth_core::program::treesitter::{
     PASS_THROUGH_KINDS, WRAPPER_KINDS, decorators_start, extract_impl_type,
     extract_implemented_interfaces, is_body_of, is_or_body_of, rebinds,
 };
-use tilth_core::{FileType, Lang, LineRange, Walk, detect_file_type_with_content};
+use tilth_core::{FileType, Lang, LineRange, Parsed, Walk, detect_file_type_with_content};
 
 use crate::error::{Error, QueryFault};
+use crate::format::contains_identifier;
 use crate::search::rank;
 use crate::types::{
     FileMatches, Hit, HitKind, OtherOwner, SearchResult, Skip, Skipped, UnreadSide, UsagesAre,
@@ -396,9 +396,11 @@ fn definitions_in(
     // Try tree-sitter structural detection
     let file_type = detect_file_type_with_content(path, content);
     if let FileType::Code(lang) = file_type
-        && let Some(ts_lang) = outline_language(lang)
+        && outline_language(lang).is_some()
     {
-        return find_defs_treesitter(path, wanted, &ts_lang, lang, content, file_lines, mtime);
+        return Parsed::new(content.to_owned(), lang)
+            .map(|parsed| find_defs_treesitter(path, wanted, &parsed, file_lines, mtime))
+            .unwrap_or_default();
     }
 
     // Without a syntax tree no definition has a known owner, so the query is
@@ -436,37 +438,29 @@ fn definitions_in(
 }
 
 /// Tree-sitter structural definition detection.
-/// Accepts pre-read content — no redundant file read.
 fn find_defs_treesitter(
     path: &Path,
     wanted: Wanted,
-    ts_lang: &tree_sitter::Language,
-    lang: Lang,
-    content: &str,
+    parsed: &Parsed,
     file_lines: u32,
     mtime: SystemTime,
 ) -> FileDefs {
-    let Some(tree) = parser::tree(ts_lang, content) else {
-        return FileDefs::default();
-    };
-
-    let lines: Vec<&str> = content.lines().collect();
-    let definitions = |tree: &tree_sitter::Tree| {
+    let definitions = |parsed: &Parsed| {
         let mut walk = DefinitionWalk {
             wanted,
             path,
-            lines: &lines,
-            lang,
+            lines: &parsed.text().lines().collect::<Vec<_>>(),
+            lang: parsed.lang(),
             file_lines,
             mtime,
             found: FileDefs::default(),
         };
-        walk.visit(tree.root_node(), None, 0, None);
+        walk.visit(parsed.root(), None, 0, None);
         walk.found
     };
 
-    let mut found = definitions(&tree);
-    if let Some((other, mut sides)) = parser::unread_sides(ts_lang, content, &tree) {
+    let mut found = definitions(parsed);
+    if let Some((other, mut sides)) = parsed.unread_sides() {
         let mut unread = definitions(&other).matches;
         unread.retain(|m| matches!(m.kind, HitKind::Definition { .. }));
         sides.retain(|side| unread.iter().any(|m| side.holds(m.line)));
@@ -849,25 +843,6 @@ fn without_trailing_blanks(section: LineRange, lines: &[&str]) -> LineRange {
     LineRange::new(section.first(), last).unwrap_or_else(|| LineRange::one(section.first()))
 }
 
-/// True if `query` appears in `text` as a whole identifier — flanked by
-/// non-word characters (anything outside `[A-Za-z0-9_]`) or string ends.
-fn contains_identifier(text: &str, query: &str) -> bool {
-    if query.is_empty() {
-        return false;
-    }
-    text.match_indices(query).any(|(abs, _)| {
-        let bytes = text.as_bytes();
-        let before_ok = abs == 0 || !is_word_byte(bytes[abs - 1]);
-        let end_pos = abs + query.len();
-        let after_ok = end_pos == bytes.len() || !is_word_byte(bytes[end_pos]);
-        before_ok && after_ok
-    })
-}
-
-fn is_word_byte(b: u8) -> bool {
-    b.is_ascii_alphanumeric() || b == b'_'
-}
-
 /// Keyword heuristic fallback — only used when tree-sitter grammar unavailable.
 fn is_definition_line(line: &str) -> bool {
     let trimmed = line.trim();
@@ -917,7 +892,6 @@ mod tests {
     fn ts_defs(
         path: &Path,
         name: &str,
-        ts_lang: &tree_sitter::Language,
         lang: Lang,
         code: &str,
         file_lines: u32,
@@ -931,7 +905,8 @@ mod tests {
             name: bare,
             owner,
         };
-        find_defs_treesitter(path, wanted, ts_lang, lang, code, file_lines, mtime).matches
+        let parsed = Parsed::new(code.to_owned(), lang).unwrap();
+        find_defs_treesitter(path, wanted, &parsed, file_lines, mtime).matches
     }
 
     #[test]
@@ -951,12 +926,10 @@ pub(crate) fn dispatch_tool(tool: &str) -> Result<String, String> {
     }
 }
 "#;
-        let ts_lang = tilth_core::program::lang::outline_language(tilth_core::Lang::Rust).unwrap();
 
         let defs = ts_defs(
             std::path::Path::new("test.rs"),
             "hello",
-            &ts_lang,
             tilth_core::Lang::Rust,
             code,
             15,
@@ -969,7 +942,6 @@ pub(crate) fn dispatch_tool(tool: &str) -> Result<String, String> {
         let defs = ts_defs(
             std::path::Path::new("test.rs"),
             "Foo",
-            &ts_lang,
             tilth_core::Lang::Rust,
             code,
             15,
@@ -980,7 +952,6 @@ pub(crate) fn dispatch_tool(tool: &str) -> Result<String, String> {
         let defs = ts_defs(
             std::path::Path::new("test.rs"),
             "dispatch_tool",
-            &ts_lang,
             tilth_core::Lang::Rust,
             code,
             15,
@@ -997,14 +968,11 @@ export const anotherConst = 42;
 
 const unexported = "hello";
 "#;
-        let ts_lang =
-            tilth_core::program::lang::outline_language(tilth_core::Lang::TypeScript).unwrap();
         let lines = code.lines().count() as u32;
 
         let defs = ts_defs(
             std::path::Path::new("test.ts"),
             "UNTAGGED_REQUESTS_SQL",
-            &ts_lang,
             tilth_core::Lang::TypeScript,
             code,
             lines,
@@ -1021,7 +989,6 @@ const unexported = "hello";
         let defs = ts_defs(
             std::path::Path::new("test.ts"),
             "unexported",
-            &ts_lang,
             tilth_core::Lang::TypeScript,
             code,
             lines,
@@ -1033,13 +1000,10 @@ const unexported = "hello";
 
     /// Helper: search for an Elixir definition by name in a code snippet.
     fn elixir_find(code: &str, name: &str) -> Vec<Hit> {
-        let ts_lang =
-            tilth_core::program::lang::outline_language(tilth_core::Lang::Elixir).unwrap();
         let lines = code.lines().count() as u32;
         ts_defs(
             std::path::Path::new("test.ex"),
             name,
-            &ts_lang,
             tilth_core::Lang::Elixir,
             code,
             lines,
@@ -1403,7 +1367,7 @@ Body to end.
         let dir = tempfile::tempdir().expect("tempdir");
         std::fs::write(
             dir.path().join("definitions.js"),
-            "export const fooBar = () => 1;\n",
+            "export let fooBar = () => 1;\n",
         )
         .expect("write code");
         let docs = dir.path().join("fooBar.md");
@@ -1785,11 +1749,9 @@ Body to end.
 
     /// Find Go definitions of `name` in `code` with the tree-sitter walker.
     fn go_find(code: &str, name: &str) -> Vec<Hit> {
-        let ts_lang = tilth_core::program::lang::outline_language(tilth_core::Lang::Go).unwrap();
         ts_defs(
             std::path::Path::new("main.go"),
             name,
-            &ts_lang,
             tilth_core::Lang::Go,
             code,
             code.lines().count() as u32,
@@ -1994,12 +1956,10 @@ func run() {
         // `~Shape` and `operator==` are not words the usage regex can match, so
         // check the definition walker directly.
         let code = tilth_core::program::fixtures::CPP_DEFINITIONS_FIXTURE;
-        let ts_lang = tilth_core::program::lang::outline_language(tilth_core::Lang::Cpp).unwrap();
         for (name, line) in [("~Shape", 5), ("operator==", 7)] {
             let defs = ts_defs(
                 std::path::Path::new("shapes.cpp"),
                 name,
-                &ts_lang,
                 tilth_core::Lang::Cpp,
                 code,
                 code.lines().count() as u32,
@@ -2768,11 +2728,9 @@ impl Runner {
     #[test]
     fn an_export_on_a_line_of_its_own_is_in_the_range() {
         let code = "export default\nfunction load() {}\n";
-        let grammar = outline_language(Lang::TypeScript).expect("a grammar");
         let defs = ts_defs(
             Path::new("a.ts"),
             "load",
-            &grammar,
             Lang::TypeScript,
             code,
             2,
@@ -2818,12 +2776,10 @@ impl Runner {
     #[test]
     fn only_a_bare_query_finds_implementations() {
         let code = "mod a {\n    pub trait Store {}\n}\nuse a::Store;\nimpl Store for u8 {}\n";
-        let grammar = outline_language(Lang::Rust).expect("a grammar");
         for (query, lines) in [("Store", &[2, 5][..]), ("a::Store", &[2])] {
             let hits = ts_defs(
                 Path::new("a.rs"),
                 query,
-                &grammar,
                 Lang::Rust,
                 code,
                 5,

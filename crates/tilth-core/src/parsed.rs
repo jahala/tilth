@@ -63,8 +63,10 @@ impl Parsed {
             .collect()
     }
 
-    /// The root of the tree.
-    pub(crate) fn root(&self) -> tree_sitter::Node<'_> {
+    /// The root of the tree, for the walks of this crate and the program.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn root(&self) -> tree_sitter::Node<'_> {
         self.tree.root_node()
     }
 

@@ -8,14 +8,14 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use super::answer::{
-    CallSites, CallerBody, CallerPart, Callers, Capped, Fence, FenceLine, Impact, Reached, Site,
+    CallSites, CallerBody, CallerPart, Callers, Fence, FenceLine, Impact, Reached, Site,
     Unattributed, Uncalled,
 };
 use crate::error::Error;
 use crate::search::locations::{self, Found};
 use crate::search::symbol::word_matcher;
 use crate::search::{Query, ShownBody, print};
-use crate::types::FileMatches;
+use crate::types::{Capped, FileMatches};
 use tilth_core::program::callers::{Lead, Sought, find_callers};
 use tilth_core::program::scope;
 use tilth_core::{BloomFilterCache, Caller, CallerMatch, LineRange, SymbolPath, Walk};
@@ -537,7 +537,7 @@ fn path_depth(path: &Path, scope: &Path) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::budget::DEFAULT_BUDGET;
+    use crate::fit::DEFAULT_BUDGET;
     use crate::format::{calls_by_name_note, elsewhere_note};
     use crate::search::{Door, Find, Names, window};
     use std::fmt::Write as _;

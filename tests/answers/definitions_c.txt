@@ -16,9 +16,9 @@ int (*count)(void);                         count 70                    struct p
 };                                          -                           struct purse                    -
 
 // union_specifier
-union word {                                word 100                    struct word                     Struct word
-char byte;                                  byte 70                     struct word                     -
-};                                          -                           struct word                     -
+union word {                                word 100                    union word                      Union word
+char byte;                                  byte 70                     union word                      -
+};                                          -                           union word                      -
 
 // enum_specifier
 enum side {                                 side 100                    enum side                       Enum side

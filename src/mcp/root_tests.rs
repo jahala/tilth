@@ -8,8 +8,8 @@ use tilth_core::program::canonical;
 
 use super::calls::{Services, dispatch_tool};
 use super::tools::tool_definitions;
+use crate::anchor::Anchor;
 use crate::config::Config;
-use crate::format::line_hash;
 use crate::git::tests::{git, repo};
 use crate::scope::{Scope, ServerRoot};
 
@@ -44,7 +44,7 @@ fn unplaced_call(tool: &str, dir: &Path) -> Value {
         "tilth_grok" => json!({ "target": "target" }),
         "tilth_diff" => json!({}),
         "tilth_write" => {
-            let start = format!("1:{:03x}", line_hash(LIB.as_bytes()));
+            let start = Anchor::of(1, LIB).to_string();
             json!({ "files": [
                 { "path": "lib.rs", "edits": [{ "start": start, "content": LIB }] },
             ] })

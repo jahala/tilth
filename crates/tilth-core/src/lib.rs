@@ -2,7 +2,8 @@
 //!
 //! It detects a file's language, parses it with tree-sitter into outline
 //! entries and test structure, resolves imports, finds call sites, and
-//! analyses file-level dependencies. Everything it returns is data; the
+//! analyses file-level dependencies. It reads the keys and items of JSON,
+//! YAML and TOML files too. Everything it returns is data; the
 //! `tilth` binary turns that data into the text its CLI and MCP tools print.
 //!
 //! The API is the set of items re-exported at this root.
@@ -12,7 +13,9 @@
 mod cache;
 mod canonical;
 mod conflict;
+mod data;
 mod error;
+mod fingerprint;
 mod imports;
 mod index;
 mod lang;
@@ -35,6 +38,7 @@ mod test_readers;
 mod test_structure;
 mod types;
 
+pub use data::{DataEntry, DataFormat, DataKey, DataOutline};
 pub use error::TilthError;
 pub use imports::{
     Unit, extract_imports, is_external, resolve_related_files, resolve_units, rust_mod_declarations,

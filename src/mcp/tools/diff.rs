@@ -41,8 +41,8 @@ impl<'a> Request<'a> {
                 .map_or(0, |n| usize::try_from(n).unwrap_or(usize::MAX)),
             budget: args
                 .whole_number("budget", 1)?
-                .unwrap_or(crate::budget::DEFAULT_BUDGET),
-            root: args.string("root")?.map(Path::new),
+                .unwrap_or(crate::fit::DEFAULT_BUDGET),
+            root: args.root()?,
         })
     }
 }
@@ -55,27 +55,17 @@ pub(in crate::mcp) fn tool_diff(
     now: SystemTime,
 ) -> Result<String, String> {
     let request = Request::parse(&Args::new(args)?)?;
-    let root = request.root;
-
     // `root` selects WHERE the diff happens: git-based sources run in it and
-    // relative file/patch args anchor under it. Falling back to the server's
-    // root on a bad root would silently diff the wrong checkout — the
-    // worktree hazard `root` exists to remove — so it fails closed instead.
-    if let Some(r) = root {
-        if !r.is_absolute() {
-            return Err(format!(
-                "relative root \"{}\" cannot anchor the diff: set \"root\" to an absolute \
-                 checkout directory (the server cannot see your shell's cwd).",
-                shown::path(r)
-            ));
-        }
-        if !r.is_dir() {
-            return Err(format!(
-                "root \"{}\" is not a valid directory. Set \"root\" to an absolute checkout \
-                 directory.",
-                shown::path(r)
-            ));
-        }
+    // relative file, patch and scope args anchor under it. Falling back to
+    // the server's root when there is no such folder would silently diff the
+    // wrong checkout, so it fails closed instead.
+    let root = request.root;
+    if let Some(root) = root.filter(|root| !root.is_dir()) {
+        return Err(format!(
+            "root \"{}\" is not a valid directory. Set \"root\" to an absolute checkout \
+             directory.",
+            shown::path(root)
+        ));
     }
 
     let mut ask = Ask::new(
@@ -91,9 +81,7 @@ pub(in crate::mcp) fn tool_diff(
         now,
     )
     .map_err(|e| e.to_string())?;
-    if let Ask::Changes { from, .. } = &mut ask {
-        anchor(from, root).map_err(|e| e.to_string())?;
-    }
+    anchor(&mut ask, root).map_err(|e| e.to_string())?;
     let base = match (root, server_root) {
         (Some(root), _) => Ok(root),
         (None, Some(server_root)) if names_its_folder(&ask) => Ok(server_root.dir()),
@@ -125,15 +113,28 @@ fn names_its_folder(ask: &Ask) -> bool {
     }
 }
 
-/// Place the files `from` names under the call's `root`.
-fn anchor(from: &mut Source, root: Option<&Path>) -> Result<(), ScopeError> {
-    match from {
-        Source::Files(a, b) => {
+/// Place the files `ask` names under the call's `root`. A scope of a git diff
+/// or a log is read against that folder later, and stays as given for the
+/// answer to name; here it is refused where no folder places it. The scope of
+/// a file pair or a patch names a path the diff holds, wherever that is.
+fn anchor(ask: &mut Ask, root: Option<&Path>) -> Result<(), ScopeError> {
+    match ask {
+        Ask::Changes {
+            from: Source::Files(a, b),
+            ..
+        } => {
             *a = anchor_path(a, root, "a")?;
             *b = anchor_path(b, root, "b")?;
         }
-        Source::Patch(patch) => *patch = anchor_path(patch, root, "patch")?,
-        Source::Uncommitted | Source::Staged | Source::Rev(_) => {}
+        Ask::Changes {
+            from: Source::Patch(patch),
+            ..
+        } => *patch = anchor_path(patch, root, "patch")?,
+        Ask::Changes { scope, .. } | Ask::Log { scope, .. } => {
+            if let Some(scope) = scope {
+                anchor_path(Path::new(scope), root, "scope")?;
+            }
+        }
     }
     Ok(())
 }
@@ -240,18 +241,34 @@ mod tests {
         );
     }
 
+    /// A relative scope is placed by an absolute `root` or refused, as in
+    /// every tool that only reads. With a patch or a file pair it names a
+    /// path the diff holds, and no folder has to place it.
     #[test]
-    fn tool_diff_relative_root_refused() {
-        // A relative root has nothing to resolve against but the server's
-        // working directory, the exact hazard `root` exists to remove, so it
-        // is refused, never silently ignored or defaulted.
-        let args = serde_json::json!({ "source": "uncommitted", "root": "some/checkout" });
-        let err =
-            tool_diff(&args, WalkConfig::default(), None, SystemTime::UNIX_EPOCH).unwrap_err();
-        assert!(
-            err.contains("root") && err.contains("absolute"),
-            "refusal must direct the caller to an absolute root: {err}"
-        );
+    fn tool_diff_relative_scope_without_root_is_refused() {
+        let repo = repo_with_uncommitted_fn("marker");
+        let file = repo.path().join("f.rs");
+        let patch = repo.path().join("p.patch");
+        std::fs::write(
+            &patch,
+            "--- a/f.rs\n+++ b/f.rs\n@@ -1 +1 @@\n-fn base() {}\n+fn based() {}\n",
+        )
+        .unwrap();
+        for (mut args, refused) in [
+            (serde_json::json!({}), true),
+            (serde_json::json!({ "source": "HEAD" }), true),
+            (serde_json::json!({ "log": "HEAD" }), true),
+            (serde_json::json!({ "patch": patch }), false),
+            (serde_json::json!({ "a": file, "b": file }), false),
+        ] {
+            args["scope"] = "f.rs".into();
+            let told = run_tool_diff_in(repo.path(), &args)
+                .is_err_and(|e| e.starts_with("relative scope \"f.rs\" cannot be resolved"));
+            assert_eq!(told, refused, "{args}");
+            args["root"] = repo.path().to_str().unwrap().into();
+            let placed = run_tool_diff_in(repo.path(), &args);
+            assert!(placed.is_ok(), "{args}: {placed:?}");
+        }
     }
 
     /// `source` and `log` name a revision or range. A value that starts with

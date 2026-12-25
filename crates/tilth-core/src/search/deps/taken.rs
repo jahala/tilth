@@ -88,7 +88,7 @@ impl<'a> Files<'a> {
     /// Those of `paths` that hold one of `words`.
     pub(crate) fn holding(paths: &'a [PathBuf], words: &[&str], bloom: &BloomFilterCache) -> Self {
         let files = paths.iter().filter_map(|path| {
-            let (text, _) = read_with_bloom_check(path, words, bloom, MAX_FILE_SIZE)?;
+            let text = read_with_bloom_check(path, words, bloom, MAX_FILE_SIZE)?;
             let FileType::Code(lang) = detect_file_type_with_content(path, &text) else {
                 return None;
             };

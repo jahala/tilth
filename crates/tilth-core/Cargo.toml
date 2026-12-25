@@ -43,6 +43,11 @@ tree-sitter-elixir = "0.3"
 tree-sitter-bash = "0.25.1"
 tree-sitter-md = "0.5"
 
+# Tree-sitter (data outlines)
+tree-sitter-json = "0.24"
+tree-sitter-yaml = "0.7"
+tree-sitter-toml-ng = "0.7"
+
 # The shared directory walker (ripgrep's ignore rules)
 ignore = { workspace = true }
 
@@ -50,7 +55,7 @@ ignore = { workspace = true }
 memchr = { workspace = true }
 
 # Concurrent cache
-dashmap = { workspace = true }
+dashmap = "6"
 
 # Project manifests import resolution reads: Cargo.toml, and the globs of
 # a workspace's members
@@ -66,7 +71,7 @@ fastbloom = "0.17"
 # Read opens: O_NONBLOCK so a pipe with no writer cannot block the open,
 # cleared again on a regular file's handle
 [target.'cfg(unix)'.dependencies]
-rustix = { version = "1", features = ["fs"] }
+rustix = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }

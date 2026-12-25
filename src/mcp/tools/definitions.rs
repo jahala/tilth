@@ -340,7 +340,7 @@ fn write_definition() -> Value {
                 },
                 "root": {
                     "type": "string",
-                    "description": "Optional absolute path. When provided, every RELATIVE file path in this call is anchored under `root` instead of the server's project root. Absolute file paths are used as-is. Writes must land inside `root`, or inside the folder the server was launched in when `root` is omitted; set `root` to a directory that contains every path in the call. Use this when the server was launched from a different directory than the worktree you are editing."
+                    "description": "Optional absolute path. When provided, every RELATIVE file path in this call is anchored under `root` instead of the server's project root. Absolute file paths are used as-is. Writes must land inside `root`, or inside the server's project root when `root` is omitted; set `root` to a directory that contains every path in the call. Use this when the server was launched from a different directory than the worktree you are editing."
                 },
                 "scope": {
                     "type": "string",
@@ -396,7 +396,7 @@ fn file_entry() -> Value {
         "properties": {
             "path": {
                 "type": "string",
-                "description": "Absolute or relative file path. A relative path requires an absolute `root`; the server cannot see your shell cwd."
+                "description": "Absolute or relative file path. A relative path lands under `root`, else the server's project root."
             },
             "mode": {
                 "type": "string",
@@ -491,7 +491,7 @@ mod tests {
     /// allows 96,000 bytes: 30 answers were lost that way in 45 days (#537).
     #[test]
     fn every_tool_declares_a_limit_its_default_answer_fits() {
-        let largest = crate::fit::bytes(crate::budget::DEFAULT_BUDGET) as u64;
+        let largest = crate::fit::bytes(crate::fit::DEFAULT_BUDGET) as u64;
         for tool in tool_definitions(true) {
             let declared = tool["_meta"]["anthropic/maxResultSizeChars"].as_u64();
             assert!(declared >= Some(largest), "{}: {declared:?}", tool["name"]);

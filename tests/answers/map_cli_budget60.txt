@@ -1,5 +1,5 @@
-# Map: TREE (depth 3)
-README.md (~9 tokens)
-api/ (~21 tokens)
+tree/      ~111 tokens   6 files
+├── api/      ~21 tokens   1 file
+└── ... 1 more file and 3 more folders
 
-... truncated (64 tokens omitted, budget: 60)
+... truncated: 6 files and 5 folders left out (budget: 60). Raise budget, or narrow with scope.

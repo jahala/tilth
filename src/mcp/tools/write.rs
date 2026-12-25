@@ -7,8 +7,8 @@ use serde_json::Value;
 
 use super::args::{Args, refusal};
 use super::definitions::{EDIT_TAKES, FILE_TAKES};
-use crate::budget::DEFAULT_BUDGET;
-use crate::format::parse_anchor;
+use crate::anchor::Anchor;
+use crate::fit::DEFAULT_BUDGET;
 use crate::scope::{ScopeError, ServerRoot, default_dir};
 use crate::timeout::TimeLimit;
 use crate::write::edit::Edit;
@@ -23,7 +23,7 @@ use tilth_core::{BloomFilterCache, WalkConfig};
 pub(super) struct Request<'a> {
     files: &'a [Value],
     diff: bool,
-    root: Option<&'a str>,
+    root: Option<&'a Path>,
     scope: Option<&'a Path>,
 }
 
@@ -34,7 +34,7 @@ impl<'a> Request<'a> {
                 .objects("files")?
                 .ok_or("missing required parameter: files (array of {path, mode, ...})")?,
             diff: args.boolean("diff")?.unwrap_or(false),
-            root: args.string("root")?,
+            root: args.root()?,
             scope: args.string("scope")?.map(Path::new),
         })
     }
@@ -45,23 +45,18 @@ impl<'a> Request<'a> {
         if count > 20 {
             return Err(format!("batch write limited to 20 files (got {count})"));
         }
-        let root = self.root.map(Path::new);
-        if let Some(given) = self.root.filter(|root| !Path::new(root).is_absolute()) {
-            return Err(format!(
-                "'root' must be an absolute path (got: {})",
-                shown::path(given)
-            ));
-        }
         let server_dir = server_root.map(ServerRoot::dir);
-        let base = root.map_or_else(|| default_dir(server_root), Ok);
+        let base = self.root.map_or_else(|| default_dir(server_root), Ok);
         Ok(write::Request {
             entries: (0..)
                 .zip(self.files)
                 .map(|(i, file)| read_entry(i, file, &base))
                 .collect(),
             call: Call {
-                boundary: Boundary::of(self.scope, root.or(server_dir)),
-                server_root: server_dir.filter(|_| root.is_none()).map(Path::to_path_buf),
+                boundary: Boundary::of(self.scope, self.root.or(server_dir)),
+                server_root: server_dir
+                    .filter(|_| self.root.is_none())
+                    .map(Path::to_path_buf),
                 diff: self.diff,
             },
         })
@@ -230,19 +225,17 @@ fn read_edit(edit: &Value) -> Result<Edit, String> {
     let start = required(read_anchor(&edit, "start"), "start")?;
     let end = read_anchor(&edit, "end")?.unwrap_or(start);
     Ok(Edit {
-        start_line: start.0,
-        start_hash: start.1,
-        end_line: end.0,
-        end_hash: end.1,
+        start,
+        end,
         content: required(edit.text("content"), "content")?.to_owned(),
     })
 }
 
-/// The line and hash of the anchor `name` of an edit.
-fn read_anchor(edit: &Args, name: &'static str) -> Result<Option<(usize, u16)>, String> {
+/// The anchor `name` of an edit.
+fn read_anchor(edit: &Args, name: &'static str) -> Result<Option<Anchor>, String> {
     let accepts = "an anchor from tilth_read, such as 42:a3f";
     edit.string(name)?
-        .map(|sent| parse_anchor(sent).ok_or_else(|| refusal(name, accepts, &Value::from(sent))))
+        .map(|sent| Anchor::parse(sent).ok_or_else(|| refusal(name, accepts, &Value::from(sent))))
         .transpose()
 }
 
@@ -662,7 +655,7 @@ mod tests {
             ["new.txt", "app.log", "edit.txt", "small.txt"].map(|f| dir.path().join(f));
         std::fs::write(&log, "first\n").unwrap();
         std::fs::write(&edited, "keep\nreplace me\n").unwrap();
-        let anchor = format!("2:{:03x}", crate::format::line_hash(b"replace me"));
+        let anchor = Anchor::of(2, "replace me").to_string();
         let path = |p: &Path| p.to_str().unwrap().to_string();
         let args = serde_json::json!({
             "scope": path(dir.path()),
@@ -695,7 +688,7 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&small).unwrap(), "tiny\n");
 
         assert!(
-            crate::fit::fits(&out, crate::budget::DEFAULT_BUDGET),
+            crate::fit::fits(&out, crate::fit::DEFAULT_BUDGET),
             "~{} tokens",
             crate::types::estimate_tokens(out.len() as u64)
         );
@@ -885,6 +878,32 @@ mod tests {
             assert!(out.ends_with(" through symlink"), "{entry}: {out}");
             let held = std::fs::read_to_string(root.join("c.txt")).unwrap();
             assert_eq!(held, "one\n", "{entry}");
+        }
+    }
+
+    /// What is in the way is named, and `overwrite: true` is not offered as the
+    /// way past it: a file, or a link that leads nowhere, where the path needs
+    /// a folder.
+    #[test]
+    fn a_folder_that_cannot_be_made_is_named() {
+        let (_tmp, root) = checkout();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink("nowhere", root.join("link")).unwrap();
+        let blocked: &[&str] = if cfg!(unix) {
+            &["c.txt", "link"]
+        } else {
+            &["c.txt"]
+        };
+        for folder in blocked {
+            let [_, overwrite, append] = each_mode(Path::new(""), format!("{folder}/x.txt"));
+            let why = format!(
+                "\nerror: cannot make the folder {}: its path holds a file, or a link that leads nowhere",
+                shown::path(&root.join(folder))
+            );
+            for entry in [overwrite, append] {
+                let out = write_under(&root, std::slice::from_ref(&entry)).unwrap_err();
+                assert!(out.ends_with(&why), "{entry}: {out}");
+            }
         }
     }
 
@@ -1193,7 +1212,7 @@ mod tests {
     /// One entry per mode for the file `name` in `dir`, which holds `one`.
     fn each_mode(dir: &Path, name: impl AsRef<Path>) -> [Value; 3] {
         let path = dir.join(name);
-        let anchor = format!("1:{:03x}", crate::format::line_hash(b"one"));
+        let anchor = Anchor::of(1, "one").to_string();
         [
             serde_json::json!({"path": path, "edits": [{"start": anchor, "content": "two"}]}),
             serde_json::json!({"path": path, "mode": "overwrite", "overwrite": true, "content": "two\n"}),
@@ -1367,29 +1386,6 @@ mod tests {
         assert_src_scope_is_anchored_in(server_root.path(), None, server_root.path());
     }
 
-    /// A relative `root` is refused for the whole call before the scope is
-    /// read, so a relative scope never gets anchored under it.
-    #[test]
-    fn relative_scope_with_relative_root_is_refused() {
-        let dir = tempfile::tempdir().unwrap();
-        let p = dir.path().join("x.rs");
-        let args = serde_json::json!({
-            "root": "relative/root",
-            "scope": "src",
-            "files": [{"path": p.to_str().unwrap(), "mode": "overwrite", "content": "x\n"}],
-        });
-        let err = tool_write(
-            &args,
-            &fresh_bloom(),
-            WalkConfig::default(),
-            Some(&ServerRoot::named(dir.path())),
-            &no_limit(),
-        )
-        .unwrap_err();
-        assert!(err.contains("must be an absolute path"), "{err}");
-        assert!(!p.exists());
-    }
-
     #[test]
     fn append_echoes_appended_region_with_correct_line_numbers() {
         let dir = tempfile::tempdir().unwrap();
@@ -1489,7 +1485,7 @@ mod tests {
             }]),
         );
         assert!(
-            out.contains("--- before\n+++ after\n- old caf\u{fffd}\n- old two\n+ new\n"),
+            out.ends_with("--- before\n+++ after\n- old caf\u{fffd}\n- old two\n+ new"),
             "{out}"
         );
         assert_eq!(std::fs::read(&p).unwrap(), b"new\n");
@@ -1519,7 +1515,7 @@ mod tests {
             "{out}"
         );
         assert!(
-            out.contains("--- before (binary)\n+++ after\n+ text\n"),
+            out.ends_with("--- before (binary)\n+++ after\n+ text"),
             "{out}"
         );
         assert_eq!(std::fs::read(&app).unwrap(), b"\x89PNG\0\xff\ntail\n");
@@ -1636,31 +1632,6 @@ mod tests {
     }
 
     #[test]
-    fn root_relative_rejects_non_absolute_root() {
-        // A relative `root` value must be rejected.
-        let args = serde_json::json!({
-            "root": "relative/root",
-            "files": [{
-                "path": "file.txt",
-                "mode": "overwrite",
-                "content": "x",
-            }],
-        });
-        let err = tool_write(
-            &args,
-            &fresh_bloom(),
-            WalkConfig::default(),
-            None,
-            &no_limit(),
-        )
-        .expect_err("relative root must be rejected");
-        assert!(
-            err.contains("must be an absolute path"),
-            "error must mention absolute path requirement; got: {err}"
-        );
-    }
-
-    #[test]
     fn root_only_no_scope_write_succeeds_into_root() {
         // KNOWN HIGH (review on #158): `root` reaches path resolution
         // (resolve_write_path) but NOT the containment guard — `scope_root`
@@ -1769,8 +1740,7 @@ mod tests {
         let target = subdir.join("edit_me.rs");
         std::fs::write(&target, content).unwrap();
 
-        let h = crate::format::line_hash(b"line one");
-        let anchor = format!("1:{h:03x}");
+        let anchor = Anchor::of(1, "line one").to_string();
 
         let args = serde_json::json!({
             "root": root_path.to_str().unwrap(),
@@ -1816,12 +1786,11 @@ mod tests {
     #[test]
     fn hash_mode_refuses_a_stale_anchor_at_either_end_of_a_range() {
         let text = "a\nb\nc\nd\n";
-        let anchor =
-            |line: usize, text: &[u8]| format!("{line}:{:03x}", crate::format::line_hash(text));
+        let anchor = |line, text| Anchor::of(line, text).to_string();
         for (case, start, end, named) in [
-            ("start", anchor(2, b"stale"), anchor(3, b"c"), 2),
-            ("end", anchor(2, b"b"), anchor(3, b"stale"), 3),
-            ("both", anchor(2, b"stale"), anchor(3, b"stale"), 2),
+            ("start", anchor(2, "stale"), anchor(3, "c"), 2),
+            ("end", anchor(2, "b"), anchor(3, "stale"), 3),
+            ("both", anchor(2, "stale"), anchor(3, "stale"), 2),
         ] {
             let dir = tempfile::tempdir().unwrap();
             let path = dir.path().join("f.txt");

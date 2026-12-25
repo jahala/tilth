@@ -353,15 +353,13 @@ pub(crate) const SPEC: LangSpec = LangSpec {
         letters: &[],
         marks: &['?', '!'],
     },
+    line_comment: "#",
     strip_family: None,
     callee_filter: Some(callee_is_call),
     is_callee_keyword: is_keyword,
     call_forms: CallForms::PLAIN,
     tests: TESTS,
-    words: OutlineWords {
-        interface: "protocol",
-        ..OutlineWords::COMMON
-    },
+    words: OutlineWords::COMMON,
 };
 
 const IMPORTS: ImportRules = ImportRules {

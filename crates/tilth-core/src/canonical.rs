@@ -2,7 +2,7 @@
 //! alone.
 
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 /// `path` made absolute with every symlink resolved, as
 /// [`std::fs::canonicalize`] gives it, but on Windows in its plain spelling
@@ -29,46 +29,60 @@ use std::path::{Path, PathBuf};
 /// keep the prefix: a long plain path names the same file, and the standard
 /// library opens one past `MAX_PATH` by adding the prefix itself.
 ///
+/// The standard library opens the file and asks Windows for its name. A file
+/// that is replaced between the two is a deleted one by then, and Windows
+/// names the place it keeps those in. The path is then resolved again, to
+/// the file that is there now.
+///
 /// # Errors
 ///
 /// The error of [`std::fs::canonicalize`]: `path` does not exist, or a
 /// directory on the way cannot be read.
 pub fn path(path: &Path) -> io::Result<PathBuf> {
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "by design: the one call to canonicalize"
-    )]
-    let canonical = std::fs::canonicalize(path)?;
-    if cfg!(windows)
-        && let Some(plain) = canonical.to_str().and_then(plain)
-    {
-        return Ok(PathBuf::from(plain));
+    loop {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "by design: the one call to canonicalize"
+        )]
+        let canonical = std::fs::canonicalize(path)?;
+        if !cfg!(windows) {
+            return Ok(canonical);
+        }
+        match canonical.to_str() {
+            Some(verbatim) if is_deleted(verbatim) => {}
+            Some(verbatim) => return Ok(plain(verbatim).map_or(canonical, PathBuf::from)),
+            None => return Ok(canonical),
+        }
     }
-    Ok(canonical)
 }
 
-/// Lexically collapse `.` and `..` components without touching the filesystem.
-/// `dir.join("../foo")` returns a `PathBuf` containing literal `..`; without this,
-/// distinct spellings of the same target file produce distinct `PathBuf`s and
-/// downstream callers (dedup loops, `HashMap` keys) treat them as different files.
-pub(crate) fn normalize_path(path: &Path) -> PathBuf {
-    use std::path::Component;
+/// Whether the verbatim Windows path `verbatim` is in the folder at the top
+/// of a volume that holds its deleted files until the last program that has
+/// one open closes it.
+fn is_deleted(verbatim: &str) -> bool {
+    verbatim
+        .strip_prefix(r"\\?\")
+        .and_then(|rest| rest.split_once('\\'))
+        .is_some_and(|(_volume, inside)| inside.starts_with(r"$Extend\$Deleted\"))
+}
+
+/// `path` by its names alone, with nothing read from disk: `.` is dropped,
+/// and `..` takes back the name before it. At a root there is none to take
+/// back, so `..` is dropped there; at the start of a relative path it stays,
+/// as `../foo.rs` is not `foo.rs`.
+///
+/// A link on the way is not followed, so where `..` comes after one, this is
+/// not where the system goes but on Windows.
+#[must_use]
+pub fn normalize_path(path: &Path) -> PathBuf {
     let mut out = PathBuf::new();
-    for comp in path.components() {
-        match comp {
-            Component::CurDir => {}
-            Component::ParentDir => {
-                let pop_ok = matches!(
-                    out.components().next_back(),
-                    Some(Component::Normal(_) | Component::Prefix(_))
-                );
-                if pop_ok {
-                    out.pop();
-                } else {
-                    out.push(comp);
-                }
+    for part in path.components() {
+        match (part, out.components().next_back()) {
+            (Component::CurDir, _) | (Component::ParentDir, Some(Component::RootDir)) => {}
+            (Component::ParentDir, Some(Component::Normal(_))) => {
+                out.pop();
             }
-            _ => out.push(comp),
+            _ => out.push(part),
         }
     }
     out
@@ -122,25 +136,31 @@ fn is_device(name: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{normalize_path, path, plain};
-    use std::path::{Path, PathBuf};
+    use super::{is_deleted, normalize_path, path, plain};
+    use std::path::Path;
+    use std::sync::atomic::{AtomicBool, Ordering};
 
     #[test]
-    fn normalize_collapses_dot_and_parent_components() {
-        let p = Path::new("temporal/workflows/../utils/activityProxies.ts");
-        assert_eq!(
-            normalize_path(p),
-            PathBuf::from("temporal/utils/activityProxies.ts")
-        );
-        let p = Path::new("app/db/./db.ts");
-        assert_eq!(normalize_path(p), PathBuf::from("app/db/db.ts"));
-    }
-
-    #[test]
-    fn normalize_preserves_leading_parent_when_unresolvable() {
-        // No prior Normal component to pop, so ".." is kept.
-        let p = Path::new("../outside.ts");
-        assert_eq!(normalize_path(p), PathBuf::from("../outside.ts"));
+    fn normalize_path_collapses_what_its_names_decide() {
+        for (path, want) in [
+            ("./foo.rs", "foo.rs"),
+            ("a/./b/./c.rs", "a/b/c.rs"),
+            ("app/db/./db.ts", "app/db/db.ts"),
+            ("a/../b.rs", "b.rs"),
+            ("a/b/../../c.rs", "c.rs"),
+            ("a/workflows/../utils/b.ts", "a/utils/b.ts"),
+            ("/abs/./foo.rs", "/abs/foo.rs"),
+            ("/foo/../bar.rs", "/bar.rs"),
+            // Above a root is the root itself.
+            ("/..", "/"),
+            ("/../../foo.rs", "/foo.rs"),
+            // Above the start of a relative path is another folder.
+            ("../foo.rs", "../foo.rs"),
+            ("../../foo.rs", "../../foo.rs"),
+            ("foo/bar/../../../baz.rs", "../baz.rs"),
+        ] {
+            assert_eq!(normalize_path(Path::new(path)), Path::new(want), "{path}");
+        }
     }
 
     #[test]
@@ -155,6 +175,47 @@ mod tests {
                 .starts_with(br"\\?\"),
             "{resolved:?}"
         );
+    }
+
+    /// A file that is replaced while its path is resolved resolves to its
+    /// path, or not at all, and never to another place.
+    #[test]
+    fn a_file_replaced_meanwhile_resolves_to_its_own_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("f.txt");
+        std::fs::write(&file, "0").unwrap();
+        let own = path(&file).unwrap();
+
+        let writer_done = AtomicBool::new(false);
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                let next = dir.path().join("next.txt");
+                for _ in 0..1_000 {
+                    // Windows refuses some of these while the file is open
+                    // elsewhere; the ones it takes are the test.
+                    let _ = std::fs::write(&next, "1").and_then(|()| std::fs::rename(&next, &file));
+                }
+                writer_done.store(true, Ordering::SeqCst);
+            });
+            while !writer_done.load(Ordering::SeqCst) {
+                if let Ok(seen) = path(&file) {
+                    assert_eq!(seen, own);
+                }
+            }
+        });
+    }
+
+    #[test]
+    fn only_the_folder_at_the_top_of_a_volume_holds_its_deleted_files() {
+        let deleted = r"$Extend\$Deleted\06B700000015781E45E66ADA";
+        for (verbatim, want) in [
+            (format!(r"\\?\C:\{deleted}"), true),
+            (format!(r"\\?\Volume{{b75e2c83}}\{deleted}"), true),
+            (format!(r"\\?\C:\work\{deleted}"), false),
+            (r"\\?\C:\work\f.txt".to_owned(), false),
+        ] {
+            assert_eq!(is_deleted(&verbatim), want, "{verbatim}");
+        }
     }
 
     #[test]

@@ -52,19 +52,25 @@ fn is_deeper_than(levels: usize, tree: &tree_sitter::Tree) -> bool {
     }
 }
 
-/// The bytes of `tree`'s text that its grammar could not read, and one for
-/// each token it misses.
-fn unread(tree: &tree_sitter::Tree) -> usize {
-    let mut bytes = 0;
+/// The parts of `tree` its grammar could not read, and the tokens it misses.
+pub(crate) fn unread_nodes(tree: &tree_sitter::Tree) -> Vec<tree_sitter::Node<'_>> {
+    let mut unread = Vec::new();
     let mut nodes = vec![tree.root_node()];
     while let Some(node) = nodes.pop() {
         if node.is_error() || node.is_missing() {
-            bytes += node.byte_range().len().max(1);
+            unread.push(node);
         } else if node.has_error() {
             nodes.extend(node.children(&mut node.walk()));
         }
     }
-    bytes
+    unread
+}
+
+/// The bytes of `tree`'s text that its grammar could not read, and one for
+/// each token it misses.
+fn unread(tree: &tree_sitter::Tree) -> usize {
+    let nodes = unread_nodes(tree).into_iter();
+    nodes.map(|node| node.byte_range().len().max(1)).sum()
 }
 
 /// The text inside the quotes of `literal`, a string of Ruby or PHP that is
@@ -114,7 +120,7 @@ pub fn tree(grammar: &tree_sitter::Language, text: &str) -> Option<tree_sitter::
 /// tree of the text with the other side of each, and the lines of those
 /// sides. `None` where it left no side out.
 #[must_use]
-pub fn unread_sides(
+pub(crate) fn unread_sides(
     grammar: &tree_sitter::Language,
     text: &str,
     read: &tree_sitter::Tree,
@@ -156,8 +162,9 @@ pub fn tree_as_written(grammar: &tree_sitter::Language, text: &str) -> Option<tr
     tree_of(grammar, text, &[])
 }
 
-/// The tree of the `ranges` of `text`, or of all of it when there are none.
-fn tree_of(
+/// The tree of the `ranges` of `text`, or of all of it when there are none,
+/// under the bounds of [`tree`].
+pub(crate) fn tree_of(
     grammar: &tree_sitter::Language,
     text: &str,
     ranges: &[tree_sitter::Range],
@@ -170,7 +177,14 @@ fn tree_of(
     parser.set_language(grammar).ok()?;
     parser.set_included_ranges(ranges).ok()?;
     let bytes = text.as_bytes();
-    let bound = work_bound(bytes.len());
+    let read = ranges
+        .iter()
+        .map(|range| range.end_byte.min(bytes.len()) - range.start_byte);
+    let bound = work_bound(if ranges.is_empty() {
+        bytes.len()
+    } else {
+        read.sum()
+    });
     let spent = Cell::new(0);
     let spend = || {
         spent.set(spent.get() + 1);

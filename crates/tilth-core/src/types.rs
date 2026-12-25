@@ -80,8 +80,8 @@ pub struct OutlineEntry {
     pub kind: OutlineKind,
     /// The name symbol search finds it by (`a, b` where a declaration binds
     /// two), or what the source has in place of one: the statement of an
-    /// import, a destructuring pattern (`{ readFile }`), `impl Store`,
-    /// `unnamed enum`.
+    /// import, a destructuring pattern (`{ readFile }`), `unnamed enum`. An
+    /// `impl` is named by what it adds to, and defines no name.
     pub name: String,
     /// Each name it binds, where `name` holds several or a pattern. Empty
     /// where `name` is the one name.
@@ -106,6 +106,8 @@ pub struct OutlineEntry {
     /// `readPlan`. `None` where the two are the same, and for every other
     /// kind of entry.
     pub local_name: Option<String>,
+    /// The trait a Rust `impl` implements for the type in `name`, as written.
+    pub implements: Option<String>,
 }
 
 impl OutlineEntry {
@@ -117,7 +119,8 @@ impl OutlineEntry {
 
     /// Each name it defines.
     pub fn names(&self) -> impl Iterator<Item = &str> {
-        let name = self.binds.is_empty().then_some(&self.name);
+        let is_named = self.binds.is_empty() && self.kind != OutlineKind::Impl;
+        let name = is_named.then_some(&self.name);
         name.into_iter().chain(&self.binds).map(String::as_str)
     }
 
@@ -135,18 +138,28 @@ pub enum OutlineKind {
     Import,
     /// A function, a method, a constructor or a macro.
     Function,
-    /// A class, or Swift's `actor`.
+    /// A class.
     Class,
+    /// Swift's `actor`.
+    Actor,
     /// A struct.
     Struct,
-    /// An interface, a trait or a protocol.
+    /// A union.
+    Union,
+    /// An interface.
     Interface,
+    /// A trait.
+    Trait,
+    /// A protocol.
+    Protocol,
     /// A name given to a type.
     TypeAlias,
     /// An enum.
     Enum,
-    /// A constant or a static.
+    /// A constant.
     Constant,
+    /// Rust's `static`.
+    Static,
     /// A variable.
     Variable,
     /// Scala's `val`.
@@ -155,9 +168,15 @@ pub enum OutlineKind {
     Export,
     /// A property of a type.
     Property,
-    /// A module, a namespace, an object, or a block that adds members to a
-    /// type: `impl Store`.
+    /// A module or a namespace.
     Module,
+    /// Kotlin's or Scala's `object`.
+    Object,
+    /// Swift's `extension`, which adds members to the type it is named by.
+    Extension,
+    /// Rust's `impl` or Elixir's `defimpl`. It defines no name of its own:
+    /// Rust's is named by its type and Elixir's by its protocol.
+    Impl,
 }
 
 /// The kind of a test-structure entry.

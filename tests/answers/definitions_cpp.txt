@@ -40,9 +40,9 @@ DECLARE_CALL(find, int(int));               -                           struct S
 };                                          -                           struct Shelf<int>               -
 
 // union_specifier
-union Word {                                Word 100                    struct Word                     Struct Word
-char byte;                                  byte 70                     struct Word                     -
-};                                          -                           struct Word                     -
+union Word {                                Word 100                    union Word                      Union Word
+char byte;                                  byte 70                     union Word                      -
+};                                          -                           union Word                      -
 
 // enum_specifier
 enum Side {                                 Side 100                    enum Side                       Enum Side

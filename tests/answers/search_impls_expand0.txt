@@ -3,8 +3,7 @@
 ## File overview: core/router.rs (5 lines)
 [1-]   imports: crate::core::context::Context
 [3-5]        trait Router
-  [4]          fn route
-             fn route(&self, ctx: &Context)
+  [4]          fn route(&self, ctx: &Context)
 
 ## Definitions (1)
 
@@ -39,4 +38,4 @@
 ### core/engine.rs:2 [usage]
 -> [2]   use crate::core::router::Router;
 
-(~287 tokens)
+(~282 tokens)

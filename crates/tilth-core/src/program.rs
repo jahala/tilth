@@ -14,7 +14,7 @@ pub mod callers {
     pub use crate::search::leads::{Lead, Sought, find_callers};
 }
 pub mod canonical {
-    pub use crate::canonical::path;
+    pub use crate::canonical::{normalize_path, path};
 }
 pub mod conflict {
     pub use crate::conflict::find;
@@ -49,7 +49,7 @@ pub mod outline {
     };
 }
 pub mod parser {
-    pub use crate::parser::{tree, tree_as_written, unread_sides};
+    pub use crate::parser::{tree, tree_as_written};
 }
 pub mod scope {
     pub use crate::search::scope::{
