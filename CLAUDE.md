@@ -26,7 +26,7 @@ crates/tilth-core/src/
     callers.rs         Structural call-site detection (tree-sitter + memchr pre-filter): find_callers_batch(), CallerMatch.
     callees.rs         The calls inside a definition, each tied to what it can mean by how it is written; a call on a value is tied by name and marked.
     callee_query.rs    Per-language tree-sitter call-expression queries, shared by callers.rs and callees.rs.
-    siblings.rs        Sibling members: the parent's fields and methods a definition uses through self/this or its Go receiver.
+    siblings.rs        Sibling members: the fields and methods of its own type that a definition uses through self/this or its Go receiver, wherever they stand in the file.
     scope.rs           Enclosing-scope lookup: nearest definition at a line as a SymbolPath (owner and name apart), and Caller, the one a call sits in.
     deps/
       mod.rs           File-level dependency analysis: analyze_deps() → DepsResult.

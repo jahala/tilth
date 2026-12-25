@@ -24,8 +24,8 @@ const CALLEE_QUERY: &str = concat!(
 );
 
 const SIBLING_QUERY: &str = concat!(
-    "(member_access_expression expression: (this_expression) name: (identifier) @ref)\n",
-    "(invocation_expression function: (member_access_expression expression: (this_expression) name: (identifier) @ref))\n",
+    "(member_access_expression expression: \"this\" name: (identifier) @ref)\n",
+    "(invocation_expression function: (member_access_expression expression: \"this\" name: (identifier) @ref))\n",
 );
 
 const DEFINES: Definitions = Definitions::by_kind(&[

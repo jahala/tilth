@@ -229,8 +229,9 @@ impl<'r> Reader<'r> {
         )?;
         let ((calls, calls_by_name_only), siblings) = parsed
             .map(|parsed| {
-                let siblings = siblings(hit, &parsed, range);
-                (self.calls(hit, &parsed, range), siblings)
+                let calls = self.calls(hit, &parsed, range);
+                let siblings = siblings(hit, &parsed, range, &calls.0.rows);
+                (calls, siblings)
             })
             .unwrap_or_default();
         self.shown.insert((hit.path.clone(), range.first()));
@@ -283,12 +284,24 @@ impl<'r> Reader<'r> {
     }
 }
 
-/// The members of the parent of the definition `hit` that its `range` uses,
-/// methods first.
-fn siblings(hit: &Hit, parsed: &Parsed, range: LineRange) -> Capped<ResolvedSibling> {
-    let used = resolve_siblings(parsed, hit.line, range).into_iter();
-    let others = used.filter(|s| hit.name() != Some(s.name.as_str()));
-    Capped::first(others.collect(), SIBLINGS_SHOWN)
+/// The members of its own type that the definition `hit` uses on the lines of
+/// `range`, methods first, but for those its `calls` show already.
+fn siblings(
+    hit: &Hit,
+    parsed: &Parsed,
+    range: LineRange,
+    calls: &[ResolvedCalleeNode],
+) -> Capped<ResolvedSibling> {
+    let Some(name) = hit.name() else {
+        return Capped::default();
+    };
+    let mut used = resolve_siblings(parsed, name, hit.line, range);
+    let is_called = |sibling: &ResolvedSibling| {
+        let mut calls = calls.iter().map(|call| &call.callee);
+        calls.any(|callee| callee.file == hit.path && callee.lines == sibling.lines)
+    };
+    used.retain(|sibling| sibling.name != name && !is_called(sibling));
+    Capped::first(used, SIBLINGS_SHOWN)
 }
 
 /// The first lines of the section a Markdown heading `hit` opens. `None`
