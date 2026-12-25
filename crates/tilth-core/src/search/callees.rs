@@ -745,7 +745,7 @@ pub fn resolve_second_hops(
         let mut children = if parent.file == source_path {
             resolve_second_hop(&parent, source, bloom, &visited)
         } else {
-            parse_file(&parent.file).map_or_else(Vec::new, |parsed| {
+            read_code(&parent.file).map_or_else(Vec::new, |parsed| {
                 resolve_second_hop(&parent, &parsed, bloom, &visited)
             })
         };
@@ -761,18 +761,6 @@ pub fn resolve_second_hops(
     }
 
     nodes
-}
-
-/// The code file at `path`, parsed. `None` when it cannot be read or is
-/// not code with a grammar.
-fn parse_file(path: &Path) -> Option<Parsed> {
-    let content = crate::source::read_source(path).ok().flatten()?;
-    let crate::types::FileType::Code(lang) =
-        crate::lang::detect_file_type_with_content(path, &content)
-    else {
-        return None;
-    };
-    Parsed::new(content, lang)
 }
 
 /// Resolve 2nd-hop callees for a single parent callee, defined in `parsed`,
