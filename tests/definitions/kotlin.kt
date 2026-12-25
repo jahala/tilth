@@ -65,3 +65,21 @@ val (left, right) = pair
 
 // variable_declaration
 val ceiling = 1
+
+// secondary_constructor
+class Drawer(val size: Int) {
+constructor() : this(1) {
+work()
+}
+}
+
+// companion_object
+class Shelf {
+companion object {
+val width = 1
+fun make() {}
+}
+}
+
+// multi_variable_declaration
+val (first, _, third) = pair

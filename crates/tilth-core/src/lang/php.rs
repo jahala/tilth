@@ -12,7 +12,7 @@ use crate::lang::import_rules::{
 use crate::lang::spec::{
     CallForms, EntryRules, LangSpec, NameRule, OutlineWords, StdlibRule, TestRules,
 };
-use crate::lang::treesitter::is_bodiless;
+use crate::lang::treesitter::{declared_name, is_bodiless};
 use crate::manifests::Manifests;
 use crate::parser::{self, plain_text};
 
@@ -34,9 +34,21 @@ const DEFINES: Definitions = Definitions::by_kind(&[
     Row::new("trait_declaration", Thing::Trait),
     Row::new("enum_declaration", Thing::Enum),
     Row::new("namespace_definition", Thing::Module),
-    Row::new("const_declaration", Thing::Constant),
-    Row::new("property_declaration", Thing::Property),
+    Row::new("const_declaration", Thing::Constant).binding(elements, |_, _| true),
+    Row::new("property_declaration", Thing::Property).binding(elements, |_, _| true),
 ]);
+
+/// The name in each element of `const LEFT = 1, RIGHT = 2;` or of
+/// `private $coins, $notes;`.
+fn elements(declaration: Node) -> Vec<Node> {
+    let mut cursor = declaration.walk();
+    declaration
+        .named_children(&mut cursor)
+        .filter(|child| matches!(child.kind(), "const_element" | "property_element"))
+        .filter_map(|element| element.named_child(0))
+        .map(declared_name)
+        .collect()
+}
 
 pub(crate) const SPEC: LangSpec = LangSpec {
     display: "PHP",

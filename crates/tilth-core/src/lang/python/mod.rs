@@ -8,7 +8,7 @@ use crate::lang::spec::{
     CallForms, EntryRules, LangSpec, NameRule, OutlineWords, OwnObject, SiblingRules, StdlibRule,
     StripFamily, TestRules,
 };
-use crate::lang::treesitter::assigned_name;
+use crate::lang::treesitter::{assigned, opens_assignment};
 
 const CALLEE_QUERY: &str = concat!(
     "(call function: (identifier) @callee)\n",
@@ -64,8 +64,10 @@ const DEFINES: Definitions = Definitions::by_kind(&[
     Row::new("class_definition", Thing::Class),
     Row::new("assignment", Thing::Field)
         .when(in_class)
-        .named(assigned),
-    Row::new("assignment", Thing::Variable).named(assigned),
+        .binding(assigned, is_plain),
+    Row::new("assignment", Thing::Variable)
+        .when(opens_assignment)
+        .binding(assigned, is_plain),
 ]);
 
 /// Whether an assignment is a statement of a class's own body.
@@ -75,10 +77,9 @@ fn in_class(assignment: tree_sitter::Node) -> bool {
     holder.is_some_and(|holder| holder.kind() == "class_definition")
 }
 
-/// The plain name an assignment binds: `self.x = 1` sets an attribute, and
-/// `a, b = pair` unpacks.
-fn assigned(node: tree_sitter::Node, lines: &[&str]) -> Option<String> {
-    assigned_name(node, lines, "identifier")
+/// Whether an assignment binds what it sets: `self.x = 1` sets an attribute.
+fn is_plain(target: tree_sitter::Node, _: &str) -> bool {
+    target.kind() == "identifier"
 }
 
 pub(crate) const SPEC: LangSpec = LangSpec {

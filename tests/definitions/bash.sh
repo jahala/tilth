@@ -30,3 +30,6 @@ export sent_global=1
 # declaration_command
 readonly FLOOR=1 CEILING=2
 declare -p
+
+# variable_assignments
+WIDTH=1 HEIGHT=2

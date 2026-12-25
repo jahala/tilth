@@ -18,7 +18,7 @@ crates/tilth-core/src/
     import_rules.rs    ImportRules, how a language's files name other modules and which files those are: the statement query and reader, is_external, source_in, the resolver, a file's module name, the packages around a node and their files, where a type's name can stand, re-exports, private names, and which imports leave the project (Outside). Also the data a reader gives (Import, Binding, ModDecl, Reference) and the node helpers the readers share.
     entries.rs         signature_of() and doc_comment(): what most languages' outline entries say of a node. header_end(): where a definition's header stops and its code starts, from the tree.
     test_calls.rs      called_tests(): the describe/it/test calls most languages' test files are made of, as each grammar writes a call.
-    treesitter.rs      Shared AST rules: extract_definition_name(), the kinds that wrap or pass through to definitions. compiled_query(): the one compiled-Query cache.
+    treesitter.rs      Shared AST rules: extract_definition_name(), bound_parts() (the names in a pattern), one_line() (a node's text without its comments), the kinds that wrap or pass through to definitions. compiled_query(): the one compiled-Query cache.
     detection.rs       Generated file detection (lockfiles, .min.js).
     <lang>.rs          One spec per language: all that is true of it alone, its import rules included. go/, javascript/ (shared by TypeScript and TSX), python/, rust/ and scala/ keep the rules in an imports.rs of their own. c.rs, cpp.rs and go/mod.rs also hold test fixtures, shared with the binary's tests through the `test-fixtures` feature.
   search/
@@ -50,7 +50,7 @@ crates/tilth-core/src/
   fingerprint.rs       Fingerprint: which text a cached thing was made from, the one rule cache.rs and index/bloom.rs check an entry by. Never a file's modification time.
   canonical.rs         canonical::path(), the one way a path is resolved on disk (normalize_path() collapses `.` and `..` by the text alone): on Windows it spells `\\?\C:\…` as `C:\…` wherever that names the same file. clippy.toml forbids fs::canonicalize and Path::canonicalize elsewhere.
   shown.rs             shown::path(), the one way a path becomes text: quotes and escapes a name holding a control character. clippy.toml forbids Path::display and to_string_lossy elsewhere.
-  lines.rs             LineRange: a range of lines, first and last, from 1, both included. line_of(), lines_of() and lines_between() take a node's or two points' lines, and hold the rule for one that ends at column 0; lines_through() goes on to the line the end is on, for the definitions of search, call sites and the diff's look-up.
+  lines.rs             LineRange: a range of lines, first and last, from 1, both included. line_of(), lines_of() and lines_between() take a node's or two points' lines, and hold the rule for one that ends at column 0.
   types.rs             Shared types, plain data: Lang, FileType, OutlineEntry, OutlineKind, TestEntry, TestKind.
   error.rs             TilthError: what the library itself raises, an unusable query or a file it cannot read.
 src/

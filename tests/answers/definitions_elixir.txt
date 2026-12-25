@@ -127,7 +127,7 @@ end                                         -                           module B
 # defmodule
 defmodule Outer3 do                         Outer3 100                  module Outer3                   Module Outer3
 defmodule Inner1 do                         Inner1 100                  module Outer3.Inner1            Module Inner1
-def in_inner, do: 1                         in_inner 100                function Inner1.in_inner        -
+def in_inner, do: 1                         in_inner 100                function Inner1.in_inner        Function in_inner
 end                                         -                           module Outer3.Inner1            -
 end                                         -                           module Outer3                   -
 
@@ -144,3 +144,15 @@ end                                         -                           module U
 
 # require
 require Shop.Ledger                         -                           -                               Import require Shop.Ledger
+
+# defmodule
+defmodule Outer4 do                         Outer4 100                  module Outer4                   Module Outer4
+defmodule Inner2 do                         Inner2 100                  module Outer4.Inner2            Module Inner2
+defmodule Innermost do                      Innermost 100               module Inner2.Innermost         Module Innermost
+def in_innermost, do: 1                     in_innermost 100            function Innermost.in_innermost Function in_innermost
+end                                         -                           module Inner2.Innermost         -
+end                                         -                           module Outer4.Inner2            -
+defprotocol Audit1 do                       Audit1 100                  protocol Outer4.Audit1          Interface Audit1
+def check1(a)                               check1 50                   function Audit1.check1          Function check1, bodiless
+end                                         -                           protocol Outer4.Audit1          -
+end                                         -                           module Outer4                   -

@@ -50,3 +50,9 @@ def locals                                  locals 100                  function
 local_name = 1                              -                           function locals                 -
 nested = 2                                  -                           function locals                 -
 end                                         -                           function locals                 -
+
+# left_assignment_list
+WIDTH, (HEIGHT, *DEPTHS), lower = 1, 2      DEPTHS 80, HEIGHT 80, WIDTH 80const WIDTH                     Constant WIDTH, (HEIGHT, *DEPTHS), lower
+
+# assignment
+LEFT = RIGHT = 1                            LEFT 80, RIGHT 80           const LEFT                      Constant LEFT, RIGHT

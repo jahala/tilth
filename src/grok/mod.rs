@@ -224,7 +224,7 @@ fn resolve_by_path_line(
             unread,
         });
     };
-    let mut target = target_from_entry(entry, path.to_path_buf(), 0);
+    let mut target = target_from_entry(entry, &entry.name, path.to_path_buf(), 0);
     target.unread_sides.extend(unread);
     Ok((target, content, parsed))
 }
@@ -317,7 +317,7 @@ fn enrich_from_outline(
     let entry = find_named_at(&entries, start_line, &name)
         .or_else(|| find_by_start_line(&entries, start_line));
     let target = match entry {
-        Some(e) => target_from_entry(e, path, other_def_count),
+        Some(e) => target_from_entry(e, &name, path, other_def_count),
         None => ResolvedTarget {
             name,
             path,
@@ -332,13 +332,21 @@ fn enrich_from_outline(
     Ok((target, content, parsed))
 }
 
+/// The target that `entry` is, by `name` where that is one of several names
+/// the entry binds, and else by the first of them.
 fn target_from_entry(
     entry: &OutlineEntry,
+    name: &str,
     path: PathBuf,
     other_def_count: usize,
 ) -> ResolvedTarget {
+    let name = if entry.defines(name) {
+        name
+    } else {
+        entry.names().next().unwrap_or(name)
+    };
     ResolvedTarget {
-        name: entry.name.clone(),
+        name: name.to_owned(),
         path,
         lines: entry.lines(),
         kind: entry.kind,
@@ -372,7 +380,7 @@ fn find_named_at<'a>(
 ) -> Option<&'a OutlineEntry> {
     entries.iter().find_map(|e| {
         find_named_at(&e.children, line, name)
-            .or_else(|| (e.start_line == line && e.name == name).then_some(e))
+            .or_else(|| (e.start_line == line && e.defines(name)).then_some(e))
     })
 }
 
@@ -507,13 +515,10 @@ impl Body {
             (head, cap - head)
         };
         let ends = all[..head].iter().chain(&all[all.len() - tail..]);
-        let mut lines: Vec<String> = ends.map(ToString::to_string).collect();
-        // The range of a C macro ends on the line after it.
-        lines.pop_if(|line| line.is_empty());
         Self {
-            head: head.min(lines.len()),
+            head,
             left_out: all.len() - head - tail,
-            lines,
+            lines: ends.map(ToString::to_string).collect(),
         }
     }
 
@@ -883,7 +888,7 @@ fn collect_siblings(
     let parent = entries.iter().find(|e| {
         e.children
             .iter()
-            .any(|c| c.start_line == target.lines.first() && c.name == target.name)
+            .any(|c| c.start_line == target.lines.first() && c.defines(&target.name))
     });
 
     let candidates = parent.map_or(entries, |p| p.children.as_slice());
@@ -891,7 +896,7 @@ fn collect_siblings(
     let mut siblings: Vec<&OutlineEntry> = candidates
         .iter()
         .filter(|e| !matches!(e.kind, OutlineKind::Import | OutlineKind::Export))
-        .filter(|e| !(e.start_line == target.lines.first() && e.name == target.name))
+        .filter(|e| !(e.start_line == target.lines.first() && e.defines(&target.name)))
         .collect();
     siblings.sort_by_key(|e| (e.kind != OutlineKind::Function, &e.name));
 
@@ -1052,6 +1057,46 @@ mod tests {
         }
     }
 
+    /// An operator, a destructor and an indexer have names no word search
+    /// matches.
+    #[test]
+    fn grok_finds_a_member_named_by_a_keyword_or_a_sign() {
+        let tmp = tempfile::tempdir().unwrap();
+        let source = "class Money {\n  ~Money() {}\n  public static Money operator +(Money a, Money b) => a;\n  public static implicit operator int(Money m) => 1;\n  public int this[int at] => 1;\n}\n";
+        write_fixture(tmp.path(), "Money.cs", source);
+        for (name, line) in [
+            ("~Money", 2),
+            ("operator +", 3),
+            ("operator int", 4),
+            ("this", 5),
+        ] {
+            let target = grok_target(tmp.path(), name).unwrap();
+            assert_eq!((target.name.as_str(), target.lines.first()), (name, line));
+        }
+    }
+
+    /// A name declared beside others, or in a pattern, is the target, and the
+    /// declaration it shares with them is no sibling of it.
+    #[test]
+    fn grok_answers_with_the_name_asked_for_among_several() {
+        let tmp = tempfile::tempdir().unwrap();
+        let source = "let a = 1, b = 2;\nconst {\n  left,\n  at: right,\n} = pair;\n";
+        write_fixture(tmp.path(), "a.js", source);
+        for (asked, name, line, sibling) in [
+            ("b", "b", 1, "{ left, at: right }"),
+            ("right", "right", 2, "a, b"),
+            ("a.js:2", "left", 2, "a, b"),
+        ] {
+            let target = grok_target(tmp.path(), asked).unwrap();
+            assert_eq!((target.name.as_str(), target.lines.first()), (name, line));
+            let parsed = Parsed::new(source.to_string(), Lang::JavaScript).unwrap();
+            let entries = outline_entries(&parsed);
+            let siblings = collect_siblings(&entries, &target, &spec(Lang::JavaScript).words);
+            let names: Vec<&str> = siblings.iter().map(|s| s.name.as_str()).collect();
+            assert_eq!(names, [sibling], "{asked}");
+        }
+    }
+
     /// A type and its constructors share a name and are one answer. Another
     /// type of the name is a rival, and so are constructors to each other.
     #[test]
@@ -1108,6 +1153,11 @@ mod tests {
             "render.go",
             "package render\n\nfunc (r JSON) Render() error { return nil }\n\nfunc (r XML) Render() error { return nil }\n",
         );
+        write_fixture(
+            tmp.path(),
+            "response.js",
+            "req.get = function () {};\nres.get = res.header = function () {};\nView.prototype.draw = () => {};\n",
+        );
         for (spec, file, line, name) in [
             ("B::run", "m.rs", 7, "run"),
             ("B.run", "m.rs", 7, "run"),
@@ -1116,6 +1166,9 @@ mod tests {
             ("Target.foo", "q.ts", 1, "foo"),
             ("Cache.get", "store.py", 6, "get"),
             ("XML.Render", "render.go", 5, "Render"),
+            ("res.get", "response.js", 2, "get"),
+            ("res.header", "response.js", 2, "header"),
+            ("View.draw", "response.js", 3, "draw"),
         ] {
             let target = grok_target(tmp.path(), spec).unwrap();
             assert_eq!(
@@ -2299,13 +2352,34 @@ pub fn target() {
         assert_eq!(held(&body), ("a\nb\nc".to_owned(), 3, 0));
     }
 
-    /// The range of a C macro ends on the line after it, which is no line of
-    /// its body when it is blank.
+    /// The grammar ends a C macro on the line after it, which is no line of its
+    /// body.
     #[test]
     fn a_body_holds_no_blank_last_line() {
-        let body = |cap| held(&Body::slice("a\nb\nc\nd\n\n", lines(1, 5), cap));
-        assert_eq!(body(60), ("a\nb\nc\nd".to_owned(), 4, 0));
-        assert_eq!(body(3), ("a\nb".to_owned(), 2, 2));
+        let tmp = tempfile::tempdir().unwrap();
+        let code = "#define LIMIT \\\n  10\n\n#define MAX(a) \\\n  (a)\n\nint x;\n";
+        write_fixture(tmp.path(), "m.c", code);
+        for (name, whole) in [
+            ("LIMIT", "#define LIMIT \\\n  10"),
+            ("MAX", "#define MAX(a) \\\n  (a)"),
+        ] {
+            let bloom = BloomFilterCache::default();
+            let walk = Walk::new(tmp.path(), WalkConfig::default());
+            let config = Config::default();
+            let result = gather(name, walk, &bloom, GrokCaps::default(), &config).unwrap();
+            assert_eq!(held(&result.body), (whole.to_owned(), 2, 0));
+        }
+        write_fixture(
+            tmp.path(),
+            "f.c",
+            "#define go run\n\nvoid f(void) { go(); }\n",
+        );
+        let bloom = BloomFilterCache::default();
+        let walk = Walk::new(tmp.path(), WalkConfig::default());
+        let config = Config::default();
+        let result = gather("f", walk, &bloom, GrokCaps::default(), &config).unwrap();
+        let (_, body) = result.delegate_body.expect("the macro f calls");
+        assert_eq!(held(&body), ("#define go run".to_owned(), 1, 0));
     }
 
     // -- grok body integration --------------------------------------------

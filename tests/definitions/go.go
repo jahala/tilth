@@ -73,3 +73,6 @@ _, lone = 1, 2
 
 // import_declaration
 import "fmt"
+
+// var_spec
+var _, opened = work()

@@ -23,10 +23,10 @@ use crate::lang::{
     detect_file_type, detect_file_type_with_content, is_test_file, manifest_root, refine_lang,
 };
 use crate::manifests::Manifests;
-use crate::outline::{UNNAMED, outline_entries};
+use crate::outline::outline_entries;
 use crate::parsed::Parsed;
 use crate::search::callers::{CallerMatch, Scan, call_sites_at, split_scans, walk_naming};
-use crate::search::scope::{Caller, is_word_char, receiver};
+use crate::search::scope::{Caller, after_qualifier, is_word_char, receiver};
 use crate::search::walk::{Walk, WalkConfig};
 use crate::source::{file_mentions, mentions};
 use crate::types::{FileType, Lang, OutlineEntry, OutlineKind};
@@ -312,8 +312,8 @@ fn declared_only(entries: &[OutlineEntry]) -> HashSet<&str> {
         .iter()
         .chain(entries.iter().flat_map(|e| &e.children));
     let (declared, bodied): (Vec<_>, Vec<_>) = with_members.partition(|entry| entry.bodiless);
-    let bodied: HashSet<&str> = bodied.iter().map(|entry| entry.name.as_str()).collect();
-    let declared = declared.iter().map(|entry| entry.name.as_str());
+    let bodied: HashSet<&str> = bodied.iter().flat_map(|entry| entry.names()).collect();
+    let declared = declared.iter().flat_map(|entry| entry.names());
     declared.filter(|name| !bodied.contains(name)).collect()
 }
 
@@ -353,7 +353,7 @@ impl<'a> Target<'a> {
             lang,
             private_names: private_names.unwrap_or_default(),
             build_package: manifest_root(path, lang.as_slice()),
-            top_level: top_level.map(|e| e.name.as_str()).collect(),
+            top_level: top_level.flat_map(OutlineEntry::names).collect(),
             exports,
         }
     }
@@ -564,9 +564,9 @@ fn in_order(found: HashMap<PathBuf, Dependent>, target: &Path) -> Vec<Dependent>
 }
 
 /// The names other files can use the target by, from its outline `entries`
-/// in `lang`: sorted, each once.
+/// in `lang`, as a use spells them: sorted, each once.
 fn exported_names(entries: &[OutlineEntry], lang: Lang) -> Vec<String> {
-    let mut names: Vec<String> = Vec::new();
+    let mut names: Vec<&str> = Vec::new();
     for entry in entries {
         match entry.kind {
             OutlineKind::Import => {}
@@ -576,15 +576,19 @@ fn exported_names(entries: &[OutlineEntry], lang: Lang) -> Vec<String> {
             // `export default <expr>`) name nothing.
             OutlineKind::Export => {
                 if entry.signature.is_some() && spec(lang).names.is_name(&entry.name) {
-                    names.push(entry.name.clone());
+                    names.push(&entry.name);
                 }
             }
             _ => collect_symbol_names(entry, &mut names),
         }
     }
+    let mut names: Vec<String> = names
+        .into_iter()
+        .filter_map(|name| spelled(name, lang))
+        .map(str::to_owned)
+        .collect();
     names.sort();
     names.dedup();
-    names.retain(|name| !is_noise_name(name));
     names
 }
 
@@ -1068,25 +1072,36 @@ fn import_rules_of(path: &Path) -> Option<&'static ImportRules> {
 // ---------------------------------------------------------------------------
 
 /// Collect symbol names from an outline entry and its children.
-fn collect_symbol_names(entry: &OutlineEntry, out: &mut Vec<String>) {
-    out.push(entry.name.clone());
+fn collect_symbol_names<'a>(entry: &'a OutlineEntry, out: &mut Vec<&'a str>) {
+    out.extend(entry.names());
     for child in &entry.children {
         // Include public methods of classes/structs/impls
         if !matches!(child.kind, OutlineKind::Import | OutlineKind::Export) {
-            out.push(child.name.clone());
+            out.extend(child.names());
         }
     }
 }
 
-/// Whether an entry's name is none another file can use: an unnamed entry's,
-/// a destructuring pattern, an operator (`<<`) or an `impl` block's. A name of
-/// one character (`T`, `f`) is too generic to search for.
-fn is_noise_name(name: &str) -> bool {
-    name.starts_with(['<', '{', '[', '('])
-        || name.starts_with(UNNAMED)
-        || name.starts_with("impl ")
-        || name.chars().count() == 1
+/// What a use in another file spells of `name`, which an entry has in `lang`:
+/// the name itself, or the template of a specialisation, `Shelf` of
+/// `Shelf<int>`. `None` for a name that is no word, so no search finds it: an
+/// operator's or a destructor's, an unnamed entry's, an `impl` block's, a
+/// pattern. A name of one character (`T`, `f`) is too generic to search for.
+fn spelled(name: &str, lang: Lang) -> Option<&str> {
+    // `operator<=>` holds no arguments.
+    let specialised = name
+        .strip_suffix('>')
+        .and_then(|open| open.split_once('<'))
+        .filter(|(_, arguments)| !arguments.starts_with('='));
+    let name = specialised.map_or(name, |(template, _)| template.trim_end());
+    let is_quoted = QUOTES.iter().any(|quote| name.starts_with(quote));
+    let is_word = is_quoted || spec(lang).names.is_name(after_qualifier(name));
+    (is_word && name.chars().count() > 1).then_some(name)
 }
+
+/// What a name opens with that may be a keyword or hold any character: Kotlin's,
+/// Scala's and Swift's `` `in` ``, Rust's `r#type`, C#'s `@class`.
+const QUOTES: [&str; 3] = ["`", "r#", "@"];
 
 /// Returns true if the import source is a standard library module.
 /// Agents can't navigate into stdlib — showing these is noise.
@@ -1280,6 +1295,32 @@ mod tests {
         );
         assert_eq!(dependents_of(&root, "src/engine.rs").len(), 1);
         assert_eq!(crate::parsed::parses::of(engine), 2);
+    }
+
+    /// Each name a declaration binds is one other files use it by.
+    #[test]
+    fn a_file_depends_on_each_name_of_a_declaration() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = canonical::path(tmp.path()).unwrap();
+        let target = "export const width = 1, height = () => 2;\nexport const { depth } = pair;\n";
+        write(&root, "size.ts", target);
+        write(
+            &root,
+            "a.ts",
+            "import { height, depth } from './size';\nheight();\ndepth();\n",
+        );
+        let bloom = crate::index::bloom::BloomFilterCache::new();
+        let config = WalkConfig::default();
+        let result = analyze_deps(&root.join("size.ts"), &root, &bloom, config).unwrap();
+        assert_eq!(result.exported_count, 3);
+        assert_eq!(
+            dependents_of(&root, "size.ts"),
+            [(
+                "a.ts".to_string(),
+                vec!["depth".to_string(), "height".to_string()],
+                None
+            )]
+        );
     }
 
     /// A name exported under an alias is used under the alias. Searching
@@ -1765,6 +1806,56 @@ mod tests {
                 analyze_deps(&root.join(file), &root, &bloom, WalkConfig::default()).unwrap();
             assert_eq!(result.exported_count, 1, "{file}");
         }
+    }
+
+    /// The search looks for words, so a name that is none stands for the word a
+    /// use of it is spelled with, once, or for nothing.
+    #[test]
+    fn a_name_is_exported_as_the_word_that_spells_it() {
+        let cases: [(Lang, &str, &[&str]); 5] = [
+            (
+                Lang::Cpp,
+                "template <typename T> struct Shelf {};\ntemplate <> struct Shelf<int> {};\ntemplate <> struct Shelf<a::Book> {};\nstruct Till {\n  ~Till() {}\n  bool operator==(int o) { return o; }\n  auto operator<=>(int o) { return o; }\n  operator bool() { return true; }\n};\n",
+                &["Shelf", "Till"],
+            ),
+            (Lang::Bash, "till::open() {\n  :\n}\n", &["till::open"]),
+            (
+                Lang::Php,
+                "<?php\nnamespace Books\\Till {\nfunction open() {}\n}\n",
+                &["Books\\Till", "open"],
+            ),
+            (
+                Lang::Ruby,
+                "def open?\nend\ndef name=(name)\nend\n",
+                &["open?"],
+            ),
+            (
+                Lang::Kotlin,
+                "fun `opens at nine`() {}\nfun open() {}\n",
+                &["`opens at nine`", "open"],
+            ),
+        ];
+        for (lang, source, names) in cases {
+            let parsed = crate::parsed::parse(source, lang);
+            assert_eq!(exported_names(&outline_entries(&parsed), lang), names);
+        }
+    }
+
+    /// A name no search can find takes no place of one it can.
+    #[test]
+    fn past_the_cap_only_words_are_counted() {
+        let mut target = String::from("inline int open() { return 1; }\n");
+        for i in 0..MAX_EXPORTED_SYMBOLS + 4 {
+            let _ = writeln!(target, "template <> struct Shelf<Book{i:02}> {{}};");
+        }
+        let files = [
+            ("till.h", target.as_str()),
+            ("a.cpp", "int run() { return open(); }\n"),
+        ];
+        assert_eq!(
+            calls_of(&files, "till.h"),
+            owned(&[("a.cpp", 1, "open", Link::ByName)])
+        );
     }
 
     /// Past the cap, the names other files import are searched first, and

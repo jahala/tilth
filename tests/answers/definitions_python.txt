@@ -11,7 +11,7 @@ class Ledger:                               Ledger 100                  class Le
 # assignment
 LIMIT = 1                                   LIMIT 40                    variable LIMIT                  Variable LIMIT
 LIMIT = 2                                   -                           variable LIMIT                  -
-a, b = pair                                 -                           -                               -
+a, b = pair                                 a 40, b 40                  variable a                      Variable a, b
 post.name = 1                               -                           -                               -
 
 # assignment
@@ -38,3 +38,13 @@ from shop import till                       -                           -       
 
 # future_import_statement
 from __future__ import annotations          -                           -                               Import from __future__ import annotations
+
+# assignment
+opened = closed = 1                         closed 40, opened 40        variable opened                 Variable opened, closed
+(first, second), *rest = pair               first 40, rest 40, second 40variable first                  Variable (first, second), *rest
+[third, shop.fourth] = pair                 third 40                    variable third                  Variable [third, shop.fourth]
+
+# assignment
+class Bank:                                 Bank 100                    class Bank                      Class Bank
+    left = right = 1                        left 70, right 70           class Bank                      -
+    up, down = pair                         down 70, up 70              class Bank                      -

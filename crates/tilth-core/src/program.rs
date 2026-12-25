@@ -20,7 +20,7 @@ pub mod conflict {
     pub use crate::conflict::find;
 }
 pub mod definitions {
-    pub use crate::lang::definitions::{Definition, Definitions, Reader, Thing};
+    pub use crate::lang::definitions::{Definitions, Name, Reader, Thing};
 }
 pub mod deps {
     pub use crate::search::deps::MAX_EXPORTED_SYMBOLS;
@@ -38,7 +38,7 @@ pub mod lang {
     pub use crate::lang::{outline_language, package_root, refine_lang, test_convention, test_dir};
 }
 pub mod lines {
-    pub use crate::lines::{line_of, lines_between, lines_of, lines_through};
+    pub use crate::lines::{line_of, lines_between, lines_of};
 }
 pub mod manifests {
     pub use crate::manifests::{cargo_members, go_module_path, npm_members};
@@ -53,7 +53,7 @@ pub mod parser {
 }
 pub mod scope {
     pub use crate::search::scope::{
-        Holder, decorated_definition_line, definition_holder_at, definition_owner,
+        Holder, base_type_name, decorated_definition_line, definition_holder_at, definition_owner,
         enclosing_definition_at, matched_by_name, names_definition, names_module, split_qualified,
     };
 }
@@ -78,9 +78,8 @@ pub mod table {
 }
 pub mod treesitter {
     pub use crate::lang::treesitter::{
-        NodeTextMode, PASS_THROUGH_KINDS, WRAPPER_KINDS, declared_name, decorators_start,
-        extract_definition_name, extract_impl_trait, extract_impl_type,
-        extract_implemented_interfaces, is_body_of, is_or_body_of, node_text_simple, rebinds,
+        PASS_THROUGH_KINDS, WRAPPER_KINDS, decorators_start, extract_impl_type,
+        extract_implemented_interfaces, is_body_of, is_or_body_of, rebinds,
     };
 }
 pub mod types {

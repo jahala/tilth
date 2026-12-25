@@ -9,7 +9,7 @@ use crate::lang::spec::{
     CallForms, EntryRules, LangSpec, NameRule, OutlineWords, OwnObject, SiblingRules, StdlibRule,
     StripFamily, TestRules,
 };
-use crate::lang::treesitter::{NodeTextMode, extract_definition_name, node_text_simple};
+use crate::lang::treesitter::{NodeTextMode, node_text_simple};
 
 /// Callee query shared by JavaScript, TypeScript, and TSX.
 pub(crate) const CALLEE_QUERY: &str = concat!(
@@ -36,9 +36,10 @@ pub(crate) const WORDS: OutlineWords = OutlineWords {
     ..OutlineWords::COMMON
 };
 
-/// The entry rules of JavaScript: an assignment is in a statement of its own.
+/// The entry rules of JavaScript: an assignment is in a statement of its own,
+/// or in another, `req.get = req.header = function () {}`.
 const ENTRIES: EntryRules = EntryRules {
-    groups: &["expression_statement"],
+    groups: &["expression_statement", "assignment_expression"],
     ..EntryRules::COMMON
 };
 
@@ -65,15 +66,49 @@ const DEFINES: Definitions = Definitions::by_kind(&[
     Row::new("method_definition", Thing::Function),
     Row::new("class_declaration", Thing::Class),
     Row::new("class", Thing::Class),
-    Row::new("lexical_declaration", Thing::Variable),
-    Row::new("variable_declaration", Thing::Variable),
+    declaration("lexical_declaration"),
+    declaration("variable_declaration"),
     Row::new("field_definition", Thing::Field),
-    Row::new("export_statement", Thing::Export).named(exported),
+    EXPORT,
     MEMBER_FUNCTION,
     function_value("arrow_function"),
     function_value("function_expression"),
     function_value("generator_function"),
 ]);
+
+/// A `const`, `let` or `var`: each of its declarators declares a name or a
+/// pattern.
+pub(crate) const fn declaration(kind: &'static str) -> Row {
+    Row::new(kind, Thing::Variable).binding(declared, |_, _| true)
+}
+
+/// What the declarators of `declaration` declare.
+fn declared(declaration: Node) -> Vec<Node> {
+    let mut cursor = declaration.walk();
+    let declarators = declaration.named_children(&mut cursor);
+    declarators
+        .filter(|child| child.kind() == "variable_declarator")
+        .filter_map(|declarator| declarator.child_by_field_name("name"))
+        .collect()
+}
+
+/// An `export` goes by the names of the definition it holds: a declaration,
+/// or a class given as a value.
+pub(crate) const EXPORT: Row =
+    Row::new("export_statement", Thing::Export).binding(exported, |_, _| true);
+
+fn exported(export: Node) -> Vec<Node> {
+    let mut cursor = export.walk();
+    let exported = export.child_by_field_name("declaration").or_else(|| {
+        export
+            .children(&mut cursor)
+            .find(|child| child.kind() == "class")
+    });
+    exported.map_or_else(Vec::new, |exported| {
+        let name = exported.child_by_field_name("name");
+        name.map_or_else(|| declared(exported), |name| vec![name])
+    })
+}
 
 /// A function set as a member of an object, `res.send = function () {}`: how
 /// a module that `require` reads defines what it exports. The function names
@@ -113,17 +148,6 @@ pub(crate) const fn function_value(kind: &'static str) -> Row {
     Row::new(kind, Thing::Function)
         .named(function_value_name)
         .differs(&[Difference::NotInSearch, Difference::NotInOutline])
-}
-
-/// The name of the definition an `export` holds: a declaration, or a class
-/// given as a value.
-pub(crate) fn exported(node: Node, lines: &[&str]) -> Option<String> {
-    let mut cursor = node.walk();
-    let exported = node.child_by_field_name("declaration").or_else(|| {
-        node.children(&mut cursor)
-            .find(|child| child.kind() == "class")
-    })?;
-    extract_definition_name(exported, lines)
 }
 
 /// The name a function value goes by: its own (`function send() {}`), or
@@ -186,6 +210,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::lang::definitions::{Definition, Reader};
     use crate::parsed::parse;
     use crate::types::Lang;
 
@@ -196,6 +221,7 @@ mod tests {
         for (source, name) in [
             ("export function handler() {}\n", Some("handler")),
             ("export const total = 42;\n", Some("total")),
+            ("export const { total } = bill;\n", Some("total")),
             ("export default class Till {}\n", Some("Till")),
             ("export = class Rack {};\n", Some("Rack")),
             ("export default () => {};\n", None),
@@ -205,7 +231,9 @@ mod tests {
             let export = parsed.root().named_child(0).expect("a statement");
             assert_eq!(export.kind(), "export_statement", "{source}");
             let lines: Vec<&str> = source.lines().collect();
-            assert_eq!(exported(export, &lines).as_deref(), name, "{source}");
+            let read = DEFINES.read(export, &lines, Reader::Scope);
+            let first = read.as_ref().map(Definition::name);
+            assert_eq!(first, name, "{source}");
         }
     }
 }

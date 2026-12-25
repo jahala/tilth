@@ -141,6 +141,8 @@ pub struct Gap {
 #[derive(Debug, Clone)]
 pub struct DiffSymbol {
     pub identity: SymbolIdentity,
+    /// As [`tilth_core::OutlineEntry::binds`].
+    pub binds: Vec<String>,
     pub span: LineRange,
     pub signature: Option<String>,
     /// The enclosing types and modules as shown, such as
@@ -197,6 +199,8 @@ impl<T: Copy> Versions<T> {
 #[derive(Debug)]
 pub struct SymbolChange {
     pub name: String,
+    /// As [`tilth_core::OutlineEntry::binds`].
+    pub binds: Vec<String>,
     /// The enclosing types and modules, joined by `::`. Empty at top level.
     pub parent: String,
     pub kind: OutlineKind,
@@ -224,7 +228,21 @@ impl SymbolChange {
     /// `::` or `.`, or its bare name.
     #[must_use]
     pub fn answers_to(&self, name: &str) -> bool {
-        self.name == name || self.qualified_name() == name.replace('.', "::")
+        self.is_named(name) || self.is_at(&name.replace('.', "::"))
+    }
+
+    /// Whether `name` is its bare name, or one of several it binds.
+    fn is_named(&self, name: &str) -> bool {
+        self.names().any(|own| own == name)
+    }
+
+    /// Whether `path` is its qualified name, by any name it binds.
+    fn is_at(&self, path: &str) -> bool {
+        self.names().any(|own| qualified(&self.parent, own) == path)
+    }
+
+    fn names(&self) -> impl Iterator<Item = &String> {
+        std::iter::once(&self.name).chain(&self.binds)
     }
 
     /// The span to show, in the file that shows the change: the new one, or
@@ -1230,12 +1248,12 @@ fn function(file: &FileOverlay, name: &str) -> Function {
     let wanted = name.replace('.', "::");
     let all = || file.symbol_changes.iter().enumerate();
     let mut candidates: Vec<usize> = all()
-        .filter(|(_, c)| c.qualified_name() == wanted)
+        .filter(|(_, c)| c.is_at(&wanted))
         .map(|(i, _)| i)
         .collect();
     if candidates.is_empty() {
         candidates = all()
-            .filter(|(_, c)| c.name == name)
+            .filter(|(_, c)| c.is_named(name))
             .map(|(i, _)| i)
             .collect();
     }
@@ -1638,6 +1656,30 @@ mod tests {
             result.contains("hello"),
             "expected hello function in:\n{result}"
         );
+    }
+
+    /// A declaration of several names is one change, found by each of them.
+    #[test]
+    fn a_change_is_found_by_each_name_it_declares() {
+        let dir = repo();
+        let file = dir.path().join("a.php");
+        let source = "<?php\nclass Purse {\n    private $coins = 1, $notes = 2;\n}\n";
+        fs::write(&file, source).unwrap();
+        git(dir.path(), &["add", "a.php"]);
+        git(dir.path(), &["commit", "-m", "initial"]);
+        fs::write(&file, source.replace("= 2", "= 3")).unwrap();
+        for scope in ["a.php:notes", "a.php:coins", "a.php:Purse.notes"] {
+            let result = run_diff_in(
+                dir.path(),
+                Source::Uncommitted,
+                Some(scope),
+                None,
+                false,
+                None,
+            )
+            .unwrap();
+            assert!(result.contains("$notes = 3"), "{scope}: {result}");
+        }
     }
 
     // 8. test_staged_diff

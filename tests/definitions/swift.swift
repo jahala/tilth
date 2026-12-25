@@ -95,3 +95,30 @@ let (left, right) = pair
 
 // import_declaration
 import Shop
+
+// associatedtype_declaration
+protocol Shelf {
+associatedtype Item: Equatable
+}
+
+// subscript_declaration
+struct Drawer {
+subscript(at: Int) -> Int {
+work()
+}
+}
+
+// subscript_declaration
+protocol Indexed {
+subscript(at: Int) -> Int { get }
+}
+
+// enum_entry
+enum Payment {
+case cash, card(number: Int)
+case none = 1
+}
+
+// property_declaration
+let width = 1, height = 2
+let (inner, (deep, _)) = pair

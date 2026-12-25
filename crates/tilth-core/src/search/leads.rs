@@ -178,7 +178,7 @@ impl Openings {
             }
             let definition = ancestors(node).take(3).find(|around| {
                 let definition = defines.read(*around, lines, Reader::Search);
-                definition.is_some_and(|definition| definition.name == name)
+                definition.is_some_and(|definition| definition.defines(name))
             });
             // An import gives the name to its file alone.
             let definition = definition.filter(|_| !file.is_of_an_import(&mention));

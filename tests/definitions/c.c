@@ -46,3 +46,12 @@ struct nested { int inner; };
 enum {
 RIGHT
 };
+
+// declaration
+static struct bill {
+int total;
+} bills[1];
+enum { UP } way;
+
+// type_definition
+typedef int coin, *coins_of;

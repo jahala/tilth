@@ -3,7 +3,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::ops::Range;
 
 use tilth_core::program::lang::outline_language;
-use tilth_core::program::lines::{line_of, lines_through};
+use tilth_core::program::lines::{line_of, lines_of};
 use tilth_core::program::outline::{header_end, walk_top_level};
 use tilth_core::{Lang, LineRange, OutlineEntry, OutlineKind};
 
@@ -107,6 +107,7 @@ fn change_of(
     let signature = |side: Option<&DiffSymbol>| side?.signature.clone();
     let change = SymbolChange {
         name: named.identity.name.clone(),
+        binds: named.binds.clone(),
         parent: named.parent.clone(),
         kind: named.identity.kind,
         change,
@@ -410,6 +411,7 @@ fn build_symbols_recursive(
 
         out.push(DiffSymbol {
             identity,
+            binds: entry.binds.clone(),
             span: entry.lines(),
             signature: entry.signature.clone(),
             parent: parent.display.clone(),
@@ -480,7 +482,7 @@ impl<'t> DeclarationNodes<'t> {
                 None
             };
             if let Some(map) = by_end {
-                let lines = lines_through(node.start_position(), node.end_position());
+                let lines = lines_of(node);
                 map.entry(lines.last()).or_default().push(node);
             }
             if cursor.goto_first_child() || cursor.goto_next_sibling() {
@@ -1171,6 +1173,7 @@ mod tests {
                 parent_path: String::new(),
                 name: name.to_string(),
             },
+            binds: Vec::new(),
             span: LineRange::one(1),
             signature: sig.map(str::to_owned),
             parent: String::new(),

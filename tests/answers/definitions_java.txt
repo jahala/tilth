@@ -61,3 +61,20 @@ work();                                     -                           function
 
 // import_declaration
 import java.util.List;                      -                           -                               Import import java.util.List;
+
+// compact_constructor_declaration
+record Coin(int worth) {                    Coin 100                    class Coin                      Class Coin
+Coin {                                      Coin 60                     function Coin.Coin              Function Coin
+work();                                     -                           function Coin.Coin              -
+}                                           -                           function Coin.Coin              -
+}                                           -                           class Coin                      -
+
+// annotation_type_element_declaration
+@interface Priced {                         Priced 100                  interface Priced                Interface Priced
+int amount() default 1;                     amount 50                   function Priced.amount          Function amount, bodiless
+}                                           -                           interface Priced                -
+
+// constant_declaration
+interface Bounds {                          Bounds 100                  interface Bounds                Interface Bounds
+int FLOOR = 1, CEILING = 2;                 CEILING 80, FLOOR 80        const Bounds.FLOOR              Constant FLOOR, CEILING
+}                                           -                           interface Bounds                -

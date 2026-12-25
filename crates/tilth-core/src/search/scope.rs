@@ -10,7 +10,7 @@ use std::path::Path;
 use crate::lang::definitions::{Definition, Reader, Thing};
 use crate::lang::table::spec;
 use crate::lang::treesitter::{
-    DECORATOR_KINDS, NodeTextMode, PASS_THROUGH_KINDS, WRAPPER_KINDS, node_text_simple,
+    DECORATOR_KINDS, NodeTextMode, PASS_THROUGH_KINDS, WRAPPER_KINDS, first_line, node_text_simple,
 };
 use crate::lines::line_of;
 use crate::parsed::Parsed;
@@ -85,7 +85,7 @@ pub(super) fn walk_to_enclosing_definition<'a>(
             let thing = definition.thing();
             let path = SymbolPath {
                 owner: definition_owner(n, lines, lang),
-                name: definition.name,
+                name: definition.name().to_owned(),
             };
             return Some((n, thing, path));
         }
@@ -109,12 +109,16 @@ pub(super) fn definition<'t>(
 /// The name of the type or module that owns definition `node`, if any: the
 /// nearest enclosing one (a Rust `impl` by its type), a Go method's receiver
 /// type, the class a C++ member defined outside it names (`int B::run()`),
+/// the object a JavaScript function is set on (`res.send = function () {}`),
 /// or a definition whose row says it owns what it holds. This is the owner a
 /// qualified name such as `B::run` or `Context.reset` names.
 #[must_use]
 pub fn definition_owner(node: tree_sitter::Node, lines: &[&str], lang: Lang) -> Option<String> {
-    if let Some(owner) = receiver_type(node, lines).or_else(|| declarator_scope(node, lines)) {
-        return Some(owner);
+    let named = receiver_type(node, lines)
+        .or_else(|| declarator_scope(node, lines))
+        .or_else(|| set_on(node, lines));
+    if named.is_some() {
+        return named;
     }
     std::iter::successors(node.parent(), tree_sitter::Node::parent)
         .find_map(|around| owner_name(around, lines, lang))
@@ -144,26 +148,40 @@ pub(super) fn owners_around<'a>(
     })
 }
 
-/// Split a qualified name into its owner and its bare name, at the last `::`
-/// or `.`: `B::run` and `B.run` give `(Some("B"), "run")`, and
+/// The one-character separators of a qualified name: `.`, and the `\` of a PHP
+/// namespace. The other is `::`.
+const NAME_SEPARATORS: [char; 2] = ['.', '\\'];
+
+/// Whether `c` is of what separates the segments of a qualified name.
+fn separates(c: char) -> bool {
+    c == ':' || NAME_SEPARATORS.contains(&c)
+}
+
+/// What follows the last separator in `name`, whatever stands before it.
+pub(super) fn after_qualifier(name: &str) -> &str {
+    name.rsplit(separates).next().unwrap_or(name)
+}
+
+/// Split a qualified name into its owner and its bare name, at the last `::`,
+/// `.` or `\`: `B::run` and `B.run` give `(Some("B"), "run")`, and
 /// `crate::m::B::run` gives `(Some("B"), "run")` too, since the owner is the
 /// type that holds the name. A name without a qualifier, or with an empty
 /// segment on either side of the last separator, is returned whole with no
 /// owner.
 #[must_use]
 pub fn split_qualified(name: &str) -> (Option<&str>, &str) {
-    let Some(cut) = name.rfind(['.', ':']) else {
+    let Some(cut) = name.rfind(separates) else {
         return (None, name);
     };
     let bare = &name[cut + 1..];
     let head = if name[..=cut].ends_with("::") {
         &name[..cut - 1]
-    } else if name[..=cut].ends_with('.') {
+    } else if name[..=cut].ends_with(NAME_SEPARATORS) {
         &name[..cut]
     } else {
         return (None, name);
     };
-    let owner = head.rsplit(['.', ':']).next().unwrap_or(head);
+    let owner = after_qualifier(head);
     if is_word(owner) && is_member_name(bare) && !head.ends_with(':') {
         (Some(owner), bare)
     } else {
@@ -193,14 +211,16 @@ fn is_member_name(s: &str) -> bool {
 /// type by its name: `Self::new`, `self.run`, `this.handle`, `cls.build`.
 const SELF_QUALIFIERS: &[&str] = &["Self", "self", "this", "cls"];
 
-/// The segments of a qualified name, at every `::` and `.`:
+/// The segments of a qualified name, at every `::`, `.` and `\`:
 /// `crate::m::A::run` gives `crate`, `m`, `A`, `run`. A name
 /// [`split_qualified`] does not split is one segment.
 fn segments(name: &str) -> Vec<&str> {
     if split_qualified(name).0.is_none() {
         return vec![name];
     }
-    name.split("::").flat_map(|s| s.split('.')).collect()
+    name.split("::")
+        .flat_map(|part| part.split(NAME_SEPARATORS))
+        .collect()
 }
 
 /// Whether `query` names the definition called `defined` that `owner`
@@ -386,9 +406,9 @@ impl Holder {
     }
 }
 
-/// The definition named `name` around `line` of a file parsed as `tree`:
-/// the first node to start on the line, in source order, whose enclosing
-/// definition has that name. That finds `run` in a one-line
+/// The definition of `name` around `line` of a file parsed as `tree`: the
+/// first node to start on the line, in source order, whose enclosing
+/// definition defines it. That finds `run` in a one-line
 /// `impl Engine { fn run() {} }` as well as a method under its decorator.
 fn definition_at<'t>(
     root: tree_sitter::Node<'t>,
@@ -402,10 +422,10 @@ fn definition_at<'t>(
     loop {
         let node = cursor.node();
         if node.start_position().row == row
-            && let Some((definition, _, path)) = walk_to_enclosing_definition(node, lines, lang)
-            && path.name == name
+            && let Some((around, ..)) = walk_to_enclosing_definition(node, lines, lang)
+            && definition(around, lines, lang).is_some_and(|found| found.defines(name))
         {
-            return Some(definition);
+            return Some(around);
         }
         // Enter a node that reaches the line; otherwise move past it.
         let reaches = node.start_position().row <= row && row <= node.end_position().row;
@@ -521,6 +541,28 @@ fn receiver_parameter(method: tree_sitter::Node) -> Option<tree_sitter::Node> {
         .find(|c| c.kind() == "parameter_declaration")
 }
 
+/// The object that `node`, an assignment or the value of one, sets a member
+/// of. What `exports` holds is the module's own, and what `this` does is of the
+/// type around it.
+fn set_on(node: tree_sitter::Node, lines: &[&str]) -> Option<String> {
+    let assignment = std::iter::successors(Some(node), tree_sitter::Node::parent)
+        .take(2)
+        .find(|around| around.kind() == "assignment_expression")?;
+    object_set(assignment, lines).filter(|object| object != "exports" && object != "this")
+}
+
+/// The last name of the object that `assignment` sets a member of: `res` of
+/// `res.send = function () {}`, `View` of `View.prototype.render = ...`.
+pub(super) fn object_set(assignment: tree_sitter::Node, lines: &[&str]) -> Option<String> {
+    let object = assignment
+        .child_by_field_name("left")?
+        .child_by_field_name("object")?;
+    let object = first_line(object, lines);
+    let object = object.strip_suffix(".prototype").unwrap_or(object);
+    let (_, name) = split_qualified(object);
+    is_word(name).then(|| name.to_owned())
+}
+
 /// The class a C or C++ function definition names in its declarator, as
 /// `B` in `int B::run()` or `int ns::B::run()`.
 fn declarator_scope(node: tree_sitter::Node, lines: &[&str]) -> Option<String> {
@@ -555,7 +597,8 @@ fn declarator_scope(node: tree_sitter::Node, lines: &[&str]) -> Option<String> {
 
 /// The bare name of a type node: `Wrap` for `Wrap<T>`, `Foo` for
 /// `crate::a::Foo`, `*Foo` or `&Foo`.
-pub(super) fn base_type_name(node: tree_sitter::Node, lines: &[&str]) -> Option<String> {
+#[must_use]
+pub fn base_type_name(node: tree_sitter::Node, lines: &[&str]) -> Option<String> {
     match node.kind() {
         "type_identifier" | "identifier" | "namespace_identifier" | "constant" => {
             Some(node_text_simple(node, lines, NodeTextMode::Full))
@@ -675,6 +718,9 @@ mod tests {
                 false,
             ),
             ("MyApp.Accounts", "MyApp.Accounts", None, true),
+            ("Till.Drawer", "Drawer", Some(r"Books\Till"), true),
+            (r"Books\Till\Drawer", "Drawer", Some(r"Books\Till"), true),
+            (r"Banks\Till\Drawer", "Drawer", Some(r"Books\Till"), false),
             ("Self::new", "new", Some("Runner"), true),
             ("self.run", "run", Some("Runner"), true),
             ("this.handle", "handle", Some("S"), true),
@@ -697,6 +743,8 @@ mod tests {
             ("a::b::method", Some("b"), "method"),
             ("a.b::method", Some("b"), "method"),
             ("a::b.method", Some("b"), "method"),
+            (r"a\b\method", Some("b"), "method"),
+            (r"a\b.method", Some("b"), "method"),
             ("café::méthode", Some("café"), "méthode"),
             ("类型.方法", Some("类型"), "方法"),
             ("method", None, "method"),
@@ -707,6 +755,8 @@ mod tests {
             ("a:b", None, "a:b"),
             ("a:::b", None, "a:::b"),
             ("a..b", None, "a..b"),
+            (r"\method", None, r"\method"),
+            (r"a\", None, r"a\"),
         ] {
             assert_eq!(split_qualified(name), (owner, bare), "{name}");
         }
@@ -968,6 +1018,34 @@ mod tests {
                 2,
                 "run",
                 Some("E"),
+            ),
+            (
+                "res.send = function () {};\n",
+                Lang::JavaScript,
+                1,
+                "send",
+                Some("res"),
+            ),
+            (
+                "app.View.prototype.draw = function draw() {};\n",
+                Lang::JavaScript,
+                1,
+                "draw",
+                Some("View"),
+            ),
+            (
+                "module.exports.close = () => {};\n",
+                Lang::JavaScript,
+                1,
+                "close",
+                None,
+            ),
+            (
+                "class Till {\n  constructor() {\n    this.ring = () => {};\n  }\n}\n",
+                Lang::JavaScript,
+                3,
+                "ring",
+                Some("Till"),
             ),
         ] {
             let parsed = parse(source, lang);

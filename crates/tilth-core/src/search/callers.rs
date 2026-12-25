@@ -15,7 +15,7 @@ use streaming_iterator::StreamingIterator;
 use crate::error::TilthError;
 use crate::lang::treesitter::{FUNCTION_KINDS, compiled_query};
 use crate::lang::{detect_file_type, detect_file_type_with_content, outline_language};
-use crate::lines::{LineRange, line_of, lines_through};
+use crate::lines::{LineRange, line_of, lines_of};
 use crate::parsed::Parsed;
 use crate::search::scope::Caller;
 use crate::search::walk::Walk;
@@ -295,12 +295,12 @@ pub(super) fn owners_in_file(parsed: &Parsed, names: &HashSet<String>) -> Vec<(S
     loop {
         let node = cursor.node();
         if let Some(definition) = super::scope::definition(node, lines, lang)
-            && names.contains(&definition.name)
+            && names.contains(definition.name())
             && !definition.is_bodiless()
             && !definition.thing().is_binding()
             && let Some(owner) = super::scope::definition_owner(node, lines, lang)
         {
-            owners.push((definition.name, owner));
+            owners.push((definition.name().to_owned(), owner));
         }
         if cursor.goto_first_child() || cursor.goto_next_sibling() {
             continue;
@@ -464,7 +464,7 @@ fn find_enclosing_function(
                     .any(|around| FUNCTION_KINDS.contains(&around.kind()))
             };
             let is_callable = !thing.is_binding() || holds_function();
-            let range = lines_through(definition.start_position(), definition.end_position());
+            let range = lines_of(definition);
             (Caller::Definition(path), Some(range), is_callable)
         }
         None => (Caller::TopLevel, None, false),
@@ -1687,8 +1687,8 @@ mod tests {
         assert_eq!(
             caller_labels("lib.js", js, "target"),
             labels(&[
-                (2, "send"),
-                (5, "handle"),
+                (2, "res.send"),
+                (5, "app.handle"),
                 (8, "cb"),
                 (9, "outer"),
                 (11, "load"),

@@ -62,15 +62,18 @@ Till struct{}                               Till 100                    struct T
 Printer interface {                         Printer 100                 interface Printer               Interface Printer
 print()                                     print 50                    function Printer.print          Function print, bodiless
 }                                           -                           interface Printer               -
-_ struct{}                                  _ 100                       struct _                        -
+_ struct{}                                  -                           -                               -
 )                                           -                           -                               -
 
 // var_spec
 var (                                       -                           -                               -
 ceiling = 1                                 ceiling 40                  variable ceiling                Variable ceiling
-_ Audit = nil                               _ 40                        variable _                      -
-_, lone = 1, 2                              _ 40, lone 40               variable _                      Variable lone
+_ Audit = nil                               -                           -                               -
+_, lone = 1, 2                              lone 40                     variable lone                   Variable lone
 )                                           -                           -                               -
 
 // import_declaration
 import "fmt"                                -                           -                               Import import "fmt"
+
+// var_spec
+var _, opened = work()                      opened 40                   variable opened                 Variable opened

@@ -78,10 +78,14 @@ pub enum FileType {
 pub struct OutlineEntry {
     /// What it is.
     pub kind: OutlineKind,
-    /// The name symbol search finds it by (`a, b` where a Go spec binds two),
-    /// or what the source has in place of one: the statement of an import, a
-    /// destructuring pattern (`{ readFile }`), `impl Store`, `unnamed enum`.
+    /// The name symbol search finds it by (`a, b` where a declaration binds
+    /// two), or what the source has in place of one: the statement of an
+    /// import, a destructuring pattern (`{ readFile }`), `impl Store`,
+    /// `unnamed enum`.
     pub name: String,
+    /// Each name it binds, where `name` holds several or a pattern. Empty
+    /// where `name` is the one name.
+    pub binds: Vec<String>,
     /// The 1-based line its node starts on, below its doc comment.
     pub start_line: u32,
     /// The 1-based line it ends on, inclusive.
@@ -109,6 +113,18 @@ impl OutlineEntry {
     #[must_use]
     pub fn lines(&self) -> LineRange {
         LineRange::one(self.start_line).joined(LineRange::one(self.end_line))
+    }
+
+    /// Each name it defines.
+    pub fn names(&self) -> impl Iterator<Item = &str> {
+        let name = self.binds.is_empty().then_some(&self.name);
+        name.into_iter().chain(&self.binds).map(String::as_str)
+    }
+
+    /// Whether it defines `name`.
+    #[must_use]
+    pub fn defines(&self, name: &str) -> bool {
+        self.names().any(|defined| defined == name)
     }
 }
 

@@ -97,14 +97,11 @@ fn references(parsed: &Parsed, range: LineRange) -> Vec<String> {
 fn resolve(names: &[String], children: &[OutlineEntry]) -> Vec<ResolvedSibling> {
     let mut resolved: Vec<ResolvedSibling> = names
         .iter()
-        .filter_map(|name| children.iter().find(|child| child.name == *name))
-        .map(|child| ResolvedSibling {
-            name: child.name.clone(),
+        .filter_map(|name| Some((name, children.iter().find(|child| child.defines(name))?)))
+        .map(|(name, child)| ResolvedSibling {
+            name: name.clone(),
             kind: child.kind,
-            signature: child
-                .signature
-                .clone()
-                .unwrap_or_else(|| child.name.clone()),
+            signature: child.signature.clone().unwrap_or_else(|| name.clone()),
             lines: child.lines(),
         })
         .collect();
@@ -125,6 +122,7 @@ mod tests {
         OutlineEntry {
             kind,
             name: name.to_string(),
+            binds: Vec::new(),
             start_line: line,
             end_line: line,
             signature: sig.map(str::to_string),

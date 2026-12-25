@@ -86,7 +86,7 @@ const DEFINES: Definitions = Definitions::keyed(
         // ranks as one.
         Row::new("defmodule", Thing::Module)
             .named(module_name)
-            .differs(&[Difference::Weight(100), Difference::ListsAsType]),
+            .differs(&[Difference::Weight(100)]),
         Row::new("defprotocol", Thing::Protocol)
             .named(module_name)
             .differs(MODULE),
@@ -286,17 +286,24 @@ fn signature(
     Some(header(node, last.end_position(), lines))
 }
 
-/// The text of the `@doc` or `@moduledoc` right before a call. An attribute is
-/// listed without one.
+/// The text of the `@doc` or `@typedoc` above a definition, past the
+/// attributes that say more of it, such as `@spec` and `@impl`. A `@moduledoc`
+/// is one right before it alone.
 fn doc(node: tree_sitter::Node, lines: &[&str]) -> Option<String> {
-    if node.kind() != "call" {
-        return None;
+    let nearest = node.prev_sibling()?;
+    let mut said = nearest;
+    loop {
+        match attribute_name(said, lines)? {
+            "doc" | "typedoc" => break,
+            "moduledoc" if said == nearest => break,
+            // An attribute that defines nothing itself.
+            name if name != "moduledoc" && word(said, lines).is_empty() => {
+                said = said.prev_sibling()?;
+            }
+            _ => return None,
+        }
     }
-    let before = node.prev_sibling()?;
-    if !matches!(attribute_name(before, lines), Some("doc" | "moduledoc")) {
-        return None;
-    }
-    let arguments = arguments(attribute_call(before)?)?;
+    let arguments = arguments(attribute_call(said)?)?;
     let mut cursor = arguments.walk();
     let text = arguments
         .named_children(&mut cursor)

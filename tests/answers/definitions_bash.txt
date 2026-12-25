@@ -29,5 +29,8 @@ export sent_global=1                        sent_global 60              function
 }                                           -                           function locals                 -
 
 # declaration_command
-readonly FLOOR=1 CEILING=2                  CEILING 60, FLOOR 60        variable FLOOR                  Variable FLOOR
+readonly FLOOR=1 CEILING=2                  CEILING 60, FLOOR 60        variable FLOOR                  Variable FLOOR, CEILING
 declare -p                                  -                           -                               -
+
+# variable_assignments
+WIDTH=1 HEIGHT=2                            HEIGHT 60, WIDTH 60         variable WIDTH                  Variable WIDTH, Variable HEIGHT

@@ -11,6 +11,7 @@ use crate::lang::spec::{
     CallForms, EntryRules, LangSpec, NameRule, OutlineWords, OwnObject, SiblingRules, StdlibRule,
     StripFamily, TestRules,
 };
+use crate::lang::treesitter::name_fields;
 use crate::types::OutlineKind;
 
 /// Every name; `callee_is_call` keeps the ones that call a method.
@@ -329,7 +330,7 @@ fn pattern_binding<'t>(pattern: Node<'t>, name: &[u8], source: &[u8]) -> Option<
     match pattern.kind() {
         "identifier" => Some(pattern).filter(|p| {
             let text = &source[p.byte_range()];
-            text == name && !text.first().is_some_and(u8::is_ascii_uppercase)
+            text == name && !is_stable(text)
         }),
         kind if kind.ends_with("_pattern") => {
             let mut cursor = pattern.walk();
@@ -375,10 +376,39 @@ const DEFINES: Definitions = Definitions::by_kind(&[
     Row::new("object_definition", Thing::Object),
     // An outline says which of the two it is, in Scala's own word.
     Row::new("val_definition", Thing::Property)
+        .binding(bound, binds)
         .differs(&[Difference::OutlinedAs(OutlineKind::ImmutableVariable)]),
     Row::new("var_definition", Thing::Property)
+        .binding(bound, binds)
+        .differs(&[Difference::OutlinedAs(OutlineKind::Variable)]),
+    // Those a trait leaves to what extends it: `val left, right: Int`.
+    Row::new("val_declaration", Thing::Property)
+        .binding(name_fields, |_, _| true)
+        .differs(&[Difference::OutlinedAs(OutlineKind::ImmutableVariable)]),
+    Row::new("var_declaration", Thing::Property)
+        .binding(name_fields, |_, _| true)
         .differs(&[Difference::OutlinedAs(OutlineKind::Variable)]),
 ]);
+
+fn bound(definition: Node) -> Vec<Node> {
+    let pattern = definition.child_by_field_name("pattern");
+    pattern.into_iter().collect()
+}
+
+/// Whether part of what a `val` or a `var` is bound to is a name it binds. In
+/// `val Limit = 1` and `val First, Second = 1` each name is one; in a pattern
+/// an upper-case one refers to a stable value (see [`is_stable`]).
+fn binds(part: Node, name: &str) -> bool {
+    let in_pattern = |p: Node| p.kind().ends_with("_pattern");
+    part.kind() == "identifier"
+        && !(is_stable(name.as_bytes()) && part.parent().is_some_and(in_pattern))
+}
+
+/// Whether `name` in a pattern refers to a value defined elsewhere, as in
+/// `case None`, and binds nothing.
+fn is_stable(name: &[u8]) -> bool {
+    name.first().is_some_and(u8::is_ascii_uppercase)
+}
 
 pub(crate) const SPEC: LangSpec = LangSpec {
     display: "Scala",

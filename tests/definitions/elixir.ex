@@ -143,3 +143,15 @@ end
 
 # require
 require Shop.Ledger
+
+# defmodule
+defmodule Outer4 do
+defmodule Inner2 do
+defmodule Innermost do
+def in_innermost, do: 1
+end
+end
+defprotocol Audit1 do
+def check1(a)
+end
+end

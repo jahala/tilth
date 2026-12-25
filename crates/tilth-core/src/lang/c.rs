@@ -14,7 +14,7 @@ use crate::lang::import_rules::{
 use crate::lang::spec::{
     CallForms, EntryRules, LangSpec, NameRule, OutlineWords, StdlibRule, StripFamily, TestRules,
 };
-use crate::lang::treesitter::extract_definition_name;
+use crate::lang::treesitter::{declarators, extract_definition_name};
 use crate::lines::line_of;
 use crate::manifests::Manifests;
 use crate::types::{Lang, OutlineKind};
@@ -31,14 +31,16 @@ const DEFINES: Definitions = Definitions::by_kind(&[
     Row::new("struct_specifier", Thing::Struct),
     Row::new("union_specifier", Thing::Struct),
     Row::new("enum_specifier", Thing::Enum),
-    Row::new("type_definition", Thing::Type),
+    Row::new("type_definition", Thing::Type).binding(declarators, |_, _| true),
     Row::new("preproc_def", Thing::Define),
     Row::new("preproc_function_def", Thing::Macro),
-    Row::new("field_declaration", Thing::Field),
+    Row::new("field_declaration", Thing::Field).binding(declarators, |_, _| true),
 ]);
 
 /// The entry rules of C and C++.
 pub(crate) const ENTRIES: EntryRules = EntryRules {
+    // `struct bill { ... } bills[1];` defines a type as well as a variable.
+    groups: &["declaration"],
     signature,
     ..EntryRules::COMMON
 };

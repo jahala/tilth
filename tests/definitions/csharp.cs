@@ -75,3 +75,42 @@ Work();
 
 // using_directive
 using System;
+
+// delegate_declaration
+delegate void Sent(int amount);
+
+// destructor_declaration
+class Till {
+~Till() {
+Work();
+}
+}
+
+// operator_declaration
+class Money {
+public static Money operator +(Money a, Money b) {
+return a;
+}
+}
+
+// conversion_operator_declaration
+class Coins {
+public static implicit operator int(Coins coins) => 1;
+}
+
+// indexer_declaration
+class Shelf {
+public int this[int at] {
+get { return 1; }
+}
+}
+
+// tuple_pattern
+var (left, (right, _)) = pair;
+
+// namespace_declaration
+namespace Books.Till {
+class Drawer {
+void Open() {}
+}
+}

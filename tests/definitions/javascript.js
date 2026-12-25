@@ -128,3 +128,18 @@ const { left, right } = pair;
 
 // import_statement
 import { sum } from "shop";
+
+// object_pattern
+const {
+till: { drawer },
+floor: ceiling = 1,
+...others
+} = pair;
+
+// array_pattern
+const [head, [deep = 1]] = pair, tail = 1;
+
+// assignment_expression
+Shelf.prototype.sort = (rows) => {
+work();
+};

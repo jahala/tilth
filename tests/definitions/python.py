@@ -37,3 +37,13 @@ from shop import till
 
 # future_import_statement
 from __future__ import annotations
+
+# assignment
+opened = closed = 1
+(first, second), *rest = pair
+[third, shop.fourth] = pair
+
+# assignment
+class Bank:
+    left = right = 1
+    up, down = pair

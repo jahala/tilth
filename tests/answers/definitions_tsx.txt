@@ -64,7 +64,7 @@ type Money = number;                        Money 100                   type Mon
 enum Side { Left }                          Side 100                    enum Side                       Enum Side
 
 // lexical_declaration
-const LIMIT = 1, FLOOR = 0;                 FLOOR 40, LIMIT 40          variable LIMIT                  Variable LIMIT
+const LIMIT = 1, FLOOR = 0;                 FLOOR 40, LIMIT 40          variable LIMIT                  Variable LIMIT, FLOOR
 
 // variable_declaration
 var count = 1;                              count 40                    variable count                  Variable count
@@ -116,21 +116,21 @@ work();                                     -                           function
 
 // assignment_expression
 shelf.stock =                               stock 100                   -                               Function stock
-function () {                               -                           function stock                  -
-work();                                     -                           function stock                  -
-};                                          -                           function stock                  -
+function () {                               -                           function shelf.stock            -
+work();                                     -                           function shelf.stock            -
+};                                          -                           function shelf.stock            -
 
 // assignment_expression
-shelf.first = shelf.head =                  first 100, head 100         -                               Function first
-function first() {                          -                           function first                  -
-work();                                     -                           function first                  -
-};                                          -                           function first                  -
+shelf.first = shelf.head =                  first 100, head 100         -                               Function first, Function head
+function first() {                          -                           function shelf.first            -
+work();                                     -                           function shelf.first            -
+};                                          -                           function shelf.first            -
 
 // assignment_expression
 module.exports =                            -                           -                               -
-function () {                               -                           function exports                -
-work();                                     -                           function exports                -
-};                                          -                           function exports                -
+function () {                               -                           function module.exports         -
+work();                                     -                           function module.exports         -
+};                                          -                           function module.exports         -
 
 // assignment_expression
 shelf.size = 1;                             -                           -                               -
@@ -177,7 +177,23 @@ function above() {}                         above 100                   function
 export * from "shop";                       -                           -                               Export * from "shop";
 
 // lexical_declaration
-const { left, right } = pair;               -                           variable { left, right }        Variable { left, right }
+const { left, right } = pair;               left 40, right 40           variable left                   Variable { left, right }
 
 // import_statement
 import { sum } from "shop";                 -                           -                               Import import { sum } from "shop";
+
+// object_pattern
+export const { drawer, floor: ceiling } = pair;ceiling 40, drawer 40       export drawer                   Variable { drawer, floor: ceiling }
+
+// statement_block
+declare global {                            -                           -                               -
+interface Window {                          Window 100                  interface Window                Interface Window
+till: number;                               till 70                     property Window.till            Property till
+}                                           -                           interface Window                -
+function ring(): void;                      ring 50                     function ring                   Function ring, bodiless
+}                                           -                           -                               -
+
+// module
+declare module "shop" {                     -                           module "shop"                   Module "shop"
+export function sell(): void;               sell 50                     export "shop".sell              Function sell, bodiless
+}                                           -                           module "shop"                   -

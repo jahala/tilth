@@ -78,3 +78,7 @@ const _: () = ();
 
 // use_declaration
 use std::fmt;
+
+// scoped_type_identifier
+impl shop::Audit for Ledger {
+}

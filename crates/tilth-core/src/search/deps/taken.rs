@@ -19,11 +19,11 @@ use crate::lang::import_rules::{Binding, Import, Members, Reference, is_under};
 use crate::lang::spec::LangSpec;
 use crate::lang::table::spec;
 use crate::lang::treesitter::{FUNCTION_KINDS, has_child};
-use crate::lines::{LineRange, line_of, lines_through};
+use crate::lines::{LineRange, line_of, lines_of};
 use crate::manifests::Manifests;
 use crate::parsed::Parsed;
 use crate::search::bloom_walk::read_with_bloom_check;
-use crate::search::scope::{definition_owner, is_word_char};
+use crate::search::scope::{definition_owner, is_word_char, object_set};
 use crate::source::MAX_FILE_SIZE;
 use crate::types::FileType;
 
@@ -126,6 +126,7 @@ pub(crate) struct Defined {
 }
 
 /// Where a file defines a name.
+#[derive(Clone)]
 pub(crate) struct Place {
     /// Which of the files it is.
     pub(crate) file: usize,
@@ -146,7 +147,7 @@ pub(crate) struct Place {
 
 /// What a name is reached through where it is defined, by the last name of
 /// each.
-#[derive(PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub(crate) enum Held {
     /// Nothing, but for the module that holds it.
     Alone(Option<String>),
@@ -542,8 +543,8 @@ impl Defined {
                     let mut in_derived = in_derived;
                     match defines.read(child, &lines, Reader::Search) {
                         Some(definition) if definition.thing() == Thing::Module => {
-                            defined.modules.extend(parts(&definition.name));
-                            module = Some(definition.name.into());
+                            defined.modules.extend(parts(definition.name()));
+                            module = Some(definition.name().into());
                         }
                         definition => {
                             if let Some(definition) = definition {
@@ -554,10 +555,10 @@ impl Defined {
                                 let last = owner.and_then(|name| parts(&name).pop());
                                 let thing = definition.thing();
                                 let is_outlined = definition.outlined().is_some();
-                                let held = if is_member {
+                                let held = if child.kind() == "assignment_expression" {
+                                    Held::Object(object_set(child, &lines))
+                                } else if is_member {
                                     Held::Type(last)
-                                } else if child.kind() == "assignment_expression" {
-                                    Held::Object(object_set(child, parsed.text()))
                                 } else {
                                     Held::Alone(last)
                                 };
@@ -565,21 +566,19 @@ impl Defined {
                                     .extended_type
                                     .and_then(|read| read(child, parsed.text()))
                                     .and_then(|name| parts(name).pop());
-                                let (start, end) = (child.start_position(), child.end_position());
                                 let place = Place {
                                     file,
-                                    lines: lines_through(start, end),
+                                    lines: lines_of(child),
                                     thing,
                                     is_outlined,
                                     held,
                                     extends,
                                     has_base: in_derived,
                                 };
-                                defined
-                                    .names
-                                    .entry(definition.name)
-                                    .or_default()
-                                    .push(place);
+                                for name in definition.names() {
+                                    let places = defined.names.entry(name.text.clone());
+                                    places.or_default().push(place.clone());
+                                }
                             }
                             // One without a name, as C's can be, has fields.
                             let is_type = defines.is_type(child, &lines);
@@ -637,17 +636,6 @@ impl Defined {
     fn has(&self, name: &str) -> bool {
         self.names.contains_key(name)
     }
-}
-
-/// The last name of the object that `assignment` sets a member of: `res` of
-/// `res.send = function () {}`, `View` of `View.prototype.render = ...`.
-fn object_set(assignment: Node, text: &str) -> Option<String> {
-    let object = assignment
-        .child_by_field_name("left")?
-        .child_by_field_name("object")?;
-    let mut names = parts(&text[object.byte_range()]);
-    names.pop_if(|name| name == "prototype");
-    names.pop()
 }
 
 /// Where each path of names starts that `parsed` writes outside its imports,

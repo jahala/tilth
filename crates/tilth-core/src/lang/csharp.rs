@@ -11,7 +11,7 @@ use crate::lang::spec::{
     CallForms, EntryRules, LangSpec, NameRule, OutlineWords, OwnObject, SiblingRules, StdlibRule,
     StripFamily, TestRules,
 };
-use crate::lang::treesitter::{has_child, is_bodiless};
+use crate::lang::treesitter::{extract_definition_name, has_child, is_bodiless, one_line};
 
 /// The name a call calls, bare or with type arguments (`F<T>()`, a
 /// `generic_name`): free, through a member access, or through a
@@ -32,6 +32,13 @@ const DEFINES: Definitions = Definitions::by_kind(&[
     Row::new("method_declaration", Thing::Signature).when(is_bodiless),
     Row::new("method_declaration", Thing::Function),
     Row::new("constructor_declaration", Thing::Constructor),
+    Row::new("destructor_declaration", Thing::Function)
+        .named(|node, lines| Some(format!("~{}", extract_definition_name(node, lines)?))),
+    Row::new("operator_declaration", Thing::Function).named(operator),
+    Row::new("conversion_operator_declaration", Thing::Function).named(operator),
+    Row::new("delegate_declaration", Thing::Type),
+    // `public int this[int at]`.
+    Row::new("indexer_declaration", Thing::Property).named(|_, _| Some("this".to_owned())),
     Row::new("class_declaration", Thing::Class),
     Row::new("record_declaration", Thing::Struct).when(|node| has_child(node, "struct")),
     Row::new("record_declaration", Thing::Class),
@@ -41,10 +48,39 @@ const DEFINES: Definitions = Definitions::by_kind(&[
     Row::new("namespace_declaration", Thing::Module),
     Row::new("file_scoped_namespace_declaration", Thing::Module),
     Row::new("property_declaration", Thing::Property),
-    Row::new("variable_declaration", Thing::Constant).when(is_constant),
-    Row::new("variable_declaration", Thing::Field).when(is_field),
-    Row::new("variable_declaration", Thing::Variable),
+    variable(Thing::Constant).when(is_constant),
+    variable(Thing::Field).when(is_field),
+    variable(Thing::Variable),
 ]);
+
+const fn variable(thing: Thing) -> Row {
+    Row::new("variable_declaration", thing).binding(declared, |part, _| part.kind() == "identifier")
+}
+
+/// What each declarator of a variable declares: a name, or the pattern of
+/// `var (left, right) = pair;`.
+fn declared(declaration: Node) -> Vec<Node> {
+    let mut cursor = declaration.walk();
+    declaration
+        .named_children(&mut cursor)
+        .filter(|child| child.kind() == "variable_declarator")
+        .filter_map(|declarator| {
+            let name = declarator.child_by_field_name("name");
+            name.or_else(|| declarator.named_child(0))
+        })
+        .collect()
+}
+
+/// The name of an operator, from its keyword to its parameters: `operator +`,
+/// `operator int`.
+fn operator(node: Node, lines: &[&str]) -> Option<String> {
+    let mut cursor = node.walk();
+    let keyword = node
+        .children(&mut cursor)
+        .find(|c| c.kind() == "operator")?;
+    let end = node.child_by_field_name("parameters")?.start_position();
+    Some(one_line(node, keyword.start_position(), end, lines))
+}
 
 /// Whether variable `node` is a `const`.
 fn is_constant(node: Node) -> bool {

@@ -60,3 +60,20 @@ work();
 
 // import_declaration
 import java.util.List;
+
+// compact_constructor_declaration
+record Coin(int worth) {
+Coin {
+work();
+}
+}
+
+// annotation_type_element_declaration
+@interface Priced {
+int amount() default 1;
+}
+
+// constant_declaration
+interface Bounds {
+int FLOOR = 1, CEILING = 2;
+}

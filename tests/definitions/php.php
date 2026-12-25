@@ -63,3 +63,10 @@ use Report;
 
 // namespace_use_declaration
 use Books\Shelf;
+
+// namespace_definition
+namespace Books\Till {
+class Drawer {
+function open() {}
+}
+}

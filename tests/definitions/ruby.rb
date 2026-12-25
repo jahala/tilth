@@ -49,3 +49,9 @@ def locals
 local_name = 1
 nested = 2
 end
+
+# left_assignment_list
+WIDTH, (HEIGHT, *DEPTHS), lower = 1, 2
+
+# assignment
+LEFT = RIGHT = 1
