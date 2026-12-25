@@ -1,8 +1,9 @@
 //! The names a file takes from the files it uses: those its imports bind,
 //! and those it reaches through what they bind.
 
-use std::cell::{LazyCell, OnceCell};
+use std::cell::OnceCell;
 use std::collections::{BTreeSet, HashMap, HashSet};
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
@@ -16,7 +17,7 @@ use crate::lang::import_rules::{is_under, Binding, Members, Reference};
 use crate::lang::table::spec;
 use crate::lang::treesitter::FUNCTION_KINDS;
 use crate::parsed::Parsed;
-use crate::search::scope::definition_owner;
+use crate::search::scope::{definition_owner, is_word_char};
 
 /// The file whose names are looked up in the files it uses.
 pub(super) struct User<'t> {
@@ -30,8 +31,42 @@ pub(super) struct User<'t> {
 /// One place where a path of names starts.
 struct Word<'t> {
     node: Node<'t>,
-    /// The names it goes on with: `render` of `view.render`.
-    after: Vec<&'t str>,
+    /// The names of the path: `view`, `render`.
+    path: Vec<&'t str>,
+}
+
+/// The files that hold what an import takes, read when first asked for.
+struct Files<'a> {
+    paths: &'a [PathBuf],
+    read: OnceCell<Vec<(&'a Path, Parsed)>>,
+    defined: OnceCell<Defined>,
+    /// The types of theirs that the user names.
+    types: OnceCell<Vec<String>>,
+}
+
+impl<'a> Files<'a> {
+    fn new(paths: &'a [PathBuf]) -> Self {
+        Self {
+            paths,
+            read: OnceCell::new(),
+            defined: OnceCell::new(),
+            types: OnceCell::new(),
+        }
+    }
+
+    fn read(&self) -> &[(&'a Path, Parsed)] {
+        self.read.get_or_init(|| {
+            let files = self.paths.iter();
+            files
+                .filter_map(|file| Some((file.as_path(), read_code(file)?)))
+                .collect()
+        })
+    }
+
+    fn defined(&self) -> &Defined {
+        let of_all = || Defined::of(self.read().iter().map(|(_, parsed)| parsed));
+        self.defined.get_or_init(of_all)
+    }
 }
 
 /// The names some files define.
@@ -59,7 +94,7 @@ impl<'t> User<'t> {
     /// that start with a word of the language's own, such as Rust's `crate`.
     pub(super) fn paths(&self) -> impl Iterator<Item = Reference> + use<'_, 't> {
         let words = self.words.iter().flat_map(|(head, words)| {
-            let is_keyword = |word: &&Word| word.node.kind() == *head && !word.after.is_empty();
+            let is_keyword = |word: &&Word| word.node.kind() == *head && word.path.len() > 1;
             words.iter().filter(is_keyword)
         });
         words.flat_map(|word| written_out(word.node, self.parsed.text(), self.parsed.lang()))
@@ -67,136 +102,118 @@ impl<'t> User<'t> {
 
     /// The names it takes from `taken.files`.
     pub(super) fn takes(&self, taken: &Taken) -> BTreeSet<String> {
-        let files = LazyCell::new(|| {
-            let files = taken.files.iter();
-            files
-                .filter_map(|file| Some((file.as_path(), read_code(file)?)))
-                .collect::<Vec<_>>()
-        });
-        let defined = LazyCell::new(|| Defined::of(files.iter().map(|(_, parsed)| parsed)));
+        let files = Files::new(&taken.files);
         let mut names = BTreeSet::new();
         for binding in &taken.bindings {
             match binding {
-                Binding::Member { name, member } => {
-                    // Only the file that imports it has a name for a default.
-                    let is_default = member == "default";
-                    names.insert(if is_default { name } else { member }.clone());
-                    for after in self.after(name).filter(|after| !after.is_empty()) {
-                        names.extend(defined.along(after.iter().copied()));
-                    }
+                // Only the file that imports it has a name for a default.
+                Binding::Member { name, member } if member == "default" => {
+                    names.insert(name.clone());
                 }
-                Binding::Source { name } => names.extend(self.reaches(name, &defined)),
-                Binding::Glob => match spec(self.parsed.lang()).imports.names_type {
-                    Some(names_type) => names.extend(self.loads(&files, &defined, names_type)),
-                    None => names.extend(self.takes_all(&defined)),
-                },
+                Binding::Member { member, .. } => {
+                    names.insert(member.clone());
+                }
+                Binding::Glob if spec(self.parsed.lang()).imports.names_type.is_some() => {
+                    names.extend(self.types_of(&files).iter().cloned());
+                }
+                Binding::Source { .. } | Binding::Glob => {}
+            }
+            for word in self.words.values().flatten() {
+                let led = self.led(word, binding, &files).unwrap_or_default();
+                names.extend(word.path[led].iter().map(ToString::to_string));
             }
         }
         names
-    }
-
-    /// What follows `head` at each place where it starts a path.
-    fn after(&self, head: &str) -> impl Iterator<Item = &[&'t str]> {
-        let words = self.words.get(head).into_iter().flatten();
-        words.map(|word| word.after.as_slice())
     }
 
     fn own(&self) -> &Defined {
         self.own.get_or_init(|| Defined::of([self.parsed]))
     }
 
-    /// The names it writes after `module`, which stands for the files.
-    fn reaches(&self, module: &str, defined: &Defined) -> BTreeSet<String> {
-        let mut names = BTreeSet::new();
-        let module = parts(module);
-        let Some((head, inner)) = module.split_first() else {
-            return names;
+    /// Which names of the path at `word` are of `files`, by a `binding` of an
+    /// import of them, but for the name of a `Binding::Member`, which is one.
+    /// `None` when the binding does not lead the path there.
+    fn led(&self, word: &Word<'t>, binding: &Binding, files: &Files) -> Option<Range<usize>> {
+        let path = word.path.as_slice();
+        // The path goes on up to the first name that is another file's.
+        let on = |from: usize| {
+            let known = path[from..].iter();
+            from..from + known.take_while(|name| files.defined().has(name)).count()
         };
-        for after in self.after(head) {
-            let is_inner = after.iter().zip(inner).all(|(name, inner)| name == inner);
-            if after.len() < inner.len() || !is_inner {
-                continue;
-            }
-            if let Some((first, rest)) = after[inner.len()..].split_first() {
-                names.insert((*first).to_string());
-                names.extend(defined.along(rest.iter().copied()));
-            } else {
-                // The module is used by itself, as what
-                // `module.exports = View` makes of it.
-                let own = inner.last().unwrap_or(head);
-                names.extend(defined.top.contains_key(own).then(|| own.clone()));
-            }
-        }
-        names
-    }
-
-    /// The names it uses of files whose names all stand in it as its own do.
-    fn takes_all(&self, defined: &Defined) -> BTreeSet<String> {
-        let mut names = BTreeSet::new();
-        for (&head, words) in &self.words {
-            let is_own = self.own().names(head);
-            for word in words {
-                let path: Vec<&str> = std::iter::once(head)
-                    .chain(word.after.iter().copied())
-                    .collect();
-                let is_module = |name: &&&str| defined.modules.contains(**name);
-                let (modules, path) = path.split_at(path.iter().take_while(is_module).count());
-                let holders = path.first().and_then(|name| defined.top.get(*name));
-                let is_taken = holders.is_some_and(|holders| {
-                    modules
-                        .last()
-                        .map_or(!is_own, |module| holders.contains(*module))
-                });
-                if is_taken {
-                    names.extend(defined.along(path.iter().copied()));
+        match binding {
+            Binding::Member { name, .. } => (path[0] == name).then(|| on(1)),
+            Binding::Source { name } => {
+                let module = name.split(|c| !is_word_char(c)).filter(|p| !p.is_empty());
+                let length = module.clone().count();
+                if length == 0 || !module.eq(path.iter().copied().take(length)) {
+                    None
+                } else if path.len() > length {
+                    Some(length..on(length + 1).end)
+                } else {
+                    // The module is used by itself, as what
+                    // `module.exports = View` makes of it.
+                    let is_own_name = files.defined().top.contains_key(path[length - 1]);
+                    is_own_name.then(|| length - 1..length)
                 }
             }
+            Binding::Glob => {
+                let start = match spec(self.parsed.lang()).imports.names_type {
+                    Some(names_type) => self.start_in_loaded(word, files, names_type),
+                    None => self.start_in_included(path, files.defined()),
+                };
+                start.map(on)
+            }
         }
-        names
     }
 
-    /// The names it uses of `files`, which it loads by their paths, in a
-    /// language that tells the name of a type from that of a function.
-    fn loads(
+    /// Where the names of `path` start to be of files that define `defined`,
+    /// and whose names all stand in this one as its own do.
+    fn start_in_included(&self, path: &[&str], defined: &Defined) -> Option<usize> {
+        let is_module = |name: &&&str| defined.modules.contains(**name);
+        let modules = path.iter().take_while(is_module).count();
+        let holders = defined.top.get(*path.get(modules)?)?;
+        let is_taken = match path[..modules].last() {
+            Some(module) => holders.contains(*module),
+            None => !self.own().names(path[0]),
+        };
+        is_taken.then_some(modules)
+    }
+
+    /// Where the names of the path at `word` start to be of `files`, which
+    /// this one loads by their paths, in a language that tells the name of a
+    /// type from that of a function.
+    fn start_in_loaded(
         &self,
-        files: &[(&Path, Parsed)],
-        defined: &Defined,
+        word: &Word<'t>,
+        files: &Files,
         names_type: fn(Node, &str) -> bool,
-    ) -> BTreeSet<String> {
+    ) -> Option<usize> {
         let text = self.parsed.text();
         let is_callee = spec(self.parsed.lang()).callee_filter;
         let is_callee = |node| is_callee.is_none_or(|is| is(&node, text.as_bytes()));
-        let types = files
-            .iter()
-            .flat_map(|(file, parsed)| self.types_of(file, parsed));
-        let mut names: BTreeSet<String> = types.collect();
-        let types: HashSet<String> = names.iter().filter_map(|name| parts(name).pop()).collect();
-        for (&head, words) in &self.words {
-            let is_function = defined.has(head) && !self.own().has(head);
-            for word in words {
-                let path: Vec<&str> = std::iter::once(head)
-                    .chain(word.after.iter().copied())
-                    .collect();
-                let is_call = is_function && !names_type(word.node, text) && is_callee(word.node);
-                let start = if is_call {
-                    0
-                } else {
-                    let type_at = path.iter().rposition(|name| types.contains(*name));
-                    type_at.map_or(path.len(), |at| at + 1)
-                };
-                names.extend(defined.along(path[start..].iter().copied()));
-            }
+        let head = word.path[0];
+        let is_function = files.defined().has(head) && !self.own().has(head);
+        if is_function && !names_type(word.node, text) && is_callee(word.node) {
+            return Some(0);
         }
-        names
+        let types = self.types_of(files);
+        let is_type = |name: &&str| {
+            let mut types = types.iter();
+            types.any(|of| of.rsplit(|c| !is_word_char(c)).next() == Some(name))
+        };
+        word.path.iter().rposition(is_type).map(|at| at + 1)
     }
 
-    /// The types of `file` it names, by its language's rule for what a name
+    /// The types of `files` it names, by its language's rule for what a name
     /// means.
-    fn types_of(&self, file: &Path, parsed: &Parsed) -> Vec<String> {
-        let reading = Exports::of(file, parsed)
-            .and_then(|exports| exports.read(self.path, self.parsed, &[], &[Binding::Glob]));
-        let uses = reading.into_iter().flat_map(|reading| reading.uses);
-        uses.map(|(call, _)| call.name).collect()
+    fn types_of<'f>(&self, files: &'f Files) -> &'f [String] {
+        files.types.get_or_init(|| {
+            let readings = files.read().iter().filter_map(|(file, parsed)| {
+                Exports::of(file, parsed)?.read(self.path, self.parsed, &[], &[Binding::Glob])
+            });
+            let uses = readings.flat_map(|reading| reading.uses);
+            uses.map(|(call, _)| call.name).collect()
+        })
     }
 
     /// The names it uses of each other file of its package, where a package
@@ -300,13 +317,6 @@ impl Defined {
     fn has(&self, name: &str) -> bool {
         self.top.contains_key(name) || self.members.contains(name)
     }
-
-    /// The names `path` goes through, up to the first that is another
-    /// file's.
-    fn along<'p>(&self, path: impl Iterator<Item = &'p str>) -> Vec<String> {
-        let known = path.take_while(|name| self.has(name));
-        known.map(ToString::to_string).collect()
-    }
 }
 
 /// Where each path of names starts that `parsed` writes outside its imports,
@@ -336,8 +346,8 @@ fn words<'t>(parsed: &'t Parsed, references: &[Reference]) -> HashMap<&'t str, V
             .is_some_and(|parent| is_under(parent, "declarator", node))
         {
             variables.insert((name, function));
-        } else if let Some(after) = path_from(node, text) {
-            found.push((name, function, Word { node, after }));
+        } else if let Some(path) = path_from(node, text) {
+            found.push((name, function, Word { node, path }));
         }
     }
     let mut words: HashMap<&str, Vec<Word>> = HashMap::new();
@@ -351,8 +361,8 @@ fn words<'t>(parsed: &'t Parsed, references: &[Reference]) -> HashMap<&'t str, V
     words
 }
 
-/// The names the path that starts at `node` goes on with. `None` where `node`
-/// is further along a path, or a member of an expression.
+/// The names of the path that starts at `node`. `None` where `node` is further
+/// along a path, or a member of an expression.
 fn path_from<'t>(node: Node, text: &'t str) -> Option<Vec<&'t str>> {
     let written = Written::read(text, &node.byte_range(), Some("::"))?;
     let is_member = written.from_root && {
@@ -362,11 +372,11 @@ fn path_from<'t>(node: Node, text: &'t str) -> Option<Vec<&'t str>> {
     if is_member || !written.before.is_empty() {
         return None;
     }
-    Some(if is_value(node, text) {
-        Vec::new()
-    } else {
-        written.after
-    })
+    let mut path = vec![&text[node.byte_range()]];
+    if !is_value(node, text) {
+        path.extend(written.after);
+    }
+    Some(path)
 }
 
 /// Whether `node` is a word that can name something defined elsewhere: no
