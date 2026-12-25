@@ -7,7 +7,8 @@ use std::path::Path;
 
 use super::fit::{Holds, Lines, Text, argument, rows};
 use super::outline;
-use super::{Batch, Block, Body, FileAnswer, Head, Outlined, Related, Whole, outline_saves_enough};
+use super::size::outline_saves_enough;
+use super::{Batch, Block, Body, FileAnswer, Head, Outlined, Related, Whole};
 use crate::anchor::anchored;
 use crate::fit::{bytes, counted, fair_share, left_out, longest};
 use crate::format;
@@ -563,9 +564,8 @@ mod tests {
     use tilth_core::Lang;
     use tilth_core::program::lang::outline_language;
 
-    /// What the printer may take from the read module: the answer's types,
-    /// the fit and outline modules, and the pure rule of when an outline saves
-    /// enough, which the answer asks too. Anything else of `super` may read.
+    /// What the printer may take from the read module: the answer's types and
+    /// the fit, outline and size modules. Anything else of `super` may read.
     const FROM_READ: [&str; 11] = [
         "Batch",
         "Block",
@@ -577,7 +577,7 @@ mod tests {
         "Whole",
         "fit",
         "outline",
-        "outline_saves_enough",
+        "size",
     ];
 
     /// The code of print.rs and fit.rs before their tests.
