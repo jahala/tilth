@@ -311,6 +311,7 @@ pub(super) mod tests {
     use super::*;
     use crate::diff::symbols::build_diff_symbols;
     use crate::diff::symbols::tests::make_sym;
+    use crate::diff::tests::{diff_at, last_commit, repo_with_two_runs_changed};
 
     /// The name and change of each symbol an edit of `old` into `new` changed.
     fn changed(lang: Lang, old: &str, new: &str) -> Vec<(String, ChangeType)> {
@@ -718,5 +719,24 @@ pub(super) mod tests {
         let add = match_symbols(&[], &sym);
         assert_eq!(add.len(), 1);
         assert!(matches!(add[0].change, ChangeType::Added));
+    }
+
+    #[test]
+    fn diff_lists_symbols_in_file_order() {
+        let dir = repo_with_two_runs_changed();
+        let out = diff_at(dir.path(), last_commit(), None).unwrap();
+        let names: Vec<&str> = out
+            .lines()
+            .filter(|l| l.starts_with("  ["))
+            .filter_map(|l| l.split_whitespace().nth(1))
+            .collect();
+        assert_eq!(names, ["A", "A::run", "B", "B::run"], "{out}");
+        let detail = diff_at(dir.path(), last_commit(), Some("src/service.ts")).unwrap();
+        for _ in 0..5 {
+            assert_eq!(
+                diff_at(dir.path(), last_commit(), Some("src/service.ts")).unwrap(),
+                detail
+            );
+        }
     }
 }

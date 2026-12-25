@@ -248,8 +248,19 @@ fn file_contents(
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+    use std::path::PathBuf;
+
+    use tilth_core::program::shown;
+
     use super::*;
     use crate::diff::parse::DiffLine;
+    use crate::diff::sides::{Source, resolve_sides, run_git_diff};
+    use crate::diff::tests::{
+        commit_all, diff_at, diff_from, last_commit, repo_with, repo_with_two_runs_changed,
+        setup_test_repo, write_files,
+    };
+    use crate::git::tests::git;
 
     #[test]
     fn invalid_utf8_does_not_hide_changed_symbols() {
@@ -359,5 +370,201 @@ mod tests {
             shape.kind == OutlineKind::Class && matches!(shape.change, ChangeType::Deleted),
             "{changes:#?}"
         );
+    }
+
+    #[test]
+    fn an_absolute_file_pair_keeps_the_new_path_absolute_in_the_heading() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("src.rs");
+        let dst = dir.path().join("dst.rs");
+        fs::write(&src, "fn f() -> u32 { 1 }\n").unwrap();
+        fs::write(&dst, "fn f() -> u32 { 2 }\n").unwrap();
+        let out = diff_from(
+            Source::Files(src, dst.clone()),
+            dir.path(),
+            None,
+            None,
+            None,
+            0,
+            None,
+        )
+        .unwrap();
+        assert!(
+            out.contains(&format!("\n## {} (+1/−1, 1 symbol)\n", shown::path(&dst))),
+            "{out}"
+        );
+        assert!(out.contains("[~]      f"), "{out}");
+    }
+
+    /// Each file's path, why it has no symbols if a side could not be read,
+    /// and the names of its changed symbols, from the diff git runs for
+    /// `source` in `dir`.
+    fn changed_symbols(source: &Source, dir: &Path) -> Vec<(PathBuf, Option<String>, Vec<String>)> {
+        let sides = resolve_sides(source, dir).unwrap();
+        let raw = run_git_diff(source, &sides, dir).unwrap();
+        crate::diff::log::build_overlays(&raw, &sides, dir)
+            .into_iter()
+            .map(|o| {
+                let names = o
+                    .symbol_changes
+                    .into_iter()
+                    .filter(|c| !matches!(c.change, ChangeType::Unchanged))
+                    .map(|c| c.name)
+                    .collect();
+                (o.path, o.read_error.map(|e| e.to_string()), names)
+            })
+            .collect()
+    }
+
+    /// Git quotes a name holding a newline in the patch headers (#414). A
+    /// changed file and an intent-to-add file with such names are read, and
+    /// show their symbols. Windows forbids the newline in a file name.
+    #[cfg(unix)]
+    #[test]
+    fn a_file_whose_name_git_quotes_shows_its_symbols() {
+        let dir = setup_test_repo();
+        let p = dir.path();
+        let changed = "src/two\nlines.rs";
+        fs::write(p.join(changed), "fn kept() {}\n").unwrap();
+        git(p, &["add", "--", changed]);
+        git(p, &["commit", "-m", "a quoted name"]);
+        fs::write(p.join(changed), "fn kept() {}\nfn more() {}\n").unwrap();
+        let added = "src/new\nfile.rs";
+        fs::write(p.join(added), "fn fresh() {}\n").unwrap();
+        git(p, &["add", "--intent-to-add", "--", added]);
+        assert!(
+            git(p, &["diff", "HEAD"]).contains("+++ \"b/src/new\\nfile.rs\""),
+            "git must quote the name for this test to hold"
+        );
+
+        assert_eq!(
+            changed_symbols(&Source::Uncommitted, p),
+            [
+                (PathBuf::from(added), None, vec!["fresh".to_string()]),
+                (PathBuf::from(changed), None, vec!["more".to_string()]),
+            ]
+        );
+    }
+
+    /// A file pair whose old side's name git quotes reads both sides
+    /// (#414). On Windows every path git quotes holds a `\`, which the
+    /// absolute file pair tests above cover; a `"` is no name there.
+    #[cfg(unix)]
+    #[test]
+    fn a_file_pair_whose_name_git_quotes_shows_its_symbols() {
+        let dir = tempfile::tempdir().unwrap();
+        let (a, b) = (PathBuf::from("q\"a.rs"), PathBuf::from("b.rs"));
+        fs::write(dir.path().join(&a), "fn f() -> u32 { 1 }\n").unwrap();
+        fs::write(dir.path().join(&b), "fn f() -> u32 { 2 }\n").unwrap();
+
+        assert_eq!(
+            changed_symbols(&Source::Files(a, b.clone()), dir.path()),
+            [(b, None, vec!["f".to_string()])]
+        );
+    }
+
+    #[test]
+    fn scoped_detail_keeps_removed_lines_of_a_text_file() {
+        let dir = repo_with(&[("notes.txt", "one\ntwo\n")]);
+        write_files(dir.path(), &[("notes.txt", "one\nthree\n")]);
+        commit_all(dir.path(), "edit notes");
+        let out = diff_at(dir.path(), last_commit(), Some("notes.txt")).unwrap();
+        assert!(out.contains("(+1/\u{2212}1"), "{out}");
+        assert!(out.contains("-   2| two"), "removed line:\n{out}");
+        assert!(out.contains("+   2| three"), "added line:\n{out}");
+    }
+
+    #[test]
+    fn scoped_detail_keeps_removed_lines_of_a_function() {
+        let dir = repo_with(&[(
+            "src/lib.rs",
+            "fn keep() {\n    1\n}\n\nfn edit() {\n    let a = 1;\n    let b = 2;\n    a + b\n}\n",
+        )]);
+        write_files(
+            dir.path(),
+            &[(
+                "src/lib.rs",
+                "fn keep() {\n    1\n}\n\nfn edit() {\n    let a = 1;\n    let b = 3;\n    a + b\n}\n",
+            )],
+        );
+        let out = diff_at(dir.path(), Source::Uncommitted, Some("src/lib.rs")).unwrap();
+        assert!(out.contains("(+1/\u{2212}1"), "{out}");
+        // Real file line numbers, not counted from the symbol's first line.
+        assert!(
+            out.contains("-   7|     let b = 2;"),
+            "removed line:\n{out}"
+        );
+        assert!(out.contains("+   7|     let b = 3;"), "added line:\n{out}");
+    }
+
+    #[test]
+    fn same_named_methods_keep_their_own_changes() {
+        let dir = repo_with_two_runs_changed();
+        let out = diff_at(dir.path(), last_commit(), Some("src/service.ts")).unwrap();
+        let section = |name: &str| {
+            let start = out
+                .find(&format!("] {name} —"))
+                .unwrap_or_else(|| panic!("no {name} section:\n{out}"));
+            let rest = &out[start..];
+            let end = rest[1..].find("\n## ").map_or(rest.len(), |i| i + 1);
+            rest[..end].to_string()
+        };
+        let a = section("A::run");
+        let b = section("B::run");
+        assert!(a.contains("value = 2") && !a.contains("value = 3"), "{a}");
+        assert!(b.contains("value = 3") && !b.contains("value = 2"), "{b}");
+        // Each changed line shows once, under its innermost symbol.
+        assert_eq!(out.matches("+   3|").count(), 1, "{out}");
+        assert!(out.contains("(+2/\u{2212}2, 4 symbols)"), "{out}");
+    }
+
+    /// A hunk's context lines inside an unchanged symbol belong to that
+    /// symbol, which is not shown, so they never reach another block.
+    #[test]
+    fn context_inside_an_unchanged_symbol_stays_with_it() {
+        let dir = repo_with(&[(
+            "src/a.rs",
+            "fn alpha() {\n    1\n}\n\nfn beta() {\n    2\n}\n",
+        )]);
+        write_files(
+            dir.path(),
+            &[(
+                "src/a.rs",
+                "fn alpha() {\n    100\n}\n\nfn beta() {\n    2\n}\n\nfn gamma() {\n    3\n}\n",
+            )],
+        );
+        commit_all(dir.path(), "edit alpha, add gamma");
+        let out = diff_at(dir.path(), last_commit(), Some("src/a.rs")).unwrap();
+        assert!(!out.contains("beta"), "{out}");
+        let outside = &out[out.find("## outside symbols").expect(&out)..];
+        assert_eq!(
+            outside, "## outside symbols\n      4| \n  ... 3 unchanged lines (L5-7)\n  +   8| \n",
+            "{out}"
+        );
+    }
+
+    /// The same holds inside a changed type: an unchanged member keeps its
+    /// context, so the type's block shows only the type's own lines.
+    #[test]
+    fn context_inside_an_unchanged_member_stays_with_it() {
+        let class = "class A {\n  // v1\n  run() {\n    return 1;\n  }\n}\n";
+        let dir = repo_with(&[("src/a.ts", class)]);
+        write_files(dir.path(), &[("src/a.ts", &class.replace("v1", "v2"))]);
+        commit_all(dir.path(), "edit the comment");
+        let out = diff_at(dir.path(), last_commit(), Some("src/a.ts")).unwrap();
+        assert!(!out.contains("run"), "{out}");
+        assert!(out.contains("+   2|   // v2"), "{out}");
+        assert!(!out.contains("return 1;"), "{out}");
+    }
+
+    #[test]
+    fn generated_file_counts_its_changed_lines() {
+        let dir = repo_with(&[("package-lock.json", "{\n  \"a\": 1\n}\n")]);
+        write_files(
+            dir.path(),
+            &[("package-lock.json", "{\n  \"a\": 2,\n  \"b\": 3\n}\n")],
+        );
+        let out = diff_at(dir.path(), Source::Uncommitted, None).unwrap();
+        assert!(out.contains("(+2/−1, generated)"), "{out}");
     }
 }

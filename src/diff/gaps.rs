@@ -210,6 +210,11 @@ fn shown<'a>(gap: &Gap, own_text: impl Fn(u32) -> Option<&'a str>) -> Option<Vec
 mod tests {
     use super::*;
     use crate::diff::parse::parse_unified_diff;
+    use crate::diff::sides::Source;
+    use crate::diff::tests::{commit_all, diff_at, repo_with, uncommitted, write_files};
+    use crate::git::tests::{git, repo};
+    use std::fs;
+    use tilth_core::program::shown;
 
     /// The gaps of the view of the lines `mine` numbers of a patch, of a file
     /// each of whose lines reads `text`. The hunks have no context, as in
@@ -254,6 +259,262 @@ mod tests {
         assert_eq!(
             gaps_of("@@ -1 +0,0 @@\n-a\n@@ -13,0 +13 @@\n+b\n", &[0, 1], region),
             [gap(1, 4), gap(9, 12)]
+        );
+    }
+
+    /// `fn long() {`, then `lines` lines `let xN = 0;`, where the ones `edited`
+    /// numbers are 1, then `}`. A line's N is its number in the file.
+    fn long_fn(lines: u32, edited: &[u32]) -> String {
+        let body = (2..lines + 2).map(|n| {
+            let value = u8::from(edited.contains(&n));
+            format!("    let x{n} = {value};\n")
+        });
+        format!("fn long() {{\n{}}}\n", body.collect::<String>())
+    }
+
+    /// The function view of `long` after `edited` lines of it changed.
+    fn long_fn_view(edited: &[u32]) -> String {
+        let dir = repo_with(&[("a.rs", &long_fn(30, &[]))]);
+        write_files(dir.path(), &[("a.rs", &long_fn(30, edited))]);
+        diff_at(dir.path(), Source::Uncommitted, Some("a.rs:long")).unwrap()
+    }
+
+    /// Three lines or fewer between two hunks print in place.
+    #[test]
+    fn a_few_lines_between_two_hunks_are_printed() {
+        for (second, between) in [(11, 1), (13, 3)] {
+            let out = long_fn_view(&[3, second]);
+            assert!(!out.contains("..."), "{out}");
+            for n in 7..7 + between {
+                let line = format!("\n    {n:>3}|     let x{n} = 0;\n");
+                assert!(out.contains(&line), "{n}:\n{out}");
+            }
+        }
+    }
+
+    /// More are counted, and named so a reader can ask for them.
+    #[test]
+    fn many_lines_between_two_hunks_are_counted_in_their_place() {
+        let out = long_fn_view(&[3, 14]);
+        let gap = "      6|     let x6 = 0;\n  ... 4 unchanged lines (L7-10)\n     11|     let x11 = 0;\n";
+        assert!(out.contains(gap), "{out}");
+    }
+
+    /// A changed member's lines are not its type's, so the type's block says
+    /// where they are missing and that they changed.
+    #[test]
+    fn a_type_counts_the_lines_of_its_changed_members() {
+        let of = |n: u8| {
+            format!(
+                "class A {{\n  first = {n};\n  run() {{\n    return {n};\n  }}\n  last = {n};\n}}\n"
+            )
+        };
+        let dir = repo_with(&[("a.ts", &of(1))]);
+        write_files(dir.path(), &[("a.ts", &of(2))]);
+        let out = diff_at(dir.path(), Source::Uncommitted, Some("a.ts:A")).unwrap();
+        let gap = "\n  ... 2 unchanged lines and 2 changed lines in symbols of their own (L3-5)\n";
+        assert!(out.contains(gap), "{out}");
+    }
+
+    /// A function of `name` with an attribute, and a line for each of `steps`.
+    fn stepped(name: &str, steps: &[String]) -> Vec<String> {
+        let head = ["#[inline]".to_owned(), format!("fn {name}() -> u8 {{")];
+        let tail = ["    2", "}", ""].map(str::to_owned);
+        [&head[..], steps, &tail[..]].concat()
+    }
+
+    /// `let` lines, each of `word` and its number.
+    fn steps(word: &str, count: u32) -> Vec<String> {
+        (0..count)
+            .map(|n| format!("    let {word}{n} = 0;"))
+            .collect()
+    }
+
+    /// The parts of a file with the shapes this repository's changes have:
+    /// imports, a type, its members, two functions and nested tests.
+    fn module() -> [Vec<String>; 6] {
+        let lines = |text: &str| text.lines().map(str::to_owned).collect::<Vec<_>>();
+        [
+            lines(
+                "use std::fmt;\nuse std::io;\n\nstruct Table {\n    rows: u8,\n    cells: u8,\n}\n",
+            ),
+            lines("\nimpl Table {\n    // Rows.\n"),
+            lines(
+                "    fn row(&self) -> u8 {\n        let a = 0;\n        let b = 0;\n        a + b\n    }",
+            ),
+            lines("    // Cells.\n    fn cell(&self) -> u8 {\n        1\n    }\n}\n"),
+            [
+                stepped("run", &steps("step", 14)),
+                stepped("last", &steps("end", 3)),
+            ]
+            .concat(),
+            lines(
+                "mod tests {\n    fn checks() {\n        let c = 0;\n        let d = 0;\n    }\n}\n",
+            ),
+        ]
+    }
+
+    /// Changes of [`module`]: two lines edited, at many distances; and whole
+    /// functions removed, moved or replaced beside an edit.
+    fn module_changes() -> Vec<Vec<String>> {
+        let edit = |line: &mut String| line.push_str(" // edited");
+        let mut changes = Vec::new();
+        let count = module().concat().len();
+        for apart in [2, 8, 9, 11, 14, 25] {
+            for first in (0..count - apart).step_by(4) {
+                let mut lines = module().concat();
+                edit(&mut lines[first]);
+                edit(&mut lines[first + apart]);
+                changes.push(lines);
+            }
+        }
+        let mut change = |alter: &dyn Fn(&mut [Vec<String>; 6])| {
+            let mut parts = module();
+            alter(&mut parts);
+            changes.push(parts.concat());
+        };
+        change(&|parts| {
+            edit(&mut parts[1][1]);
+            parts[2].clear();
+            edit(&mut parts[3][0]);
+        });
+        change(&|parts| {
+            edit(&mut parts[4][5]);
+            parts.swap(0, 4);
+        });
+        // `run` gives way to a function that keeps some of its lines, and in
+        // the second change goes on, edited, further down.
+        let mut others = steps("step", 14);
+        for at in [0, 1, 2, 3, 7, 8, 9, 10] {
+            others[at] = format!("    call_{at}(the, other, function, {at});");
+        }
+        let start = stepped("start", &others);
+        change(&|parts| parts[4] = [start.clone(), stepped("last", &steps("end", 3))].concat());
+        change(&|parts| {
+            let mut run = stepped("run", &steps("step", 14));
+            edit(&mut run[4]);
+            let last = stepped("last", &steps("end", 3));
+            parts[4] = [start.clone(), run, last].concat();
+        });
+        changes
+    }
+
+    /// Between the first and the last line a view prints, it prints or counts
+    /// every line of its symbol, and of the whole file for the lines outside
+    /// symbols. What there is to count comes from git, which prints the whole
+    /// file around a change when asked for that much context.
+    #[test]
+    fn a_view_leaves_no_line_out_without_a_word() {
+        let changes = module_changes();
+        let dir = repo();
+        let write = |text: &dyn Fn(usize) -> String| {
+            for at in 0..changes.len() {
+                // Code, and the same lines as text with no symbols.
+                for file in [format!("m{at}.rs"), format!("m{at}.txt")] {
+                    fs::write(dir.path().join(file), text(at)).unwrap();
+                }
+            }
+        };
+        write(&|_| module().concat().join("\n"));
+        commit_all(dir.path(), "base");
+        write(&|at| changes[at].join("\n"));
+
+        let whole = git(dir.path(), &["diff", "--no-renames", "-U100000"]);
+        let whole = parse_unified_diff(&whole);
+        let files = uncommitted(dir.path()).files;
+        assert_eq!(files.len(), 2 * changes.len());
+        let (mut unchanged, mut changed) = (0, 0);
+        for (file, whole) in files.iter().zip(&whole) {
+            assert_eq!(file.path, whole.path);
+            let symbols = file.changed_symbols().map(|c| {
+                let name = format!("{} of {}", c.qualified_name(), shown::path(&file.path));
+                (name, [c.spans.before(), c.spans.after()], &c.lines)
+            });
+            let outside = shown::path(&file.path).to_string();
+            let everywhere = [LineRange::new(1, u32::MAX); 2];
+            for (name, spans, view) in symbols.chain([(outside, everywhere, &file.other_lines)]) {
+                for line in view {
+                    if let ViewLine::Gap(gap) = line {
+                        unchanged += gap.unchanged;
+                        changed += gap.changed;
+                    }
+                }
+                assert_accounts_for_each_line(&name, spans, view, &whole.hunks[0].lines);
+            }
+        }
+        assert!(
+            unchanged > 0 && changed > 0,
+            "the changes reach both counts"
+        );
+    }
+
+    /// Walks `whole`, every line of a file's change in order, beside `view`,
+    /// what is shown of the symbol with `spans` in the old and the new file.
+    fn assert_accounts_for_each_line(
+        name: &str,
+        spans: [Option<LineRange>; 2],
+        view: &[ViewLine],
+        whole: &[DiffLine],
+    ) {
+        let holds = |span: Option<LineRange>, n: u32| span.is_some_and(|span| span.holds(n));
+        let shown = |line: &DiffLine| {
+            view.iter().position(
+                |v| matches!(v, ViewLine::Line(l) if (l.kind, l.line) == (line.kind, line.line)),
+            )
+        };
+        let mut old = 1;
+        let mut last_shown: Option<usize> = None;
+        let mut missed: Vec<&DiffLine> = Vec::new();
+        for line in whole {
+            let is_mine = match line.kind {
+                DiffLineKind::Removed => holds(spans[0], line.line),
+                DiffLineKind::Added => holds(spans[1], line.line),
+                DiffLineKind::Context => holds(spans[1], line.line) || holds(spans[0], old),
+            };
+            old += u32::from(line.kind != DiffLineKind::Added);
+            let Some(at) = shown(line) else {
+                missed.extend(is_mine.then_some(line));
+                continue;
+            };
+            if let Some(last) = last_shown {
+                let gaps = view[last + 1..at].iter().map(|v| match v {
+                    ViewLine::Gap(gap) => gap,
+                    ViewLine::Line(l) => panic!("{name}: {l:?} is out of place: {view:#?}"),
+                });
+                let gaps: Vec<&Gap> = gaps.collect();
+                let (unchanged, changed): (Vec<&DiffLine>, Vec<&DiffLine>) =
+                    missed.iter().partition(|l| l.kind == DiffLineKind::Context);
+                let counted = (
+                    gaps.iter().map(|g| g.unchanged as usize).sum(),
+                    gaps.iter().map(|g| g.changed as usize).sum(),
+                );
+                assert_eq!(
+                    (unchanged.len(), changed.len()),
+                    counted,
+                    "{name}: {view:#?}"
+                );
+                let named = gaps.iter().filter_map(|g| g.lines);
+                let named: Vec<u32> = named.flat_map(LineRange::numbers).collect();
+                let in_new = missed.iter().filter(|l| l.kind != DiffLineKind::Removed);
+                let in_new: Vec<u32> = in_new.map(|l| l.line).collect();
+                assert_eq!(named, in_new, "{name}: {view:#?}");
+            }
+            missed.clear();
+            last_shown = Some(at);
+        }
+    }
+
+    /// A patch file comes with no file to read the missing lines from.
+    #[test]
+    fn a_patch_counts_even_a_few_lines_between_its_hunks() {
+        let dir = repo();
+        let patch = "--- a/n.md\n+++ b/n.md\n@@ -1,1 +1,1 @@\n-a\n+b\n@@ -3,1 +3,1 @@\n-c\n+d\n";
+        write_files(dir.path(), &[("p.patch", patch)]);
+        let source = Source::Patch("p.patch".into());
+        let out = diff_at(dir.path(), source, Some("n.md")).unwrap();
+        assert!(
+            out.contains("+   1| b\n  ... 1 unchanged line (L2)\n"),
+            "{out}"
         );
     }
 }
