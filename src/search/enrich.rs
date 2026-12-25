@@ -788,16 +788,16 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("a.rs");
         std::fs::write(&path, text).unwrap();
-        let hits = hits.iter().map(|&(line, last)| match last {
-            Some(last) => {
-                let kind = HitKind::Definition {
-                    name: "f".to_owned(),
-                    range: LineRange::new(line, last).unwrap(),
-                    weight: 100,
-                };
-                Hit::new(&path, line, "", true, 9, SystemTime::now(), kind)
-            }
-            None => usage(&path, line),
+        let definition = |line, last| {
+            let kind = HitKind::Definition {
+                name: "f".to_owned(),
+                range: LineRange::new(line, last).unwrap(),
+                weight: 100,
+            };
+            Hit::new(&path, line, "", true, 9, SystemTime::now(), kind)
+        };
+        let hits = hits.iter().map(|&(line, last)| {
+            last.map_or_else(|| usage(&path, line), |last| definition(line, last))
         });
         let hits: Vec<Hit> = hits.collect();
         let (cache, bloom) = (OutlineCache::new(), BloomFilterCache::new());
