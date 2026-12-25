@@ -40,12 +40,12 @@ fn resolve_related_units(file_path: &Path, cache: &OutlineCache) -> Vec<Unit> {
 }
 
 #[cfg(test)]
+#[cfg(unix)]
 mod tests {
     use super::*;
 
     /// A pipe names no imports, and looking for them never blocks on one
     /// that has no writer, whether its name says code or not.
-    #[cfg(unix)]
     #[test]
     fn a_pipe_never_blocks_the_imports_lookup() {
         use tilth_core::program::test_readers::{make_pipe, unless_blocked_on};

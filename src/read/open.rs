@@ -63,6 +63,7 @@ pub(super) fn open_file(path: &Path) -> Result<Option<OpenFile>, Error> {
 }
 
 #[cfg(test)]
+#[cfg(unix)]
 mod tests {
     use super::*;
     use crate::read::View;
@@ -73,7 +74,6 @@ mod tests {
     /// A pipe, socket or device has no fixed contents. It shows as empty, as
     /// its zero length always made it, and it is never read: a pipe with no
     /// writer used to block the read forever.
-    #[cfg(unix)]
     #[test]
     fn a_pipe_or_device_shows_as_empty() {
         use tilth_core::program::test_readers::{make_pipe, unless_blocked_on};
