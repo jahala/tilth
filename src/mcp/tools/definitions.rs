@@ -11,12 +11,81 @@ use super::unknown::Takes;
 /// says what it left out.
 const LONGEST_ANSWER: u64 = 500_000;
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "one schema per tool, split per tool in #315"
-)]
 pub(in crate::mcp) fn tool_definitions(edit_mode: bool) -> Vec<Value> {
-    let read_desc = if edit_mode {
+    let mut tools = vec![
+        search_definition(),
+        read_definition(edit_mode),
+        list_definition(),
+        deps_definition(),
+        grok_definition(),
+        diff_definition(),
+    ];
+    if edit_mode {
+        tools.push(write_definition());
+    }
+    for tool in &mut tools {
+        tool["_meta"] = serde_json::json!({ "anthropic/maxResultSizeChars": LONGEST_ANSWER });
+    }
+    tools
+}
+
+fn search_definition() -> Value {
+    serde_json::json!({
+        "name": "tilth_search",
+        "annotations": { "readOnlyHint": true },
+        "description": "Search for symbols, text, or regex patterns in code. Replaces grep/rg and the host Grep tool — use this for all code search. Symbol search returns definitions first (via tree-sitter AST), then usages, with full source code inlined for top matches. Content search finds literal text. Regex search supports full regex patterns. For cross-file tracing, pass comma-separated symbol names (max 5).",
+        "inputSchema": {
+            "type": "object",
+            "required": ["query"],
+            "properties": {
+                "query": {
+                    "type": "string",
+                    "description": "Symbol name, text string, or regex pattern to search for. e.g. 'resolve_dependencies' or 'ServeHTTP,Next' for comma-separated multi-symbol lookup (max 5)."
+                },
+                "scope": {
+                    "type": "string",
+                    "description": "Existing directory or file to search. Omit for the whole project. glob filters a directory scope only."
+                },
+                "kind": {
+                    "type": "string",
+                    "enum": ["symbol", "content", "regex", "callers"],
+                    "default": "symbol",
+                    "description": "Search type. symbol: structural definitions + usages. content: literal text. regex: regex pattern. callers: find all call sites of a symbol."
+                },
+                "expand": {
+                    "type": "number",
+                    "default": 2,
+                    "description": "Number of top matches to expand with full source code. Definitions show the full function/class body. Usages show ±10 context lines."
+                },
+                "full": {
+                    "type": "boolean",
+                    "default": false,
+                    "description": "Widen the match cap from 10 to 100 per query, for every kind. Costs tokens — use it when 10 matches cannot answer the question."
+                },
+                "context": {
+                    "type": "string",
+                    "description": "Path to the file the agent is currently editing. Boosts ranking of matches in the same directory or package."
+                },
+                "budget": {
+                    "type": "number",
+                    "description": "Max tokens in response."
+                },
+                "glob": {
+                    "type": "string",
+                    "description": "File pattern filter. Whitelist: \"*.rs\" (only Rust files). Exclude: \"!*.test.ts\" (skip test files). Brace expansion: \"*.{go,rs}\" (Go and Rust). Path patterns: \"src/**/*.ts\"."
+                },
+                "root": {
+                    "type": "string",
+                    "description": "Absolute project root; anchors relative paths and scopes. Required with any relative path/scope."
+                },
+                "gitignore": gitignore_property()
+            }
+        }
+    })
+}
+
+fn read_definition(edit_mode: bool) -> Value {
+    let description = if edit_mode {
         "Read a file with smart outlining. Replaces cat/head/tail and the host Read tool — \
          use this for all file reading. Output uses hashline format (line:hash|content) — \
          the line:hash anchors are required by tilth_write. Small files return full hashlined content. \
@@ -32,307 +101,263 @@ pub(in crate::mcp) fn tool_definitions(edit_mode: bool) -> Vec<Value> {
          Use `sections` to grab several disjoint slices from the same file in one call. \
          Use `full` to force complete content. Use `paths` to read multiple files in one call."
     };
-    let mut tools = vec![
-        serde_json::json!({
-            "name": "tilth_search",
-            "annotations": { "readOnlyHint": true },
-            "description": "Search for symbols, text, or regex patterns in code. Replaces grep/rg and the host Grep tool — use this for all code search. Symbol search returns definitions first (via tree-sitter AST), then usages, with full source code inlined for top matches. Content search finds literal text. Regex search supports full regex patterns. For cross-file tracing, pass comma-separated symbol names (max 5).",
-            "inputSchema": {
-                "type": "object",
-                "required": ["query"],
-                "properties": {
-                    "query": {
-                        "type": "string",
-                        "description": "Symbol name, text string, or regex pattern to search for. e.g. 'resolve_dependencies' or 'ServeHTTP,Next' for comma-separated multi-symbol lookup (max 5)."
-                    },
-                    "scope": {
-                        "type": "string",
-                        "description": "Existing directory or file to search. Omit for the whole project. glob filters a directory scope only."
-                    },
-                    "kind": {
-                        "type": "string",
-                        "enum": ["symbol", "content", "regex", "callers"],
-                        "default": "symbol",
-                        "description": "Search type. symbol: structural definitions + usages. content: literal text. regex: regex pattern. callers: find all call sites of a symbol."
-                    },
-                    "expand": {
-                        "type": "number",
-                        "default": 2,
-                        "description": "Number of top matches to expand with full source code. Definitions show the full function/class body. Usages show ±10 context lines."
-                    },
-                    "full": {
-                        "type": "boolean",
-                        "default": false,
-                        "description": "Widen the match cap from 10 to 100 per query, for every kind. Costs tokens — use it when 10 matches cannot answer the question."
-                    },
-                    "context": {
-                        "type": "string",
-                        "description": "Path to the file the agent is currently editing. Boosts ranking of matches in the same directory or package."
-                    },
-                    "budget": {
-                        "type": "number",
-                        "description": "Max tokens in response."
-                    },
-                    "glob": {
-                        "type": "string",
-                        "description": "File pattern filter. Whitelist: \"*.rs\" (only Rust files). Exclude: \"!*.test.ts\" (skip test files). Brace expansion: \"*.{go,rs}\" (Go and Rust). Path patterns: \"src/**/*.ts\"."
-                    },
-                    "root": {
-                        "type": "string",
-                        "description": "Absolute project root; anchors relative paths and scopes. Required with any relative path/scope."
-                    }
+    serde_json::json!({
+        "name": "tilth_read",
+        "annotations": { "readOnlyHint": true },
+        "description": description,
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "path": {
+                    "type": "string",
+                    "description": "Absolute or relative file path to read. A relative path requires an absolute `root`; the server cannot see your shell cwd."
+                },
+                "paths": {
+                    "type": "array",
+                    "items": { "type": "string" },
+                    "description": "Multiple file paths to read in one call. Each file gets independent smart handling. Saves round-trips vs multiple single reads."
+                },
+                "section": {
+                    "type": "string",
+                    "description": "Line range e.g. '45-89', or heading e.g. '## Architecture'. Bypasses smart view. Use `sections` for multiple ranges."
+                },
+                "sections": {
+                    "type": "array",
+                    "items": { "type": "string" },
+                    "description": "Multiple ranges from the same file in one call. Each entry is a line range or heading. Emits each block in user-supplied order, separated by `─── lines X-Y ───` delimiters. Mutually exclusive with `section`. Capped at 20 ranges."
+                },
+                "full": {
+                    "type": "boolean",
+                    "default": false,
+                    "description": "Legacy alias for mode='full'. Force full content output, bypass smart outlining."
+                },
+                "mode": {
+                    "type": "string",
+                    "enum": ["auto", "full", "signature", "stripped"],
+                    "default": "auto",
+                    "description": "Read view. auto: smart default. full: full content. signature: hash-prefixed declarations only. stripped: whole-file content with plain comments/debug logs/extra blanks removed."
+                },
+                "budget": {
+                    "type": "number",
+                    "description": "Max tokens in response."
+                },
+                "root": {
+                    "type": "string",
+                    "description": "Absolute project root; anchors relative paths and scopes. Required with any relative path/scope."
                 }
             }
-        }),
-        serde_json::json!({
-            "name": "tilth_read",
-            "annotations": { "readOnlyHint": true },
-            "description": read_desc,
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "path": {
-                        "type": "string",
-                        "description": "Absolute or relative file path to read. A relative path requires an absolute `root`; the server cannot see your shell cwd."
-                    },
-                    "paths": {
-                        "type": "array",
-                        "items": { "type": "string" },
-                        "description": "Multiple file paths to read in one call. Each file gets independent smart handling. Saves round-trips vs multiple single reads."
-                    },
-                    "section": {
-                        "type": "string",
-                        "description": "Line range e.g. '45-89', or heading e.g. '## Architecture'. Bypasses smart view. Use `sections` for multiple ranges."
-                    },
-                    "sections": {
-                        "type": "array",
-                        "items": { "type": "string" },
-                        "description": "Multiple ranges from the same file in one call. Each entry is a line range or heading. Emits each block in user-supplied order, separated by `─── lines X-Y ───` delimiters. Mutually exclusive with `section`. Capped at 20 ranges."
-                    },
-                    "full": {
-                        "type": "boolean",
-                        "default": false,
-                        "description": "Legacy alias for mode='full'. Force full content output, bypass smart outlining."
-                    },
-                    "mode": {
-                        "type": "string",
-                        "enum": ["auto", "full", "signature", "stripped"],
-                        "default": "auto",
-                        "description": "Read view. auto: smart default. full: full content. signature: hash-prefixed declarations only. stripped: whole-file content with plain comments/debug logs/extra blanks removed."
-                    },
-                    "budget": {
-                        "type": "number",
-                        "description": "Max tokens in response."
-                    },
-                    "root": {
-                        "type": "string",
-                        "description": "Absolute project root; anchors relative paths and scopes. Required with any relative path/scope."
-                    }
-                }
-            }
-        }),
-        serde_json::json!({
-            "name": "tilth_list",
-            "annotations": { "readOnlyHint": true },
-            "description": "List files matching glob patterns as a directory tree. Replaces find/ls/tree and the host Glob tool — use this to see project structure with per-directory token-size rollups. Pass `patterns` to combine several globs into one tree.",
-            "inputSchema": {
-                "type": "object",
-                "required": ["patterns"],
-                "properties": {
-                    "patterns": {
-                        "type": "array",
-                        "items": { "type": "string" },
-                        "minItems": 1,
-                        "maxItems": 20,
-                        "description": "Glob patterns rendered into one tree, e.g. ['*.rs'] or ['*.rs', '*.toml']. Capped at 20."
-                    },
-                    "depth": {
-                        "type": "number",
-                        "description": "Cap directory depth (1 = top-level only)."
-                    },
-                    "scope": {
-                        "type": "string",
-                        "description": "Existing directory to root the tree at, or one file to list. Omit for the whole project."
-                    },
-                    "budget": {
-                        "type": "number",
-                        "description": "Max tokens in response."
-                    },
-                    "root": {
-                        "type": "string",
-                        "description": "Absolute project root; anchors relative paths and scopes. Required with any relative path/scope."
-                    }
-                }
-            }
-        }),
-        serde_json::json!({
-            "name": "tilth_deps",
-            "annotations": { "readOnlyHint": true },
-            "description": "A file's dependencies: what it imports (local + external) and which other files use its exports, with symbol-level detail. Use ONLY when your planned edit changes a function signature, removes/renames an export, or modifies behavior that other files rely on. For the callers of one function, use tilth_search with kind: callers. Do NOT use for reading files, adding new code, or internal-only changes — use tilth_read instead.",
-            "inputSchema": {
-                "type": "object",
-                "required": ["path"],
-                "properties": {
-                    "path": {
-                        "type": "string",
-                        "description": "File to check before making breaking changes."
-                    },
-                    "scope": {
-                        "type": "string",
-                        "description": "Existing directory to search for dependents, never a file. Omit for the whole project."
-                    },
-                    "budget": {
-                        "type": "number",
-                        "description": "Max tokens. Truncates 'Used by' first."
-                    },
-                    "full": {
-                        "type": "boolean",
-                        "default": false,
-                        "description": "List every dependent, every caller in it and every name used, where the default stops at a cap for each and counts the rest."
-                    },
-                    "root": {
-                        "type": "string",
-                        "description": "Absolute project root; anchors relative paths and scopes. Required with any relative path/scope."
-                    }
-                }
-            }
-        }),
-        serde_json::json!({
-            "name": "tilth_grok",
-            "annotations": { "readOnlyHint": true },
-            "description": "Get everything structural about a symbol in one call — definition, body, signature, doc, callees, callers, siblings, tests. Use ONLY for 'understand this symbol' questions. Do NOT use for concept search (use tilth_search) or reading file contents (use tilth_read).",
-            "inputSchema": {
-                "type": "object",
-                "required": ["target"],
-                "properties": {
-                    "target": {
-                        "type": "string",
-                        "description": "Symbol name, e.g. 'parse_unified_diff'. Also accepts 'src/diff/parse.rs:7' or 'Type::method'."
-                    },
-                    "scope": {
-                        "type": "string",
-                        "description": "Existing directory or file to narrow the search. Omit for the whole project."
-                    },
-                    "full": {
-                        "type": "boolean",
-                        "default": false,
-                        "description": "Widen caps: 50 callers, 30 callees, 30 siblings, 30 tests (default 5/5/8/8)."
-                    },
-                    "budget": {
-                        "type": "number",
-                        "description": "Max tokens in response."
-                    },
-                    "root": {
-                        "type": "string",
-                        "description": "Absolute project root; anchors relative paths and scopes. Required with any relative path/scope."
-                    }
-                }
-            }
-        }),
-        serde_json::json!({
-            "name": "tilth_diff",
-            "annotations": { "readOnlyHint": true },
-            "description": "Structural diff showing function-level changes. Replaces git diff. Call with no args for uncommitted changes overview.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "source": {
-                        "type": "string",
-                        "description": "Diff source: 'uncommitted' (default), 'staged', or a git ref (e.g. 'HEAD~1', 'main..feat'). Ignored when a, b, patch, or log is set."
-                    },
-                    "scope": {
-                        "type": "string",
-                        "description": "Restrict diff output to a specific file or directory path."
-                    },
-                    "a": {
-                        "type": "string",
-                        "description": "First file for a file-to-file diff. Must be used together with b."
-                    },
-                    "b": {
-                        "type": "string",
-                        "description": "Second file for a file-to-file diff. Must be used together with a."
-                    },
-                    "patch": {
-                        "type": "string",
-                        "description": "Path to a .patch file to parse instead of running git diff."
-                    },
-                    "log": {
-                        "type": "string",
-                        "description": "Git log range (e.g. 'HEAD~5..HEAD') — shows per-commit structural summaries."
-                    },
-                    "search": {
-                        "type": "string",
-                        "description": "Filter output to symbols or files matching this substring (case-insensitive)."
-                    },
-                    "blast": {
-                        "type": "boolean",
-                        "default": false,
-                        "description": "Show blast-radius warnings for signature-changed symbols."
-                    },
-                    "expand": {
-                        "type": "number",
-                        "default": 0,
-                        "description": "Show the changed lines, with context, of the first N changed symbols below the overview. A file scope already shows every symbol's lines."
-                    },
-                    "budget": {
-                        "type": "number",
-                        "description": "Max tokens in response."
-                    },
-                    "root": {
-                        "type": "string",
-                        "description": "Absolute project root; anchors relative paths and scopes. Required with any relative path/scope."
-                    }
-                }
-            }
-        }),
-    ];
-
-    if edit_mode {
-        tools.push(serde_json::json!({
-            "name": "tilth_write",
-            "annotations": { "readOnlyHint": false },
-            "description": "Batch write one or more files in one call. Replaces the host Edit and Write tools — DO NOT use those. Three per-file modes: `hash` (default — replace lines at hash anchors from tilth_read), `overwrite` (whole file; create-only by default — pass `overwrite: true` to replace an existing file), `append` (append `content`, creates if absent). overwrite/append responses echo the file's hashlines so you can chain anchored edits in the next call without re-reading. ALWAYS group writes to multiple files into a single tilth_write call — never call tilth_write twice in a row. Each file is processed independently (best-effort): a failure on one file does not block the others; results are reported per file. Partial success returns isError: false — scan the per-file `## <path>` sections for failures rather than trusting the top-level status. A parse error on one edit invalidates ALL edits for that file (none applied); retry the whole file after fixing the malformed entry. Each file path may appear at most once per call. Max 20 files per call. Example overwrite (new file): `tilth_write(files: [{path: \"src/new.rs\", mode: \"overwrite\", content: \"fn main(){}\\n\"}])`.",
-            "inputSchema": {
-                "type": "object",
-                "required": ["files"],
-                "properties": {
-                    "files": {
-                        "type": "array",
-                        "minItems": 1,
-                        "maxItems": 20,
-                        "description": "One entry per file. Use a single-element array for a single-file write. Each path must be unique within the call.",
-                        "items": file_entry()
-                    },
-                    "diff": {
-                        "type": "boolean",
-                        "default": false,
-                        "description": "Set true to include a compact diff of changes in the response per file."
-                    },
-                    "root": {
-                        "type": "string",
-                        "description": "Optional absolute path. When provided, every RELATIVE file path in this call is anchored under `root` instead of the server's project root. Absolute file paths are used as-is. Writes must land inside `root`, or inside the folder the server was launched in when `root` is omitted; set `root` to a directory that contains every path in the call. Use this when the server was launched from a different directory than the worktree you are editing."
-                    },
-                    "scope": {
-                        "type": "string",
-                        "description": "Optional directory that every write in this call must land inside; it replaces `root` as that boundary but does not anchor relative file paths, and a relative scope resolves under `root`, else the server's project root."
-                    }
-                }
-            }
-        }));
-    }
-
-    for tool in &mut tools {
-        tool["_meta"] = serde_json::json!({ "anthropic/maxResultSizeChars": LONGEST_ANSWER });
-        let name = tool["name"].as_str().unwrap_or("");
-        if name == "tilth_search" || name == "tilth_list" {
-            tool["inputSchema"]["properties"]["gitignore"] = serde_json::json!({
-                "type": "boolean",
-                "description": "For this call, honor .gitignore, .ignore, and Git exclude rules when true; bypass them when false. Omit to use the startup setting: off unless the server runs with TILTH_RESPECT_GITIGNORE=1. .tilthignore is always honored."
-            });
         }
-    }
+    })
+}
 
-    tools
+fn list_definition() -> Value {
+    serde_json::json!({
+        "name": "tilth_list",
+        "annotations": { "readOnlyHint": true },
+        "description": "List files matching glob patterns as a directory tree. Replaces find/ls/tree and the host Glob tool — use this to see project structure with per-directory token-size rollups. Pass `patterns` to combine several globs into one tree.",
+        "inputSchema": {
+            "type": "object",
+            "required": ["patterns"],
+            "properties": {
+                "patterns": {
+                    "type": "array",
+                    "items": { "type": "string" },
+                    "minItems": 1,
+                    "maxItems": 20,
+                    "description": "Glob patterns rendered into one tree, e.g. ['*.rs'] or ['*.rs', '*.toml']. Capped at 20."
+                },
+                "depth": {
+                    "type": "number",
+                    "description": "Cap directory depth (1 = top-level only)."
+                },
+                "scope": {
+                    "type": "string",
+                    "description": "Existing directory to root the tree at, or one file to list. Omit for the whole project."
+                },
+                "budget": {
+                    "type": "number",
+                    "description": "Max tokens in response."
+                },
+                "root": {
+                    "type": "string",
+                    "description": "Absolute project root; anchors relative paths and scopes. Required with any relative path/scope."
+                },
+                "gitignore": gitignore_property()
+            }
+        }
+    })
+}
+
+fn deps_definition() -> Value {
+    serde_json::json!({
+        "name": "tilth_deps",
+        "annotations": { "readOnlyHint": true },
+        "description": "A file's dependencies: what it imports (local + external) and which other files use its exports, with symbol-level detail. Use ONLY when your planned edit changes a function signature, removes/renames an export, or modifies behavior that other files rely on. For the callers of one function, use tilth_search with kind: callers. Do NOT use for reading files, adding new code, or internal-only changes — use tilth_read instead.",
+        "inputSchema": {
+            "type": "object",
+            "required": ["path"],
+            "properties": {
+                "path": {
+                    "type": "string",
+                    "description": "File to check before making breaking changes."
+                },
+                "scope": {
+                    "type": "string",
+                    "description": "Existing directory to search for dependents, never a file. Omit for the whole project."
+                },
+                "budget": {
+                    "type": "number",
+                    "description": "Max tokens. Truncates 'Used by' first."
+                },
+                "full": {
+                    "type": "boolean",
+                    "default": false,
+                    "description": "List every dependent, every caller in it and every name used, where the default stops at a cap for each and counts the rest."
+                },
+                "root": {
+                    "type": "string",
+                    "description": "Absolute project root; anchors relative paths and scopes. Required with any relative path/scope."
+                }
+            }
+        }
+    })
+}
+
+fn grok_definition() -> Value {
+    serde_json::json!({
+        "name": "tilth_grok",
+        "annotations": { "readOnlyHint": true },
+        "description": "Get everything structural about a symbol in one call — definition, body, signature, doc, callees, callers, siblings, tests. Use ONLY for 'understand this symbol' questions. Do NOT use for concept search (use tilth_search) or reading file contents (use tilth_read).",
+        "inputSchema": {
+            "type": "object",
+            "required": ["target"],
+            "properties": {
+                "target": {
+                    "type": "string",
+                    "description": "Symbol name, e.g. 'parse_unified_diff'. Also accepts 'src/diff/parse.rs:7' or 'Type::method'."
+                },
+                "scope": {
+                    "type": "string",
+                    "description": "Existing directory or file to narrow the search. Omit for the whole project."
+                },
+                "full": {
+                    "type": "boolean",
+                    "default": false,
+                    "description": "Widen caps: 50 callers, 30 callees, 30 siblings, 30 tests (default 5/5/8/8)."
+                },
+                "budget": {
+                    "type": "number",
+                    "description": "Max tokens in response."
+                },
+                "root": {
+                    "type": "string",
+                    "description": "Absolute project root; anchors relative paths and scopes. Required with any relative path/scope."
+                }
+            }
+        }
+    })
+}
+
+fn diff_definition() -> Value {
+    serde_json::json!({
+        "name": "tilth_diff",
+        "annotations": { "readOnlyHint": true },
+        "description": "Structural diff showing function-level changes. Replaces git diff. Call with no args for uncommitted changes overview.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "source": {
+                    "type": "string",
+                    "description": "Diff source: 'uncommitted' (default), 'staged', or a git ref (e.g. 'HEAD~1', 'main..feat'). Ignored when a, b, patch, or log is set."
+                },
+                "scope": {
+                    "type": "string",
+                    "description": "Restrict diff output to a specific file or directory path."
+                },
+                "a": {
+                    "type": "string",
+                    "description": "First file for a file-to-file diff. Must be used together with b."
+                },
+                "b": {
+                    "type": "string",
+                    "description": "Second file for a file-to-file diff. Must be used together with a."
+                },
+                "patch": {
+                    "type": "string",
+                    "description": "Path to a .patch file to parse instead of running git diff."
+                },
+                "log": {
+                    "type": "string",
+                    "description": "Git log range (e.g. 'HEAD~5..HEAD') — shows per-commit structural summaries."
+                },
+                "search": {
+                    "type": "string",
+                    "description": "Filter output to symbols or files matching this substring (case-insensitive)."
+                },
+                "blast": {
+                    "type": "boolean",
+                    "default": false,
+                    "description": "Show blast-radius warnings for signature-changed symbols."
+                },
+                "expand": {
+                    "type": "number",
+                    "default": 0,
+                    "description": "Show the changed lines, with context, of the first N changed symbols below the overview. A file scope already shows every symbol's lines."
+                },
+                "budget": {
+                    "type": "number",
+                    "description": "Max tokens in response."
+                },
+                "root": {
+                    "type": "string",
+                    "description": "Absolute project root; anchors relative paths and scopes. Required with any relative path/scope."
+                }
+            }
+        }
+    })
+}
+
+fn write_definition() -> Value {
+    serde_json::json!({
+        "name": "tilth_write",
+        "annotations": { "readOnlyHint": false },
+        "description": "Batch write one or more files in one call. Replaces the host Edit and Write tools — DO NOT use those. Three per-file modes: `hash` (default — replace lines at hash anchors from tilth_read), `overwrite` (whole file; create-only by default — pass `overwrite: true` to replace an existing file), `append` (append `content`, creates if absent). overwrite/append responses echo the file's hashlines so you can chain anchored edits in the next call without re-reading. ALWAYS group writes to multiple files into a single tilth_write call — never call tilth_write twice in a row. Each file is processed independently (best-effort): a failure on one file does not block the others; results are reported per file. Partial success returns isError: false — scan the per-file `## <path>` sections for failures rather than trusting the top-level status. A parse error on one edit invalidates ALL edits for that file (none applied); retry the whole file after fixing the malformed entry. Each file path may appear at most once per call. Max 20 files per call. Example overwrite (new file): `tilth_write(files: [{path: \"src/new.rs\", mode: \"overwrite\", content: \"fn main(){}\\n\"}])`.",
+        "inputSchema": {
+            "type": "object",
+            "required": ["files"],
+            "properties": {
+                "files": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 20,
+                    "description": "One entry per file. Use a single-element array for a single-file write. Each path must be unique within the call.",
+                    "items": file_entry()
+                },
+                "diff": {
+                    "type": "boolean",
+                    "default": false,
+                    "description": "Set true to include a compact diff of changes in the response per file."
+                },
+                "root": {
+                    "type": "string",
+                    "description": "Optional absolute path. When provided, every RELATIVE file path in this call is anchored under `root` instead of the server's project root. Absolute file paths are used as-is. Writes must land inside `root`, or inside the folder the server was launched in when `root` is omitted; set `root` to a directory that contains every path in the call. Use this when the server was launched from a different directory than the worktree you are editing."
+                },
+                "scope": {
+                    "type": "string",
+                    "description": "Optional directory that every write in this call must land inside; it replaces `root` as that boundary but does not anchor relative file paths, and a relative scope resolves under `root`, else the server's project root."
+                }
+            }
+        }
+    })
+}
+
+/// The setting that `tilth_search` and `tilth_list`, which walk on the agent's
+/// behalf, take for one call.
+fn gitignore_property() -> Value {
+    serde_json::json!({
+        "type": "boolean",
+        "description": "For this call, honor .gitignore, .ignore, and Git exclude rules when true; bypass them when false. Omit to use the startup setting: off unless the server runs with TILTH_RESPECT_GITIGNORE=1. .tilthignore is always honored."
+    })
 }
 
 /// The names `tool` takes, read once from the schemas offered in
