@@ -5,9 +5,11 @@
 use std::path::Path;
 
 use super::answer::{Body, FileAnswer, Whole, answered};
+use super::file::answer_file;
+use super::open::open_file;
 use super::outline::lists_entries;
-use super::{default_view, read_text};
-use crate::error::Error;
+use super::stream::invalid_utf8;
+use crate::error::{Error, path_error};
 use tilth_core::program::cache::OutlineCache;
 use tilth_core::program::source::strip_bom;
 use tilth_core::{FileType, LineRange, detect_file_type};
@@ -65,6 +67,28 @@ pub(super) fn stripped(path: &Path, cache: &OutlineCache) -> Result<FileAnswer, 
         Body::Unoutlined(Whole { text, anchors })
     };
     Ok(answered(path, byte_len, total_lines, body).decoded(lossy))
+}
+
+/// The text of `path` by [`into_text`], its byte length and whether decoding
+/// replaced any bytes, for a view that reshapes the whole file. `None` for a file with
+/// no text to reshape: an empty or a binary file, or a pipe, socket or
+/// device, which [`default_view`] shows. It opens and fails the way
+/// [`answer_file`] does.
+///
+/// [`into_text`]: tilth_core::program::source::into_text
+fn read_text(path: &Path) -> Result<Option<(String, u64, bool)>, Error> {
+    let Some(mut file) = open_file(path)?.filter(|file| !file.is_empty()) else {
+        return Ok(None);
+    };
+    let bytes = file.read_all().map_err(|e| path_error(path, e))?;
+    let lossy = invalid_utf8(&bytes);
+    Ok(tilth_core::program::source::into_text(bytes).map(|text| (text, file.len(), lossy)))
+}
+
+/// The default view of `path`, for the signature and stripped views of a
+/// file they do not reshape: one that is not code, or has no text.
+fn default_view(path: &Path, cache: &OutlineCache) -> Result<FileAnswer, Error> {
+    answer_file(path, None, false, cache)
 }
 
 #[cfg(test)]
