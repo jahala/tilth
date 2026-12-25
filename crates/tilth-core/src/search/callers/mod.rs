@@ -57,7 +57,7 @@ pub struct CallerMatch {
     /// The language of the file.
     pub lang: Lang,
     /// The call sits in test code inside a file that need not be a test
-    /// file: a Rust `#[test]` function or `#[cfg(test)]` module. Whether the
+    /// file: a Rust `#[test]` function or `#[cfg(test)]` item. Whether the
     /// file is a test file is `is_test_file`'s answer.
     pub in_test: bool,
     /// File content, already read during `find_callers_batch` — avoids re-reading during expand.
