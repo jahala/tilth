@@ -114,7 +114,9 @@ $ tilth isTrustedProxy --callers --scope .
 -> if (i == 0) || (!engine.isTrustedProxy(ip)) {
 ```
 
-Each call site is labelled with the definition it sits in (a function, a type or a variable), qualified by its type. A label can be passed back as the target: `--callers Engine.validateHeader` finds the calls of `validateHeader`. When a call is not written through `Engine` (as `Engine.validateHeader()`, or `self`, `Self`, `this` or `cls` inside `Engine`'s own methods), it may be another type's method, so the header says the calls were matched by name and what each is called on is not checked. A top-level function is called for certain by its bare name or through its module, so `errors.New()` leaves a `New` of another package open. `tilth grok` notes its callers and its tests the same way, and so does the blast radius after an edit. When there are more than 10 call sites, the header says `10 of N call sites` and a last line counts the rest. `--full` raises the limit to 100.
+Each call site is labelled with the definition it sits in (a function, a type or a variable), qualified by its type. A label can be passed back as the target: `--callers Engine.validateHeader` finds the calls of `validateHeader`. When a call is not written through `Engine` (as `Engine.validateHeader()`, or `self`, `Self`, `this` or `cls` inside `Engine`'s own methods), it may be another type's method, so a line under the header starts with `By name:` and says that what each call is called on is not checked. A top-level function is called for certain by its bare name or through its module. `tilth grok` notes its callers and its tests the same way, and so does the blast radius after an edit. When there are more than 10 call sites, the header says `10 of N call sites` and a last line counts the rest. `--full` raises the limit to 100.
+
+A call that the file's own imports lead to something else is left out, and one line counts what is: ``> 73 calls of `New` left out: the imports of their files lead them to another definition of the name.`` That is `errors.New()` in a Go file that imports `errors`, or `Path::new()` after `use std::path::Path`. Every call the imports do not settle stays, such as one on a value (`c.New()`). An import of Go, Rust or Python can say that it leaves the project, and so can a `node:` import of JavaScript or TypeScript. In the other languages every call stays.
 
 In MCP mode, use `kind: "callers"` on `tilth_search`.
 
@@ -220,7 +222,7 @@ An agent with grep can find where a piece of text appears. To find out who calls
 
 - tilth parses syntax. It does not resolve types.
 - A callee marked `(by name)` can be the wrong one: tilth knows the name of the method, and not the type of the value it is called on.
-- Callers and dependencies are matched by name. tilth cannot tell apart two functions with the same name in different modules, and it cannot follow dynamic dispatch.
+- Callers and dependencies are matched by name. Only an import tells tilth apart two functions with the same name in different modules, and it cannot follow dynamic dispatch.
 - A language without a tree-sitter grammar in tilth gets text search and plain file reading only.
 
 ## Install

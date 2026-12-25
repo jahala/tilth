@@ -113,50 +113,39 @@ where
     T: Send,
     F: Fn(Vec<(String, CallerMatch)>) -> T + Sync,
 {
-    let none = HashSet::new();
-    walk_callers(targets, &none, walk, bloom, limits, |sites, _| {
-        per_file(sites)
+    let tally = Tally::new(targets, limits);
+    let live = || tally.live(targets);
+    let (per_file, skipped_large) = walk_naming(
+        live,
+        walk,
+        |_| {},
+        bloom,
+        |path, parsed, live| {
+            let sites = call_sites(path, live, parsed);
+            for (target, _) in &sites {
+                tally.add(target);
+            }
+            (!sites.is_empty()).then(|| per_file(sites))
+        },
+    )?;
+    Ok(CallerWalk {
+        per_file,
+        skipped_large,
+        retired: tally.retired(),
     })
 }
 
-/// [`find_callers_batch`] that also reports, from the same parse, the types
-/// that define each of `owner_names` (each a subset of `targets`): `per_file`
-/// receives a file's call sites and its (name, owner) pairs, the owners a
-/// caller label would name for an owned definition with a body. A plain
-/// function adds no owner, and neither does a property, or a member declared
-/// without a body (a trait or interface method): a call through it runs an
-/// implementor's body, whose type is counted. `per_file` runs for each file
-/// with a call site or an owned definition.
-///
-/// A call site names a method without its type (`x.run()`), so a name that
-/// several types define cannot be traced to one of them by name alone; one
-/// walk tells both where the name is called and how many types define it.
-#[expect(
-    clippy::implicit_hasher,
-    reason = "by design: the std hasher is part of the signature, as in find_callers_batch"
-)]
-pub fn find_callers_and_owners<T, F>(
-    targets: &HashSet<String>,
-    owner_names: &HashSet<String>,
-    walk: Walk<'_>,
-    bloom: &crate::index::bloom::BloomFilterCache,
-    per_file: F,
-) -> Result<CallerWalk<T>, TilthError>
-where
-    T: Send,
-    F: Fn(Vec<(String, CallerMatch)>, Vec<(String, String)>) -> T + Sync,
-{
-    walk_callers(targets, owner_names, walk, bloom, None, per_file)
-}
-
 /// The call sites a walk has found of each target, against its limits.
-struct Tally<'a> {
+pub(super) struct Tally<'a> {
     found: HashMap<&'a str, AtomicUsize>,
     limits: Option<&'a HashMap<String, usize>>,
 }
 
 impl<'a> Tally<'a> {
-    fn new(targets: &'a HashSet<String>, limits: Option<&'a HashMap<String, usize>>) -> Self {
+    pub(super) fn new(
+        targets: &'a HashSet<String>,
+        limits: Option<&'a HashMap<String, usize>>,
+    ) -> Self {
         let found = targets
             .iter()
             .map(|t| (t.as_str(), AtomicUsize::new(0)))
@@ -164,7 +153,7 @@ impl<'a> Tally<'a> {
         Self { found, limits }
     }
 
-    fn add(&self, target: &str) {
+    pub(super) fn add(&self, target: &str) {
         if let Some(n) = self.found.get(target) {
             n.fetch_add(1, Ordering::Relaxed);
         }
@@ -180,9 +169,16 @@ impl<'a> Tally<'a> {
             .is_some_and(|n| n.load(Ordering::Relaxed) >= limit)
     }
 
+    /// The targets whose limit it has found.
+    pub(super) fn retired(&self) -> HashSet<String> {
+        let targets = self.found.keys();
+        let retired = targets.filter(|target| self.is_retired(target));
+        retired.map(|target| (*target).to_owned()).collect()
+    }
+
     /// The targets still looked for. Until one is retired that is all of
     /// them, borrowed, so a walk without limits copies nothing.
-    fn live<'t>(&self, targets: &'t HashSet<String>) -> Cow<'t, HashSet<String>> {
+    pub(super) fn live<'t>(&self, targets: &'t HashSet<String>) -> Cow<'t, HashSet<String>> {
         if targets.iter().any(|t| self.is_retired(t)) {
             Cow::Owned(
                 targets
@@ -197,47 +193,14 @@ impl<'a> Tally<'a> {
     }
 }
 
-fn walk_callers<T, F>(
-    targets: &HashSet<String>,
-    owner_names: &HashSet<String>,
-    walk: Walk<'_>,
-    bloom: &crate::index::bloom::BloomFilterCache,
-    limits: Option<&HashMap<String, usize>>,
-    per_file: F,
-) -> Result<CallerWalk<T>, TilthError>
-where
-    T: Send,
-    F: Fn(Vec<(String, CallerMatch)>, Vec<(String, String)>) -> T + Sync,
-{
-    let tally = Tally::new(targets, limits);
-    let live = || tally.live(targets);
-    let (per_file, skipped_large) = walk_naming(live, walk, bloom, |path, parsed, live| {
-        let sites = call_sites(path, live, parsed);
-        let owners = owners_in_file(parsed, owner_names);
-        for (target, _) in &sites {
-            tally.add(target);
-        }
-        (!sites.is_empty() || !owners.is_empty()).then(|| per_file(sites, owners))
-    })?;
-    let retired = targets
-        .iter()
-        .filter(|t| tally.is_retired(t))
-        .cloned()
-        .collect();
-    Ok(CallerWalk {
-        per_file,
-        skipped_large,
-        retired,
-    })
-}
-
 /// What `per_file` gives of each code file `walk` visits whose text holds one
 /// of the words `live` gives at that time, in path order, and the files that
 /// hold one and are over `MAX_FILE_SIZE`, sorted. A file is parsed once. The
-/// walk ends when no word is live.
+/// walk ends when no word is live. `visit` is given every file it comes by.
 pub(super) fn walk_naming<'w, T, F>(
     live: impl Fn() -> Cow<'w, HashSet<String>> + Sync,
     walk: Walk<'_>,
+    visit: impl Fn(&Path) + Sync,
     bloom: &crate::index::bloom::BloomFilterCache,
     per_file: F,
 ) -> Result<(Vec<T>, Vec<PathBuf>), TilthError>
@@ -254,6 +217,7 @@ where
         let found = &found;
         let skipped_large = &skipped_large;
         let live = &live;
+        let visit = &visit;
         let per_file = &per_file;
 
         Box::new(move |entry| {
@@ -271,6 +235,7 @@ where
             }
 
             let path = entry.path();
+            visit(path);
 
             let words: Vec<&str> = live.iter().map(String::as_str).collect();
             if oversized_code_holding(path, &words) {
@@ -335,7 +300,7 @@ where
 
 /// The (name, owner) pair of each owned function or type of one of `names`
 /// that has a body in a parsed file.
-fn owners_in_file(parsed: &Parsed, names: &HashSet<String>) -> Vec<(String, String)> {
+pub(super) fn owners_in_file(parsed: &Parsed, names: &HashSet<String>) -> Vec<(String, String)> {
     let mut owners = Vec::new();
     let text = parsed.text().as_bytes();
     if !names
@@ -397,6 +362,16 @@ pub(super) fn call_sites(
     targets: &HashSet<String>,
     parsed: &Parsed,
 ) -> Vec<(String, CallerMatch)> {
+    let sites = call_sites_at(path, targets, parsed).into_iter();
+    sites.map(|(_, name, site)| (name, site)).collect()
+}
+
+/// [`call_sites`], each with the node of the name it calls.
+pub(super) fn call_sites_at<'t>(
+    path: &Path,
+    targets: &HashSet<String>,
+    parsed: &'t Parsed,
+) -> Vec<(tree_sitter::Node<'t>, String, CallerMatch)> {
     let (content, lang) = (parsed.text(), parsed.lang());
     let content_bytes = content.as_bytes();
     let lines: Vec<&str> = content.lines().collect();
@@ -472,6 +447,7 @@ pub(super) fn call_sites(
                 find_enclosing_function(cap.node, &lines, lang);
 
             callers.push((
+                cap.node,
                 matched_target,
                 CallerMatch {
                     path: path.to_path_buf(),
@@ -490,7 +466,7 @@ pub(super) fn call_sites(
     }
 
     // Stable, so two calls on one line keep the query's order.
-    callers.sort_by_key(|(_, m)| m.line);
+    callers.sort_by_key(|(.., m)| m.line);
     callers
 }
 
@@ -526,7 +502,7 @@ mod tests {
     use crate::canonical;
     use crate::search::scope::SymbolPath;
     use crate::search::walk::WalkConfig;
-    use std::collections::{BTreeMap, BTreeSet, HashMap};
+    use std::collections::{BTreeMap, HashMap};
 
     fn path(owner: Option<&str>, name: &str) -> SymbolPath {
         SymbolPath {
@@ -589,39 +565,6 @@ mod tests {
                 "<top-level>|<top-level> |<to",
             ]
         );
-    }
-
-    /// Each name maps to the types whose definitions of it a caller label
-    /// would name. A plain function of the same name adds no type, and
-    /// neither does a trait method declared without a body.
-    #[test]
-    fn the_caller_walk_lists_the_types_that_define_a_name() {
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::write(
-            dir.path().join("m.rs"),
-            "struct A;\nstruct B;\nimpl A { fn new() -> A { A } }\n\
-             impl B { fn new() -> B { B } fn only() {} }\nfn new() {}\nfn free() {}\n\
-             trait Run { fn only(&self); }\n",
-        )
-        .unwrap();
-        let bloom = crate::index::bloom::BloomFilterCache::new();
-        let names: HashSet<String> = ["new", "only", "free"].map(String::from).into();
-        let walk = find_callers_and_owners(
-            &names,
-            &names,
-            Walk::new(dir.path(), WalkConfig::default()),
-            &bloom,
-            |_, o| o,
-        )
-        .unwrap();
-        let mut owners: HashMap<String, BTreeSet<String>> = HashMap::new();
-        for (name, owner) in walk.per_file.into_iter().flatten() {
-            owners.entry(name).or_default().insert(owner);
-        }
-        let of = |n: &str| owners.get(n).map(|o| o.iter().cloned().collect::<Vec<_>>());
-        assert_eq!(of("new"), Some(vec!["A".to_string(), "B".to_string()]));
-        assert_eq!(of("only"), Some(vec!["B".to_string()]));
-        assert_eq!(of("free"), None);
     }
 
     /// The bloom pre-filter must never hide a file that holds a call site. A

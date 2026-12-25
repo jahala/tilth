@@ -324,9 +324,14 @@ pub(super) fn callers<'a>(mut answer: Callers<'a>, budget: u64) -> Callers<'a> {
         .collect();
     let keep = |part: &CallerPart<'a>, steps: &[Step]| match part {
         CallerPart::Sites(sites) => CallerPart::Sites(keep_sites(sites, steps, budget)),
-        CallerPart::NoSites { target, name } => CallerPart::NoSites {
+        CallerPart::NoSites {
+            target,
+            name,
+            elsewhere,
+        } => CallerPart::NoSites {
             target,
             name: name.clone(),
+            elsewhere: *elsewhere,
         },
     };
     answer.parts = cut(parts, &shapes, room, keep, len);

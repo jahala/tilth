@@ -2,7 +2,7 @@
 //! them, and reads what the answer shows, the source of each expanded
 //! caller and the second hop. `print::callers` writes it.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
@@ -16,9 +16,9 @@ use crate::search::locations::{self, Found};
 use crate::search::symbol::word_matcher;
 use crate::search::{print, Query, ShownBody};
 use crate::types::FileMatches;
-use tilth_core::program::callers::find_callers_and_owners;
+use tilth_core::program::callers::{find_callers, Lead, Sought};
 use tilth_core::program::scope;
-use tilth_core::{find_callers_batch, BloomFilterCache, Caller, CallerMatch, SymbolPath, Walk};
+use tilth_core::{BloomFilterCache, Caller, CallerMatch, SymbolPath, Walk};
 
 const MAX_MATCHES: usize = 10;
 /// Max unique caller functions to trace for 2nd hop. Above this = wide fan-out, skip.
@@ -40,6 +40,8 @@ struct TargetSites {
     named_owners: HashSet<Option<String>>,
     /// The first sites in `rank_callers` order.
     kept: Vec<CallerMatch>,
+    /// How many more calls their imports lead elsewhere.
+    elsewhere: usize,
 }
 
 impl TargetSites {
@@ -51,6 +53,17 @@ impl TargetSites {
             .iter()
             .any(|named| scope::matched_by_name(owner, named.as_deref()))
     }
+
+    /// Takes in the `other` sites, and keeps the first `keep` of both.
+    fn merge(&mut self, other: Self, keep: usize, scope: &Path, context: Option<&Path>) {
+        self.places.extend(other.places);
+        self.caller_names.extend(other.caller_names);
+        self.named_owners.extend(other.named_owners);
+        self.kept.extend(other.kept);
+        rank_callers(&mut self.kept, scope, context);
+        self.kept.truncate(keep);
+        self.elsewhere += other.elsewhere;
+    }
 }
 
 /// The call sites of each of `targets`, counted in full, with each target's
@@ -61,9 +74,10 @@ impl TargetSites {
 /// compares two sites of one file by line alone, so any site in the overall
 /// first `keep` is in its own file's first `keep`. The order is total across
 /// files, since it ends on path and line, so the result does not depend on
-/// the order files arrive in. Only `keep` sites per target are held at once,
-/// which keeps memory flat on a large tree: each site holds its file's text.
-/// Also returns the code files skipped for size that hold a target.
+/// the order files arrive in. Only `keep` sites per target and lead are held
+/// at once, which keeps memory flat on a large tree: each site holds its
+/// file's text. The sites of a lead that reaches no definition are counted
+/// alone. Also returns the code files skipped for size that hold a target.
 fn collect_sites(
     targets: &HashSet<String>,
     walk: Walk<'_>,
@@ -71,11 +85,17 @@ fn collect_sites(
     context: Option<&Path>,
     keep: usize,
 ) -> Result<(HashMap<String, TargetSites>, Vec<PathBuf>), Error> {
-    let merged: Mutex<HashMap<String, TargetSites>> = Mutex::new(HashMap::new());
-    let walked = find_callers_batch(targets, walk, bloom, None, |sites| {
-        let mut by_target: HashMap<String, TargetSites> = HashMap::new();
-        for (target, m) in sites {
-            let entry = by_target.entry(target).or_default();
+    let merged: Mutex<HashMap<(String, Lead), TargetSites>> = Mutex::new(HashMap::new());
+    let sought = Sought {
+        names: targets,
+        owners_of: &HashSet::new(),
+        limits: None,
+        defined_in: None,
+    };
+    let (walked, leads) = find_callers(sought, walk, bloom, |sites, _| {
+        let mut by_lead: HashMap<(String, Lead), TargetSites> = HashMap::new();
+        for (target, lead, m) in sites {
+            let entry = by_lead.entry((target, lead)).or_default();
             match entry.places.last_mut() {
                 Some(file) => file.lines.push(m.line),
                 None => entry.places.push(FileMatches {
@@ -96,23 +116,40 @@ fn collect_sites(
         let mut merged = merged
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        for (target, file) in by_target {
-            let entry = merged.entry(target).or_default();
-            entry.places.extend(file.places);
-            entry.caller_names.extend(file.caller_names);
-            entry.named_owners.extend(file.named_owners);
-            entry.kept.extend(file.kept);
-            rank_callers(&mut entry.kept, walk.scope, context);
-            entry.kept.truncate(keep);
+        for (lead, file) in by_lead {
+            let sites = merged.entry(lead).or_default();
+            sites.merge(file, keep, walk.scope, context);
         }
     })?;
-    let mut merged = merged
+    let merged = merged
         .into_inner()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    for found in merged.values_mut() {
-        found.places.sort_unstable_by(|a, b| a.path.cmp(&b.path));
+    let mut by_target: HashMap<String, TargetSites> = HashMap::new();
+    for ((target, lead), sites) in merged {
+        let sites = if leads.lead_away(&target, &lead) {
+            TargetSites {
+                elsewhere: FileMatches::total(&sites.places),
+                ..TargetSites::default()
+            }
+        } else {
+            sites
+        };
+        let found = by_target.entry(target).or_default();
+        found.merge(sites, keep, walk.scope, context);
     }
-    Ok((merged, walked.skipped_large))
+    for found in by_target.values_mut() {
+        found.places.sort_unstable_by(|a, b| a.path.cmp(&b.path));
+        // A file has a part of its own for each lead.
+        found.places.dedup_by(|next, file| {
+            let is_same = next.path == file.path;
+            if is_same {
+                file.lines.append(&mut next.lines);
+                file.lines.sort_unstable();
+            }
+            is_same
+        });
+    }
+    Ok((by_target, walked.skipped_large))
 }
 
 /// Scan the files `walk` visits for the literal `target` byte sequence.
@@ -194,7 +231,8 @@ pub(super) fn answer<'a>(
                 .iter()
                 .filter(|file| tilth_core::program::source::file_mentions(file, &[name]));
             let skipped: Vec<PathBuf> = holding.cloned().collect();
-            if let Some(sites) = by_target.get(name) {
+            let found = by_target.get(name);
+            if let Some(sites) = found.filter(|sites| !sites.kept.is_empty()) {
                 let bodies = bodies(&sites.kept, expand, &mut shown);
                 return part(target, sites, bodies, skipped, walk, bloom);
             }
@@ -205,7 +243,11 @@ pub(super) fn answer<'a>(
             } else {
                 Uncalled::Absent
             };
-            Ok(CallerPart::NoSites { target, name })
+            Ok(CallerPart::NoSites {
+                target,
+                name,
+                elsewhere: found.map_or(0, |sites| sites.elsewhere),
+            })
         })
         .collect::<Result<_, _>>()?;
     let found: Vec<Found> = targets
@@ -256,6 +298,7 @@ fn part<'a>(
         target,
         total: FileMatches::total(&found.places),
         by_name: found.matched_by_name(target),
+        elsewhere: found.elsewhere,
         marker: word_matcher(target, called_name(target))?,
         sites,
         locations: None,
@@ -309,26 +352,48 @@ pub(super) fn called_name(target: &str) -> &str {
     scope::split_qualified(target).1
 }
 
-/// The line that says a count of `name`'s call sites holds calls that may
-/// be of another owner's definition of the name (see
-/// `scope::matched_by_name`). Caller search and grok print it the same way.
-pub(crate) fn matched_by_name_note(name: &str) -> String {
-    format!("> Calls are matched by the name `{name}`; what each is called on is not checked.")
-}
-
 /// One file's part of the second hop. Which method names several types
 /// define is known only once the walk ends, so a file keeps what either
 /// answer needs: the first call of each name by each function, and its
 /// call sites per name.
 struct Hop2File {
     path: PathBuf,
-    /// (name called, caller, line) for the first call of each name by each
-    /// caller, in line order.
-    firsts: Vec<(String, Caller, u32)>,
-    /// Call sites of each name.
-    sites: HashMap<String, usize>,
+    /// (name called, its lead, caller, line) for the first call of each name
+    /// and lead by each caller, in line order.
+    firsts: Vec<(String, Lead, Caller, u32)>,
+    /// Call sites of each name and lead.
+    sites: HashMap<(String, Lead), usize>,
     /// (name, owner) for each owned definition of a method name.
     owners: Vec<(String, String)>,
+}
+
+impl Hop2File {
+    /// The part of the file `sites` are in, without those at `hop1`.
+    fn new(
+        sites: Vec<(String, Lead, CallerMatch)>,
+        owners: Vec<(String, String)>,
+        hop1: &HashSet<(PathBuf, u32)>,
+    ) -> Self {
+        let first = sites.first();
+        let mut file = Self {
+            path: first.map(|(.., m)| m.path.clone()).unwrap_or_default(),
+            firsts: Vec::new(),
+            sites: HashMap::new(),
+            owners,
+        };
+        let mut seen: HashSet<(String, Lead, Caller)> = HashSet::new();
+        for (via, lead, m) in sites {
+            if hop1.contains(&(m.path.clone(), m.line)) {
+                continue;
+            }
+            let led = (via.clone(), lead.clone());
+            *file.sites.entry(led).or_default() += 1;
+            if seen.insert((via.clone(), lead.clone(), m.caller.clone())) {
+                file.firsts.push((via, lead, m.caller, m.line));
+            }
+        }
+        file
+    }
 }
 
 /// The second hop: the functions that call the target's callers, found by
@@ -367,34 +432,15 @@ fn impact(
         }
     }
 
-    let walked = find_callers_and_owners(
-        &hop2_targets,
-        &method_names,
-        walk,
-        bloom,
-        |sites, owners| {
-            let mut file = Hop2File {
-                path: sites
-                    .first()
-                    .map(|(_, m)| m.path.clone())
-                    .unwrap_or_default(),
-                firsts: Vec::new(),
-                sites: HashMap::new(),
-                owners,
-            };
-            let mut seen: HashSet<(String, Caller)> = HashSet::new();
-            for (via, m) in sites {
-                if hop1_locations.contains(&(m.path.clone(), m.line)) {
-                    continue;
-                }
-                *file.sites.entry(via.clone()).or_default() += 1;
-                if seen.insert((via.clone(), m.caller.clone())) {
-                    file.firsts.push((via, m.caller, m.line));
-                }
-            }
-            file
-        },
-    )
+    let sought = Sought {
+        names: &hop2_targets,
+        owners_of: &method_names,
+        limits: None,
+        defined_in: None,
+    };
+    let (walked, leads) = find_callers(sought, walk, bloom, |sites, owners| {
+        Hop2File::new(sites, owners, &hop1_locations)
+    })
     .ok()?;
 
     let ambiguous = ambiguous(&walked.per_file);
@@ -407,17 +453,21 @@ fn impact(
     let mut listed: Vec<Reached> = Vec::new();
     let mut unattributed: HashMap<&str, usize> = HashMap::new();
     let mut method_calls_by_name = false;
+    let mut elsewhere: BTreeMap<String, usize> = BTreeMap::new();
     for file in &walked.per_file {
-        for (via, &n) in &file.sites {
-            if ambiguous.contains_key(via.as_str()) {
+        for ((via, lead), &n) in &file.sites {
+            if leads.lead_away(via, lead) {
+                *elsewhere.entry(via.clone()).or_default() += n;
+            } else if ambiguous.contains_key(via.as_str()) {
                 *unattributed.entry(via).or_default() += n;
             } else {
                 method_calls_by_name |= method_names.contains(via);
             }
         }
         let mut functions: HashSet<&Caller> = HashSet::new();
-        for (via, function, line) in &file.firsts {
-            if !ambiguous.contains_key(via.as_str()) && functions.insert(function) {
+        for (via, lead, function, line) in &file.firsts {
+            let is_affected = !ambiguous.contains_key(via.as_str()) && !leads.lead_away(via, lead);
+            if is_affected && functions.insert(function) {
                 listed.push(Reached {
                     function: function.clone(),
                     path: file.path.clone(),
@@ -428,7 +478,7 @@ fn impact(
         }
         unique_total += functions.len();
     }
-    if unique_total == 0 && unattributed.is_empty() {
+    if unique_total == 0 && unattributed.is_empty() && elsewhere.is_empty() {
         return None;
     }
     listed.sort_by(|a, b| {
@@ -456,6 +506,7 @@ fn impact(
         affected: caller_names.len() + unique_total,
         at_least: !walked.skipped_large.is_empty(),
         method_calls_by_name,
+        elsewhere,
     })
 }
 
@@ -507,6 +558,7 @@ fn path_depth(path: &Path, scope: &Path) -> usize {
 mod tests {
     use super::*;
     use crate::budget::DEFAULT_BUDGET;
+    use crate::format::{calls_by_name_note, elsewhere_note};
     use crate::search::{window, Door, Find, Names};
     use std::fmt::Write as _;
     use tilth_core::program::cache::OutlineCache;
@@ -986,7 +1038,7 @@ mod tests {
                 out.contains("engine.go:8 [caller: Engine.ServeHTTP]"),
                 "{out}"
             );
-            assert!(out.contains("matched by the name `handle`"), "{out}");
+            assert!(out.contains(&calls_by_name_note("handle")), "{out}");
         }
         let multi = callers_of(
             "Engine.handle,ServeHTTP",
@@ -1018,7 +1070,7 @@ mod tests {
              pub fn go() {\n    Engine::helper();\n}\n",
         )
         .unwrap();
-        let note = matched_by_name_note("helper");
+        let note = calls_by_name_note("helper");
         for (target, by_name) in [("Engine::helper", false), ("Other.helper", true)] {
             let out = callers_of(
                 target,
@@ -1062,7 +1114,7 @@ mod tests {
         assert!(out.contains("[caller: Cache.get]"), "{out}");
         assert!(out.contains("lookup"), "{out}");
         assert!(
-            out.contains("2 functions affected across 2 hops (method calls matched by name)"),
+            out.contains("2 functions affected across 2 hops (method calls by name)"),
             "{out}"
         );
 
@@ -1082,5 +1134,81 @@ mod tests {
             out.contains("2 functions affected across 2 hops.\n"),
             "{out}"
         );
+    }
+
+    /// The callers of a project's own `Error`: a test file calls the
+    /// `Error` of the package it imports, which the answer leaves out and
+    /// counts, whether or not a caller is left.
+    #[test]
+    fn a_caller_search_leaves_out_and_counts_the_calls_an_import_leads_elsewhere() {
+        let dir = tempfile::tempdir().unwrap();
+        let write = |file: &str, text: &str| std::fs::write(dir.path().join(file), text).unwrap();
+        write("go.mod", "module example.com/gin\n");
+        write(
+            "errors.go",
+            "package gin\n\nfunc Error() string { return \"\" }\n",
+        );
+        write(
+            "errors_test.go",
+            "package gin\n\nimport \"github.com/a/require\"\n\n\
+             func TestError(t *testing.T) {\n\trequire.Error(t)\n\trequire.Error(t)\n}\n",
+        );
+        let callers = || {
+            callers_of(
+                "Error",
+                Walk::new(dir.path(), WalkConfig::default()),
+                0,
+                false,
+            )
+        };
+        let note = elsewhere_note(2, ["Error"]).unwrap();
+        let out = callers();
+        assert!(out.contains(&note), "{out}");
+        assert!(!out.contains("errors_test.go"), "{out}");
+
+        write("use.go", "package gin\n\nfunc use() { Error() }\n");
+        let out = callers();
+        assert!(out.contains(&format!("— 1 call site\n{note}\n")), "{out}");
+        assert!(!out.contains("errors_test.go"), "{out}");
+    }
+
+    /// The second hop takes the callers of `New`, a caller of the target,
+    /// and `errors.New()` is none of them.
+    #[test]
+    fn a_second_hop_leaves_out_and_counts_the_calls_an_import_leads_elsewhere() {
+        let dir = tempfile::tempdir().unwrap();
+        let write = |file: &str, text: &str| std::fs::write(dir.path().join(file), text).unwrap();
+        write("go.mod", "module example.com/gin\n");
+        write(
+            "gin.go",
+            "package gin\n\nfunc setup() {}\n\nfunc New() { setup() }\n\nfunc Default() { New() }\n",
+        );
+        write(
+            "fail.go",
+            "package gin\n\nimport \"errors\"\n\nfunc fail() error { return errors.New(\"x\") }\n",
+        );
+        let out = callers_of(
+            "setup",
+            Walk::new(dir.path(), WalkConfig::default()),
+            0,
+            false,
+        );
+        assert!(out.contains("2 functions affected across 2 hops."), "{out}");
+        assert!(out.contains(&elsewhere_note(1, ["New"]).unwrap()), "{out}");
+        assert!(!out.contains("fail.go"), "{out}");
+
+        // They are counted when no call is left too.
+        write(
+            "gin.go",
+            "package gin\n\nfunc setup() {}\n\nfunc New() { setup() }\n",
+        );
+        let out = callers_of(
+            "setup",
+            Walk::new(dir.path(), WalkConfig::default()),
+            0,
+            false,
+        );
+        assert!(out.contains("1 function affected across 2 hops."), "{out}");
+        assert!(out.contains(&elsewhere_note(1, ["New"]).unwrap()), "{out}");
     }
 }

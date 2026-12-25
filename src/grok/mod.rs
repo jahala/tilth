@@ -7,19 +7,20 @@
 mod fit;
 pub(crate) mod print;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 use tilth_core::program::callees::{resolve_callees, ResolvedCallee};
+use tilth_core::program::callers::{find_callers, Lead, Sought};
 use tilth_core::program::lang::outline_language;
 use tilth_core::program::scope::decorated_definition_line;
 use tilth_core::program::spec::OutlineWords;
 use tilth_core::program::table::spec;
 use tilth_core::program::{canonical, scope, shown};
 use tilth_core::{
-    detect_file_type, find_callers_batch, is_test_file, outline_entries, BloomFilterCache, Caller,
-    CallerMatch, FileType, Lang, OutlineEntry, OutlineKind, Parsed, Walk, WalkConfig,
+    detect_file_type, is_test_file, outline_entries, BloomFilterCache, Caller, CallerMatch,
+    FileType, Lang, OutlineEntry, OutlineKind, Parsed, Walk, WalkConfig,
 };
 
 use crate::config::Config;
@@ -566,6 +567,9 @@ pub(crate) struct Answer {
     /// The tests were matched by the target's name in the same way as its
     /// callers (see `callers_matched_by_name`).
     pub tests_matched_by_name: bool,
+    /// How many more calls of the target's name the imports of their files
+    /// lead to another definition of it.
+    pub calls_elsewhere: usize,
     /// When the target is a thin wrapper (small body delegating to exactly one
     /// internal callee with no external callees), this holds that callee and
     /// its body. `None` otherwise.
@@ -603,7 +607,7 @@ fn gather(
     let mut callees = parsed.as_ref().map_or_else(Callees::default, |parsed| {
         callees_of(&target, &canonical_target, parsed, bloom)
     });
-    let (Calls { callers, tests }, skipped_large) = find_calls(
+    let (calls, skipped_large) = find_calls(
         &target,
         &canonical_target,
         parsed.as_ref(),
@@ -611,6 +615,11 @@ fn gather(
         bloom,
         caps,
     )?;
+    let Calls {
+        callers,
+        tests,
+        elsewhere,
+    } = calls;
     let mut siblings = parsed.as_ref().map_or_else(Vec::new, |parsed| {
         collect_siblings(
             &outline_entries(parsed),
@@ -650,6 +659,7 @@ fn gather(
         total_siblings,
         total_tests: tests.total,
         tests_matched_by_name: tests.matched_by_name,
+        calls_elsewhere: elsewhere,
         tests: tests
             .kept
             .into_iter()
@@ -728,6 +738,17 @@ fn delegate_body(
 struct Calls {
     callers: CallSites,
     tests: CallSites,
+    /// How many more their imports lead elsewhere.
+    elsewhere: usize,
+}
+
+impl Calls {
+    /// Take in what else calls it.
+    fn merge(&mut self, other: Self, caps: GrokCaps) {
+        self.callers.merge(other.callers, caps.max_callers);
+        self.tests.merge(other.tests, caps.max_tests);
+        self.elsewhere += other.elsewhere;
+    }
 }
 
 /// Find what calls the target, in one walk, and the files of
@@ -746,14 +767,20 @@ fn find_calls(
     let holder = parsed.and_then(|parsed| {
         scope::definition_holder_at(parsed, &target.path, target.start_line, &target.name)
     });
-    let symbols = HashSet::from([target.name.clone()]);
-    let found = Mutex::new(Calls::default());
-    let walked = find_callers_batch(&symbols, walk, bloom, None, |sites| {
-        let mut file = Calls::default();
-        for (_, site) in sites {
+    let sought = Sought {
+        names: &HashSet::from([target.name.clone()]),
+        owners_of: &HashSet::new(),
+        limits: None,
+        defined_in: parsed.map(|parsed| (canonical_target, parsed)),
+    };
+    let found: Mutex<HashMap<Lead, Calls>> = Mutex::new(HashMap::new());
+    let (walked, leads) = find_callers(sought, walk, bloom, |sites, _| {
+        let mut by_lead: HashMap<Lead, Calls> = HashMap::new();
+        for (_, lead, site) in sites {
             if is_recursive_call_site(&site, canonical_target, target) {
                 continue;
             }
+            let file = by_lead.entry(lead).or_default();
             let by_name = holder
                 .as_ref()
                 .is_some_and(|h| h.matched_by_name(site.named_owner()));
@@ -763,11 +790,19 @@ fn find_calls(
                 file.callers.add(site, by_name, caps.max_callers);
             }
         }
-        let mut all = found.lock().unwrap_or_else(PoisonError::into_inner);
-        all.callers.merge(file.callers, caps.max_callers);
-        all.tests.merge(file.tests, caps.max_tests);
+        let mut found = found.lock().unwrap_or_else(PoisonError::into_inner);
+        for (lead, file) in by_lead {
+            found.entry(lead).or_default().merge(file, caps);
+        }
     })?;
-    let calls = found.into_inner().unwrap_or_else(PoisonError::into_inner);
+    let mut calls = Calls::default();
+    for (lead, found) in found.into_inner().unwrap_or_else(PoisonError::into_inner) {
+        if leads.lead_away(&target.name, &lead) {
+            calls.elsewhere += found.callers.total + found.tests.total;
+        } else {
+            calls.merge(found, caps);
+        }
+    }
     Ok((calls, walked.skipped_large))
 }
 
@@ -795,7 +830,7 @@ impl CallSites {
         self.total += 1;
     }
 
-    /// Take in the sites of one more file.
+    /// Take in other sites, none of a file and lead it holds.
     fn merge(&mut self, file: Self, cap: usize) {
         self.total += file.total;
         self.matched_by_name |= file.matched_by_name;
@@ -892,6 +927,7 @@ fn collect_siblings(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::format::{calls_by_name_note, elsewhere_note};
     use std::fmt::Write as _;
     use std::io::Write;
     use tilth_core::program::fixtures::UNREAD_THEIRS_FIXTURE;
@@ -1446,7 +1482,7 @@ mod tests {
     fn print_notes_callers_matched_by_name() {
         let tmp = tempfile::tempdir().unwrap();
         fx_c(tmp.path());
-        let note = "> Calls are matched by the name `run`; what each is called on is not checked.";
+        let note = calls_by_name_note("run");
         let out = whole(&grok_fx_c(tmp.path(), "Engine::run"), tmp.path());
         assert!(
             out.contains(&format!("## callers (2)\n{note}\n  src/engine.rs\n")),
@@ -1454,7 +1490,7 @@ mod tests {
         );
         let out = whole(&grok_fx_c(tmp.path(), "step"), tmp.path());
         assert!(out.contains("## callers (1)\n  src/engine.rs\n"), "{out}");
-        assert!(!out.contains("matched by the name"), "{out}");
+        assert!(!out.contains("By name:"), "{out}");
     }
 
     /// The issue's fixture: `Engine` and `Other` both define `run`, and the
@@ -1497,27 +1533,27 @@ mod tests {
     fn print_notes_tests_matched_by_name() {
         let tmp = tempfile::tempdir().unwrap();
         engine_and_other_tests(tmp.path());
-        let note = "> Calls are matched by the name `run`; what each is called on is not checked.";
+        let note = calls_by_name_note("run");
         let out = whole(&grok_fx_c(tmp.path(), "Engine::run"), tmp.path());
         assert!(out.contains(&format!("## tests (1)\n{note}\nt ")), "{out}");
         let out = whole(&grok_fx_c(tmp.path(), "step"), tmp.path());
         assert!(out.contains("## tests (1)\ns "), "{out}");
-        assert!(!out.contains("matched by the name"), "{out}");
+        assert!(!out.contains("By name:"), "{out}");
     }
 
     /// A top-level function is called by its bare name or through its
-    /// module. `errors.New("x")` names another package's `New`, so a count
-    /// that holds it says it was matched by name; `m.Make()` from another
-    /// package names this one by its package clause, though neither the
-    /// file nor its directory is called `m`.
+    /// module. A count that holds `c.New()`, a call on a value, says it was
+    /// matched by name; `m.Make()` from another package names this one by
+    /// its package clause, though neither the file nor its directory is
+    /// called `m`.
     #[test]
     fn grok_says_when_a_top_level_functions_callers_were_matched_by_name() {
         let tmp = tempfile::tempdir().unwrap();
         write_fixture(
             tmp.path(),
             "lib/core.go",
-            "package m\n\nimport \"errors\"\n\nfunc New() int { return 1 }\n\n\
-             func use() error { return errors.New(\"x\") }\n\nfunc Make() int { return 2 }\n",
+            "package m\n\nfunc New() int { return 1 }\n\n\
+             func use(c Maker) int { return c.New() }\n\nfunc Make() int { return 2 }\n",
         );
         write_fixture(
             tmp.path(),
@@ -1537,6 +1573,47 @@ mod tests {
                 "{spec}"
             );
         }
+    }
+
+    /// `errors.New()` and `require.New()` call the `New` of the package their
+    /// file imports, so the target's lists hold neither and one line counts
+    /// both. `m.New()` is imported too, and is the target.
+    #[test]
+    fn grok_leaves_out_and_counts_the_calls_an_import_leads_elsewhere() {
+        let tmp = tempfile::tempdir().unwrap();
+        write_fixture(tmp.path(), "go.mod", "module example.com/demo\n");
+        write_fixture(
+            tmp.path(),
+            "m/core.go",
+            "package m\n\nimport \"errors\"\n\nfunc New() int { return 1 }\n\n\
+             func use() error { return errors.New(\"x\") }\n",
+        );
+        write_fixture(
+            tmp.path(),
+            "app/main.go",
+            "package main\n\nimport \"example.com/demo/m\"\n\nfunc main() { _ = m.New() }\n",
+        );
+        write_fixture(
+            tmp.path(),
+            "m/core_test.go",
+            "package m\n\nimport \"github.com/a/require\"\n\n\
+             func TestNew(t *testing.T) { require.New(t); New() }\n",
+        );
+        let result = grok_fx_c(tmp.path(), "New");
+        assert_eq!(
+            (result.total_callers, result.callers_matched_by_name),
+            (1, false)
+        );
+        assert_eq!(
+            (result.total_tests, result.tests_matched_by_name),
+            (1, false)
+        );
+        let out = whole(&result, tmp.path());
+        let note = elsewhere_note(2, ["New"]).unwrap();
+        assert!(
+            out.contains(&format!("## callers (1)\n{note}\n  app/main.go\n")),
+            "{out}"
+        );
     }
 
     /// Many callers in test files fill the tests section; the callers section

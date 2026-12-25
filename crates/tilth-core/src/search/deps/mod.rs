@@ -471,6 +471,7 @@ fn callers_of(
     let (found, mut skipped) = walk_naming(
         || Cow::Borrowed(&words),
         walk,
+        |_| {},
         bloom,
         |path, parsed, _| {
             let importer = importer_of.get(path).copied();

@@ -7,7 +7,7 @@ use tree_sitter::Node;
 
 use crate::lang::import_rules::{
     module_by_directory, source_by_shape, text, unquote, Binding, CommonJsExport, Import,
-    ImportRules, ReExports, Reference, Resolver, Statements, Takes, Target,
+    ImportRules, Origin, Outside, ReExports, Reference, Resolver, Statements, Takes, Target,
 };
 use crate::manifests::Manifests;
 
@@ -29,6 +29,19 @@ pub(crate) const IMPORTS: ImportRules = ImportRules {
     resolver: Some(Resolver {
         target,
         reached_by_import: |_, _| true,
+        outside: Some(Outside {
+            // A package of the workspace, or what a compiler's settings name,
+            // is spelled as a package from outside is.
+            origin: |source, _, _| {
+                if source.starts_with("node:") {
+                    Origin::Language
+                } else {
+                    Origin::Unknown
+                }
+            },
+            held_at: |_, _| Vec::new(),
+            is_value: true,
+        }),
     }),
     module_name,
     package: None,

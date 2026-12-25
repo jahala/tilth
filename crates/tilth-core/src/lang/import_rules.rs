@@ -153,6 +153,33 @@ pub(crate) struct Resolver {
     pub(crate) target: fn(&Reference, &Path, &Manifests) -> Option<Target>,
     /// Whether what uses the file of the language at this path imports it.
     pub(crate) reached_by_import: fn(&Path, &Manifests) -> bool,
+    /// How an import that `target` finds nothing for is told to lead out of
+    /// the project. `None` for a language where nothing tells it.
+    pub(crate) outside: Option<Outside>,
+}
+
+/// How a language tells an import of another project's code from one of the
+/// project's own that no file was found for.
+pub(crate) struct Outside {
+    /// Whose the module is that an import in the file at this path names.
+    pub(crate) origin: fn(&str, &Path, &Manifests) -> Origin,
+    /// The modules that the file at this path, one of any kind, shows the
+    /// project to hold, as `Origin::Package` names them.
+    pub(crate) held_at: fn(&Path, &Manifests) -> Vec<String>,
+    /// A module is a value, which a name that no import binds can hold.
+    pub(crate) is_value: bool,
+}
+
+/// Whose the module is that an import names.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Origin {
+    /// It may be the project's own.
+    Unknown,
+    /// It comes with the language.
+    Language,
+    /// Another project's, unless a file shows the project to hold this module
+    /// or one around it, whose name goes on with a `/`.
+    Package(String),
 }
 
 /// What a reference names on disk.
@@ -218,7 +245,7 @@ impl Import {
 }
 
 /// A name an import binds in the importing file, and what it stands for.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Binding {
     /// `name` stands for what the import's source names: a module
     /// (`import json`, Go's `import "a/b"`, `import * as m from "m"`), or
@@ -312,6 +339,26 @@ impl Reference {
             Self::Import { import, .. } => Some(import),
             Self::Mod(_) => None,
         }
+    }
+
+    /// The names it binds in the file.
+    pub(crate) fn bound(&self) -> impl Iterator<Item = &str> {
+        let (bindings, module) = match self {
+            Self::Import { import, .. } => (import.bindings.as_slice(), None),
+            Self::Mod(module) => (&[][..], Some(module.name.as_str())),
+        };
+        let names = bindings.iter().filter_map(|binding| match binding {
+            Binding::Source { name } | Binding::Member { name, .. } => Some(name.as_str()),
+            Binding::Glob => None,
+        });
+        names.chain(module)
+    }
+
+    /// Whether it takes every name of the module around an inline one, which
+    /// is in the same file: Rust's `mod tests { use super::*; }`.
+    pub(crate) fn takes_all_around(&self) -> bool {
+        matches!(self, Self::Import { import, within, .. }
+            if !within.is_empty() && import.source == "super::*")
     }
 
     /// The 1-based first and last lines of the statement or declaration.

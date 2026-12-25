@@ -2,6 +2,7 @@
 //! caller search, read from the disk for the hits a search found, which
 //! `fit` cuts to a budget and `print` writes without reading anything.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -293,7 +294,12 @@ pub(super) struct Callers<'a> {
 )]
 pub(super) enum CallerPart<'a> {
     Sites(CallSites<'a>),
-    NoSites { target: &'a str, name: Uncalled },
+    NoSites {
+        target: &'a str,
+        name: Uncalled,
+        /// As [`CallSites::elsewhere`].
+        elsewhere: usize,
+    },
 }
 
 /// Where the name of a target with no call site appears.
@@ -315,6 +321,9 @@ pub(super) struct CallSites<'a> {
     pub total: usize,
     /// Whether a site may call another owner's definition of the name.
     pub by_name: bool,
+    /// How many more calls of the name the imports of their files lead to
+    /// another definition of it.
+    pub elsewhere: usize,
     /// The called name as a word, which places a long line's window.
     pub marker: RegexMatcher,
     /// The first sites in rank order.
@@ -378,6 +387,9 @@ pub(super) struct Impact {
     pub at_least: bool,
     /// Whether a method call was traced by the method's name alone.
     pub method_calls_by_name: bool,
+    /// How many more calls of each name the imports of their files lead to
+    /// another definition of it.
+    pub elsewhere: BTreeMap<String, usize>,
 }
 
 /// A function the second hop reaches, and where it calls `via`.

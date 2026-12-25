@@ -65,39 +65,44 @@ fn only_imports(references: Vec<Reference>) -> Vec<Import> {
 /// Every module `parsed` names, in source order: its imports, as
 /// [`extract_imports`] reads them, and in Rust its `mod` declarations.
 pub(crate) fn references(parsed: &Parsed) -> Vec<Reference> {
-    references_in_tree(parsed.root(), parsed.text(), parsed.lang())
+    let statements = statements(parsed).into_iter();
+    statements.flat_map(|(_, references)| references).collect()
 }
 
-/// [`references`] under `root`, a node of a tree parsed from `content`.
-fn references_in_tree(root: tree_sitter::Node, content: &str, lang: Lang) -> Vec<Reference> {
-    let mut out = Vec::new();
-    match spec(lang).imports.statements {
-        Statements::None => {}
-        Statements::Tree {
-            query,
-            max_depth,
-            read,
-            ..
-        } => {
-            let grammar = outline_language(lang);
-            if let Some(query) = grammar.and_then(|grammar| compiled_query(&grammar, query)) {
-                let mut cursor = tree_sitter::QueryCursor::new();
-                cursor.set_max_start_depth(max_depth);
-                let mut matches = cursor.matches(query, root, content.as_bytes());
-                while let Some(found) = matches.next() {
-                    for capture in found.captures() {
-                        read(capture.node, content, &mut out);
-                    }
-                }
-            }
+/// The node of each statement or declaration of `parsed` that names modules,
+/// with those it names, in source order.
+pub(crate) fn statements(parsed: &Parsed) -> Vec<(tree_sitter::Node<'_>, Vec<Reference>)> {
+    let (text, lang) = (parsed.text(), parsed.lang());
+    let Statements::Tree {
+        query,
+        max_depth,
+        read,
+        ..
+    } = spec(lang).imports.statements
+    else {
+        return Vec::new();
+    };
+    let grammar = outline_language(lang);
+    let Some(query) = grammar.and_then(|grammar| compiled_query(&grammar, query)) else {
+        return Vec::new();
+    };
+    let mut cursor = tree_sitter::QueryCursor::new();
+    cursor.set_max_start_depth(max_depth);
+    let mut matches = cursor.matches(query, parsed.root(), text.as_bytes());
+    let mut statements = Vec::new();
+    while let Some(found) = matches.next() {
+        for capture in found.captures() {
+            let mut named = Vec::new();
+            read(capture.node, text, &mut named);
+            // A statement that does not spell its module out names none.
+            named.retain(|reference| match reference {
+                Reference::Import { import, .. } => !import.source.is_empty(),
+                Reference::Mod(_) => true,
+            });
+            statements.push((capture.node, named));
         }
     }
-    // A statement that does not spell its module out names none.
-    out.retain(|reference| match reference {
-        Reference::Import { import, .. } => !import.source.is_empty(),
-        Reference::Mod(_) => true,
-    });
-    out
+    statements
 }
 
 /// What the path of `lang` that starts at `node`, a word of the language's own,

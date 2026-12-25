@@ -6,7 +6,7 @@ use std::path::Path;
 
 use super::Answer;
 use crate::fit::{counted, left_out, longest};
-use crate::format::{and_more, capped_list, noun, rel, rel_unit, skipped_files_note};
+use crate::format::{and_more, by_name_note, capped_list, noun, rel, rel_unit, skipped_files_note};
 use crate::scope::Fallback;
 use crate::types::Skip;
 use tilth_core::program::deps::MAX_EXPORTED_SYMBOLS;
@@ -164,11 +164,12 @@ impl<'a> Page<'a> {
         if !by_name.is_empty() {
             let _ = write!(
                 head,
-                ", {} of them by name only\n\
-                 > By name: the file uses a name the target defines, but no import of the target \
-                 binds it or the name it is reached through, so it may be another definition of \
-                 the name.",
-                by_name.len()
+                ", {} of them by name only\n{}",
+                by_name.len(),
+                by_name_note(
+                    "the file uses a name the target defines, but no import of the target \
+                     binds it or the name it is reached through"
+                )
             );
         }
         let is_code = matches!(

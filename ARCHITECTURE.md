@@ -113,6 +113,8 @@ crates/tilth-core/src/
 │   │                    the names in a file mean of the target; taken.rs:
 │   │                    what a file takes from what it imports, asked by
 │   │                    callees too
+│   ├── leads.rs         find_callers: call sites of N symbols, each with
+│   │                    where the imports of its file lead it
 │   ├── bloom_walk.rs    Shared walker preamble (size gating, mtime,
 │   │                    bloom filter) factored out of callers/callees
 │   ├── siblings.rs      resolve_siblings: the parent's members a
@@ -145,7 +147,8 @@ crates/tilth-core/src/
 │   │                    whether it holds members;
 │   │                    Reader, who asks
 │   ├── import_rules.rs  ImportRules, how a language's files name other
-│   │                    modules, share a package and pass names on; Import and the other data its reader
+│   │                    modules, share a package and pass names on, and which
+│   │                    imports leave the project; Import and the other data its reader
 │   │                    gives; the node helpers the readers share
 │   ├── detection.rs     Generated / minified detection
 │   └── treesitter.rs    extract_definition_name, the kinds that wrap
@@ -333,8 +336,9 @@ pieces come first, then `spec`, which is made of them, then the languages,
 then `table`. So no language's file can ask the table, and none reads
 another's rules but those that share a family: C++ reads C's, Kotlin
 Java's, TypeScript and TSX JavaScript's. In `search` (`SEARCH`) `callers`
-builds on `scope` and the walk, `deps` on `callers`, and `callees` on the
-part of `deps` that says what a file takes from its imports.
+builds on `scope` and the walk, `deps` on `callers`, `callees` on the
+part of `deps` that says what a file takes from its imports, and `leads` on
+all of them.
 
 The test reads each module's production code through its syntax tree,
 `use` lines and paths alike. It fails with the file, the line and the
@@ -1025,9 +1029,11 @@ machinery:
 
 - **Callers** (`callers.rs`, both crates). `find_callers_batch`
   (`tilth-core`) is the single tree-sitter walk that resolves call sites for any number of target
-  symbols (1 to N) — `callers::answer` calls it once with every
-  target of the query, and the deps / blast / 2nd-hop paths with
-  their own set. The walk runs to the end
+  symbols (1 to N). `find_callers` (`leads.rs`) is the same walk, and says
+  of each site where the imports of its file lead it (see Leads):
+  `callers::answer` calls it once with every
+  target of the query, and grok, the write's blast radius and the 2nd hop
+  with their own set. The walk runs to the end
   unless the caller passes `limits`, a number of call sites per target;
   only the two blast paths do (see Blast). A target that reaches its limit is retired: the walk stops
   looking for it, goes on for the others, and ends once every target is
@@ -1058,13 +1064,14 @@ machinery:
   `scope::matched_by_name` says whether its syntax leaves its owner
   open; `self`, `Self`, `this` and `cls` name the owner of the function
   the call sits in. When some site of a qualified target does, the
-  header says what each call is called on is not checked. grok and the
+  header says `By name:`, and that what each call is called on is not
+  checked. grok and the
   blast radius apply the same rule with the holder of the definition
   they resolved (`scope::definition_holder_at`): a member's owner, or
   else the names of a top-level definition's module
   (`scope::module_names`: the file's stem, its directory, a Go package
   clause). A top-level definition is called for certain by its bare name
-  or through its module, so `errors.New()` leaves a `New` of package `m`
+  or through its module, so `c.New()` leaves a `New` of package `m`
   open and `m.New()` does not. grok judges its callers and its tests
   apart, and notes each section. The 2nd hop looks for the bare names of
   these labels. It leaves out a caller that is a variable, which nothing
@@ -1073,12 +1080,12 @@ machinery:
   call is followed, as in `const send = () => target()`. A call names a
   method without its type, so a method name that more than one type defines
   cannot be traced by name;
-  `find_callers_and_owners` finds the sites and those types in one walk
+  `find_callers` finds the sites and those types in one walk
   and one parse. Its sites are counted on one line
   (`__init__: 21 call sites, not attributed (52 types define it)`) and
   left out of the functions affected. When one type defines it, its
-  sites are counted, and the affected total says method calls were
-  matched by name. When the walk returns empty, a small
+  sites are counted, and the affected total ends in `(method calls by
+  name)`. When the walk returns empty, a small
   `target_seen_in_scope` helper in the binary does a literal scan so
   `no_callers_message` can distinguish typo from "real symbol with no
   direct callers" (indirect dispatch, dead code, framework
@@ -1087,6 +1094,31 @@ machinery:
   and the text search that reads the file, and none of those causes. The
   second hop's total says `at least` when its walk skipped a file that
   holds a caller's name.
+- **Leads** (`leads.rs`, `tilth-core`). A call is found by the name it
+  calls, and `errors.New()` is no call of the project's `New` when the file
+  imports the `errors` of Go's own library. One rule leaves such a call out
+  of the callers, the tests, a write's blast radius and the second hop: an
+  import of the file binds the first name the call is written through, and
+  what it names is neither what is looked for nor anything that can lead to
+  it. `Lead` is what the file says of a site: `Open`, `Outside` the project,
+  or, where one file's definition is looked for (grok, a write), to
+  `Another` file that defines the name, by the rule deps and callees ask
+  (`User::reached`). The language's `Outside` says whose module an import
+  names that no file was found for: its own library's, or a package that
+  the manifests or the walk do not show the project to hold (a folder under
+  `vendor`, a `replace`d module, a workspace member). Go, Rust, Python and
+  JavaScript's `node:` modules can say so; in any other language each call
+  stays.
+  - A name the file binds again, as a variable, a parameter or a receiver
+    does, or that an import of every name can give, leaves the call open.
+    So does a member of an imported value, which can be of any type.
+  - Code of the project can give another project's type or module the name:
+    a trait's function (`PathBuf::from_engine()`), or a member that is set
+    (`flag.Usage = Usage`). `Openings` collects these on the same walk, so
+    whether a lead rules a call out is asked when it ends
+    (`Leads::lead_away`). A name the walk stopped looking for, one the
+    project does not define, or a file too large to read keeps the calls.
+  - What is left out is counted in one line (`format::elsewhere_note`).
 - **Callees** (`callees.rs`) — resolve outgoing calls inside a
   definition body. Drives the `-- calls --` footer under each
   expanded match and grok's callees. A call means what its form says
@@ -1273,8 +1305,10 @@ machinery:
   "callers not counted". A write's own file is no part of its blast radius, so its
   own calls of a symbol raise that symbol's allowance.
   A symbol whose production callers include one its holder's syntax
-  leaves open (see callers above) gets the same matched-by-name line
-  as caller search and grok.
+  leaves open (see callers above) gets the same `By name:` line
+  as caller search and grok, and the calls its imports lead elsewhere
+  (see Leads) are counted in the same line. `tilth_diff --blast` counts
+  every call of the name.
 
 ### List (`src/list/`)
 
@@ -1566,7 +1600,9 @@ So a new language is its own file and the lines that point at it:
   that reads one into `Reference`s, and the node kinds an outline lists
   as imports; `is_external` judges a source by its text, and `source_in`
   finds the module in a statement's text; `resolver` finds the files or
-  the package an import names, and says which files an import can name;
+  the package an import names, says which files an import can name, and
+  tells which imports leave the project (`Outside`, `None` where nothing
+  tells it);
   `module_name` is the name an import gives a file; `package` reads the
   packages whose names the code at a node can use as they stand, and
   says where the files that share one are; `names_type` says whether an

@@ -4,6 +4,7 @@
 //! of the project's own code from an import of another project's. A
 //! workspace's list of members, Cargo's or npm's, is read here too.
 
+use std::collections::HashSet;
 use std::ops::ControlFlow;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
@@ -59,6 +60,12 @@ pub(crate) struct Manifests {
     gems: DashMap<PathBuf, Option<Arc<[PathBuf]>>>,
     /// Per directory, what the nearest `Gemfile` at or above it gives.
     bundles: DashMap<PathBuf, Option<Arc<Bundle>>>,
+    /// Per directory, the crates from outside the project that the nearest
+    /// Cargo package at or above it depends on, by their names in its code.
+    dependencies: DashMap<PathBuf, Option<Arc<HashSet<String>>>>,
+    /// Per directory, whether the Python project around it can give a package
+    /// another name than its directory's.
+    renames: DashMap<PathBuf, Option<Arc<()>>>,
 }
 
 impl Manifests {
@@ -85,6 +92,25 @@ impl Manifests {
             .iter()
             .find(|library| library.root == root)
             .map(|library| library.name.clone())
+    }
+
+    /// The name Rust paths call the library of the package in `dir` by.
+    pub(crate) fn rust_package_library(&self, dir: &Path) -> Option<String> {
+        let libraries = nearest(&self.packages, dir, read_package)?;
+        libraries.first().map(|library| library.name.clone())
+    }
+
+    /// Whether the Rust package `dir` belongs to depends on a crate from
+    /// outside the project that its code calls `name`.
+    pub(crate) fn depends_on(&self, dir: &Path, name: &str) -> bool {
+        let dependencies = nearest(&self.dependencies, dir, read_dependencies);
+        dependencies.is_some_and(|dependencies| dependencies.contains(name))
+    }
+
+    /// Whether the Python project `dir` belongs to can give a package another
+    /// name than its directory's.
+    pub(crate) fn renames_packages(&self, dir: &Path, read: Read<()>) -> bool {
+        nearest(&self.renames, dir, read).is_some()
     }
 
     /// The directories that the Ruby gem `dir` belongs to puts on the load
@@ -234,6 +260,52 @@ fn read_package(dir: &Path) -> ControlFlow<Option<Arc<[RustLibrary]>>> {
         }
         _ => ControlFlow::Continue(()),
     }
+}
+
+/// The names, in the code of the package `dir/Cargo.toml` describes, of the
+/// crates it depends on but for those it takes from a directory.
+fn read_dependencies(dir: &Path) -> ControlFlow<Option<Arc<HashSet<String>>>> {
+    let manifest = read_manifest(dir).filter(|manifest| manifest.contains_key("package"));
+    let Some(manifest) = manifest else {
+        return ControlFlow::Continue(());
+    };
+    let shared = dir.ancestors().find_map(|dir| {
+        let mut root = read_manifest(dir)?;
+        Some(
+            root.get_mut("workspace")?
+                .as_table_mut()?
+                .remove("dependencies"),
+        )
+    });
+    let shared = shared.flatten();
+    let targets = manifest.get("target").and_then(toml::Value::as_table);
+    let targets = targets.into_iter().flat_map(toml::Table::values);
+    let packages = std::iter::once(&manifest).chain(targets.filter_map(toml::Value::as_table));
+    let dependencies = packages.flat_map(|package| {
+        let kinds = ["dependencies", "dev-dependencies", "build-dependencies"];
+        kinds
+            .into_iter()
+            .filter_map(|kind| package.get(kind)?.as_table())
+            .flatten()
+    });
+    let has = |dependency: &toml::Value, key| dependency.get(key).is_some();
+    let (mut outside, mut inside) = (HashSet::new(), HashSet::new());
+    for (name, dependency) in dependencies {
+        let is_outside = if has(dependency, "workspace") {
+            let shared = shared.as_ref().and_then(|shared| shared.get(name));
+            shared.is_some_and(|dependency| !has(dependency, "path"))
+        } else {
+            !has(dependency, "path")
+        };
+        let names = if is_outside {
+            &mut outside
+        } else {
+            &mut inside
+        };
+        names.insert(name.replace('-', "_"));
+    }
+    outside.retain(|name| !inside.contains(name));
+    ControlFlow::Break(Some(Arc::new(outside)))
 }
 
 /// `dir/Cargo.toml`, parsed. `None` when there is none or it is no TOML.

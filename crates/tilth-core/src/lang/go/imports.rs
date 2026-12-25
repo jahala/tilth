@@ -7,8 +7,8 @@ use tree_sitter::Node;
 use crate::canonical::normalize_path;
 use crate::lang::import_rules::{
     ancestors, is_under, module_by_directory, module_by_stem, one_package, source_by_shape, text,
-    unquote, Binding, Import, ImportRules, Members, Package, Reference, Resolver, Statements,
-    Target,
+    unquote, Binding, Import, ImportRules, Members, Origin, Outside, Package, Reference, Resolver,
+    Statements, Target,
 };
 use crate::manifests::Manifests;
 
@@ -24,6 +24,11 @@ pub(crate) const IMPORTS: ImportRules = ImportRules {
     resolver: Some(Resolver {
         target,
         reached_by_import,
+        outside: Some(Outside {
+            origin,
+            held_at,
+            is_value: false,
+        }),
     }),
     module_name,
     package: Some(Package {
@@ -177,6 +182,45 @@ fn reached_by_import(file: &Path, manifests: &Manifests) -> bool {
         && file
             .parent()
             .is_some_and(|dir| manifests.go_module(dir).is_some())
+}
+
+/// Whose package the import path `source` names in `file`. A path of the
+/// file's own module, or of a package under a `vendor` directory, may be the
+/// project's.
+fn origin(source: &str, file: &Path, manifests: &Manifests) -> Origin {
+    let dir = file.parent().unwrap_or(file);
+    let module = manifests.go_module(dir);
+    // The standard library is two modules of its own.
+    let is_own = module.as_ref().is_some_and(|module| {
+        matches!(module.path.as_str(), "std" | "cmd") || is_in(source, &module.path)
+    });
+    let is_vendored = || {
+        let mut around = dir.ancestors();
+        around.any(|dir| dir.join("vendor").join(source).is_dir())
+    };
+    if is_own {
+        Origin::Unknown
+    } else if super::SPEC.stdlib.matches(source) {
+        Origin::Language
+    } else if module.is_none() || is_vendored() {
+        Origin::Unknown
+    } else {
+        Origin::Package(source.to_owned())
+    }
+}
+
+/// Whether the import path `source` names `module` or a package of it.
+fn is_in(source: &str, module: &str) -> bool {
+    let rest = source.strip_prefix(module);
+    rest.is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+}
+
+/// The module a `go.mod` declares.
+fn held_at(file: &Path, manifests: &Manifests) -> Vec<String> {
+    let is_manifest = file.file_name().is_some_and(|name| name == "go.mod");
+    let dir = file.parent().filter(|_| is_manifest);
+    let module = dir.and_then(|dir| manifests.go_module(dir));
+    module.iter().map(|module| module.path.clone()).collect()
 }
 
 /// The directory of the package a Go import names, from a file in `dir`:

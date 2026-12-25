@@ -1,19 +1,22 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::{self, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use tilth_core::program::callers::{find_callers, Lead, Sought};
 use tilth_core::program::scope::Holder;
 use tilth_core::program::{canonical, scope};
 use tilth_core::{
-    detect_file_type_with_content, find_callers_batch, is_test_file, BloomFilterCache, Caller,
-    FileType, Lang, OutlineKind, Parsed, Walk, WalkConfig,
+    detect_file_type_with_content, is_test_file, BloomFilterCache, Caller, FileType, Lang,
+    OutlineKind, Parsed, Walk, WalkConfig,
 };
 
 use rayon::prelude::*;
 
 use crate::diff::matching::{build_diff_symbols, match_symbols};
 use crate::diff::{ChangeType, Edit, BLAST_STOP_AFTER};
-use crate::format::{names_phrase, noun, rel, skipped_files_note};
+use crate::format::{
+    calls_by_name_note, elsewhere_note, names_phrase, noun, rel, skipped_files_note,
+};
 use crate::timeout::{SpawnFailure, TimeLimit};
 use crate::types::Skip;
 
@@ -63,6 +66,8 @@ pub(crate) struct BlastQuery {
     /// The holder of each touched definition, by name (see
     /// `scope::Holder`): which callers may call another definition of it.
     holders: HashMap<String, Holder>,
+    /// The edited file as it was, which defines them.
+    before: Parsed,
     /// The edited file, canonical. Its own calls are no part of its blast
     /// radius.
     file: PathBuf,
@@ -89,11 +94,11 @@ pub(crate) fn blast_query(
     }
     // Each is judged as it was before the edit: a removed or renamed one
     // is there alone.
-    let before = Parsed::new(before.to_owned(), lang);
+    let before = Parsed::new(before.to_owned(), lang)?;
     let holders = touched
         .iter()
         .filter_map(|t| {
-            let holder = scope::definition_holder_at(before.as_ref()?, path, t.line, &t.name)?;
+            let holder = scope::definition_holder_at(&before, path, t.line, &t.name)?;
             Some((t.name.clone(), holder))
         })
         .collect();
@@ -102,6 +107,7 @@ pub(crate) fn blast_query(
     Some(BlastQuery {
         touched,
         holders,
+        before,
         file: canonical::path(path).ok()?,
         scope: canonical::path(scope).ok()?,
     })
@@ -129,56 +135,75 @@ impl BlastQuery {
             .iter()
             .map(|name| (name.clone(), BLAST_STOP_AFTER))
             .collect();
-        let own = find_callers_batch(
-            &symbol_names,
-            Walk::new(canonical, walk),
-            bloom,
-            None,
-            |sites| sites,
-        )
-        .ok()?;
-        for (symbol, _) in own.per_file.into_iter().flatten() {
+        let own = Sought {
+            names: &symbol_names,
+            owners_of: &HashSet::new(),
+            limits: None,
+            defined_in: Some((canonical, &self.before)),
+        };
+        let calls_itself = |sites: Vec<(String, Lead, _)>, _| sites;
+        let (in_file, _) =
+            find_callers(own, Walk::new(canonical, walk), bloom, calls_itself).ok()?;
+        for (symbol, lead, _) in in_file.per_file.into_iter().flatten() {
+            // The walk counts no other.
+            if lead != Lead::Open {
+                continue;
+            }
             if let Some(limit) = limits.get_mut(&symbol) {
                 *limit += 1;
             }
         }
-        let walked = find_callers_batch(
-            &symbol_names,
-            Walk::new(scope, walk),
-            bloom,
-            Some(&limits),
-            |sites| {
-                let mut file = FileCallers::default();
-                for (symbol, m) in sites {
-                    if m.path == *canonical {
-                        continue;
-                    }
-                    if is_test_file(&m.path, scope) {
-                        file.test_path.get_or_insert_with(|| m.path.clone());
-                        file.tests += 1;
-                        continue;
-                    }
-                    let by_name = self
-                        .holders
-                        .get(&symbol)
-                        .is_some_and(|h| h.matched_by_name(m.named_owner()));
-                    let entry = file.by_symbol.entry(symbol).or_default();
-                    entry.total += 1;
-                    entry.matched_by_name |= by_name;
-                    if entry.first.len() < PROD_CALLERS_LISTED {
-                        entry.first.push((m.path, m.line, m.caller));
+        let sought = Sought {
+            limits: Some(&limits),
+            ..own
+        };
+        let (walked, leads) = find_callers(sought, Walk::new(scope, walk), bloom, |sites, _| {
+            let mut by_lead: BTreeMap<String, HashMap<Lead, FileCallers>> = BTreeMap::new();
+            for (symbol, lead, m) in sites {
+                if m.path == *canonical {
+                    continue;
+                }
+                let of_symbol = by_lead.entry(symbol.clone()).or_default();
+                let file = of_symbol.entry(lead).or_default();
+                if is_test_file(&m.path, scope) {
+                    file.test_path.get_or_insert_with(|| m.path.clone());
+                    file.tests += 1;
+                    continue;
+                }
+                let by_name = self
+                    .holders
+                    .get(&symbol)
+                    .is_some_and(|h| h.matched_by_name(m.named_owner()));
+                let entry = file.by_symbol.entry(symbol).or_default();
+                entry.total += 1;
+                entry.matched_by_name |= by_name;
+                if entry.first.len() < PROD_CALLERS_LISTED {
+                    entry.first.push((m.path, m.line, m.caller));
+                }
+            }
+            by_lead
+        })
+        .ok()?;
+        let mut elsewhere: HashMap<String, usize> = HashMap::new();
+        let files = walked.per_file.into_iter().map(|by_lead| {
+            let mut file = FileCallers::default();
+            for (symbol, by_lead) in by_lead {
+                for (lead, calls) in by_lead {
+                    if leads.lead_away(&symbol, &lead) {
+                        *elsewhere.entry(symbol.clone()).or_default() += calls.count();
+                    } else {
+                        file.merge(calls);
                     }
                 }
-                file
-            },
-        )
-        .ok()?;
-        let files = walked.per_file;
+            }
+            file
+        });
+        let files: Vec<FileCallers> = files.collect();
         // The edited file was left out on purpose, not for its size.
         let mut skipped_large = walked.skipped_large;
         skipped_large.retain(|p| p != canonical);
 
-        if files.iter().all(|f| f.by_symbol.is_empty() && f.tests == 0) && skipped_large.is_empty()
+        if files.iter().all(|f| f.count() == 0) && elsewhere.is_empty() && skipped_large.is_empty()
         {
             return None;
         }
@@ -186,6 +211,7 @@ impl BlastQuery {
         Some(Blast::Callers(Callers {
             touched: self.names(),
             files,
+            elsewhere,
             retired: walked.retired,
             skipped_large,
             scope: scope.clone(),
@@ -212,6 +238,9 @@ pub(crate) struct Callers {
     /// In path order, so the calls listed of a definition are its first by
     /// path and line.
     files: Vec<FileCallers>,
+    /// How many more calls of each name the imports of their files lead to
+    /// another definition of it.
+    elsewhere: HashMap<String, usize>,
     /// The definitions the walk stopped looking for at `BLAST_STOP_AFTER`
     /// sites: their counts are lower bounds. It counted every call of the
     /// others.
@@ -299,6 +328,31 @@ struct FileCallers {
     tests: usize,
 }
 
+impl FileCallers {
+    fn count(&self) -> usize {
+        self.tests
+            + self
+                .by_symbol
+                .values()
+                .map(|calls| calls.total)
+                .sum::<usize>()
+    }
+
+    /// Takes in other calls of the same file.
+    fn merge(&mut self, other: Self) {
+        self.tests += other.tests;
+        self.test_path = self.test_path.take().or(other.test_path);
+        for (symbol, calls) in other.by_symbol {
+            let known = self.by_symbol.entry(symbol).or_default();
+            known.total += calls.total;
+            known.matched_by_name |= calls.matched_by_name;
+            known.first.extend(calls.first);
+            known.first.sort_by_key(|(_, line, _)| *line);
+            known.first.truncate(PROD_CALLERS_LISTED);
+        }
+    }
+}
+
 #[derive(Debug, Default)]
 struct SymbolCallers {
     total: usize,
@@ -327,6 +381,7 @@ fn format_callers(callers: &Callers) -> String {
     let Callers {
         touched,
         files,
+        elsewhere,
         retired,
         skipped_large,
         scope,
@@ -341,7 +396,8 @@ fn format_callers(callers: &Callers) -> String {
             .filter_map(|f| f.by_symbol.get(name))
             .map(|c| c.total)
             .sum();
-        if total == 0 {
+        let elsewhere = elsewhere_note(elsewhere.get(name).copied().unwrap_or(0), [name.as_str()]);
+        if total == 0 && elsewhere.is_none() {
             // The walk stopped looking for this symbol on test calls alone;
             // no line would read as "no callers".
             if partial {
@@ -364,11 +420,10 @@ fn format_callers(callers: &Callers) -> String {
             .filter_map(|f| f.by_symbol.get(name))
             .any(|c| c.matched_by_name)
         {
-            let _ = writeln!(
-                out,
-                "{}",
-                crate::search::callers::matched_by_name_note(name)
-            );
+            let _ = writeln!(out, "{}", calls_by_name_note(name));
+        }
+        if let Some(note) = elsewhere {
+            let _ = writeln!(out, "{note}");
         }
 
         let listed = files
@@ -819,8 +874,7 @@ mod tests {
     /// name, and only then.
     #[test]
     fn a_blast_says_when_its_callers_were_matched_by_name() {
-        let note =
-            "> Calls are matched by the name `default`; what each is called on is not checked.";
+        let note = calls_by_name_note("default");
         let out = blast_of_default(
             "fn main() {\n    let c = Config::default();\n    let p = Pool::default();\n}\n",
         );
@@ -833,6 +887,61 @@ mod tests {
             out.contains("default: 1 caller\n  main.rs:2  main\n"),
             "{out}"
         );
-        assert!(!out.contains("matched by the name"), "{out}");
+        assert!(!out.contains("By name:"), "{out}");
+    }
+
+    /// `context.go` imports the package whose `Default` it calls, so an edit
+    /// to this package's `Default` does not reach it. The answer says so
+    /// even where that leaves no caller at all.
+    #[test]
+    fn a_blast_leaves_out_and_counts_the_calls_an_import_leads_elsewhere() {
+        let dir = tempfile::tempdir().unwrap();
+        let write = |file: &str, text: &str| {
+            let path = dir.path().join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        };
+        write("go.mod", "module example.com/gin\n");
+        write(
+            "binding/binding.go",
+            "package binding\n\nfunc Default(m string) int { return 1 }\n",
+        );
+        write(
+            "context.go",
+            "package gin\n\nimport \"example.com/gin/binding\"\n\n\
+             func (c *Context) Bind() { binding.Default(c.m) }\n",
+        );
+        let gin = dir.path().join("gin.go");
+        std::fs::write(
+            &gin,
+            "package gin\n\nfunc Default() *Engine { return &Engine{} }\n",
+        )
+        .unwrap();
+        let blast = || {
+            blast_radius(
+                &gin,
+                "func Default(n int) *Engine",
+                "func Default() *Engine",
+                &canonical::path(dir.path()).unwrap(),
+                &tilth_core::BloomFilterCache::new(),
+                WalkConfig::default(),
+            )
+            .expect("blast radius")
+        };
+        let note = elsewhere_note(1, ["Default"]).unwrap();
+        let out = blast();
+        assert!(
+            out.contains(&format!("Default: 0 callers\n{note}\n")),
+            "{out}"
+        );
+        assert!(!out.contains("context.go"), "{out}");
+
+        write(
+            "app/main.go",
+            "package main\n\nimport \"example.com/gin\"\n\nfunc main() { gin.Default() }\n",
+        );
+        let out = blast();
+        let caller = format!("Default: 1 caller\n{note}\n  app/main.go:5  main\n");
+        assert!(out.contains(&caller), "{out}");
     }
 }

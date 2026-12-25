@@ -28,6 +28,45 @@ pub(crate) fn and_more(total: usize, limit: usize) -> Option<String> {
     (total > limit).then(|| format!("and {} more", total - limit))
 }
 
+/// What marks a row that is there because of its name alone.
+pub(crate) const BY_NAME: &str = "(by name)";
+
+/// The line after a list that counts the `more` left out of it because only
+/// their name ties them to what it lists.
+pub(crate) fn more_by_name(more: usize) -> Option<String> {
+    (more > 0).then(|| format!("... and {more} more by name only"))
+}
+
+/// The note under a heading whose rows, or some of them, are there by name:
+/// `what` is not known of them.
+pub(crate) fn by_name_note(what: &str) -> String {
+    format!("> By name: {what}, so it may be another definition of the name.")
+}
+
+/// [`by_name_note`] for a list of the calls of `name`.
+pub(crate) fn calls_by_name_note(name: &str) -> String {
+    by_name_note(&format!(
+        "what a call of `{name}` is called on is not checked"
+    ))
+}
+
+/// The note that counts the `calls` of `names` a list of callers leaves out
+/// because an import rules them out.
+pub(crate) fn elsewhere_note<'a>(
+    calls: usize,
+    names: impl IntoIterator<Item = &'a str>,
+) -> Option<String> {
+    let (reach, call) = match calls {
+        0 => return None,
+        1 => ("the imports of its file lead it", "call"),
+        _ => ("the imports of their files lead them", "calls"),
+    };
+    let names = names_phrase(names);
+    Some(format!(
+        "> {calls} {call} of {names} left out: {reach} to another definition of the name."
+    ))
+}
+
 /// The first `limit` of `items`, joined with ", ", then [`and_more`] when
 /// the list was cut: "a, b, c, and 4 more".
 pub(crate) fn capped_list(

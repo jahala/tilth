@@ -103,6 +103,7 @@ pub(crate) const IMPORTS: ImportRules = ImportRules {
             let ending = file.extension().map(OsStr::as_encoded_bytes);
             !ending.is_some_and(|ending| matches!(ending, [b'c' | b'C', ..] | b"ixx"))
         },
+        outside: None,
     }),
     module_name: module_by_stem,
     package: None,

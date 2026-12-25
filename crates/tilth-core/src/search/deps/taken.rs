@@ -716,7 +716,7 @@ fn path_from<'t>(node: Node, text: &'t str) -> Option<Vec<&'t str>> {
 
 /// Whether `node` is a word that can name something defined elsewhere: no
 /// field, label or name of an argument.
-fn is_name(node: Node) -> bool {
+pub(crate) fn is_name(node: Node) -> bool {
     let is_name = match node.kind() {
         "field_identifier"
         | "private_property_identifier"
