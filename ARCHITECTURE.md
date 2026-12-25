@@ -1029,12 +1029,13 @@ machinery:
   `[[bin]]`, `[[test]]`, `[[example]]` and `[[bench]]` `path`), and
   `crate::` starts beside the nearest one above the file, or at the nearest
   `src/`. A path that starts with
-  the name of a library of the Cargo workspace (each member's `[lib]`
-  name, else its package name with `-` as `_`; a package no workspace
-  claims is its own) resolves into that library's module tree, and to
-  its root file for a name that is no module. A path that starts at
-  `crate`, `self` or `super` and goes on with an item names the file of the
-  module it starts at, and one that starts at a module the file declares
+  the name of a library (its package's `[lib]` name, else the package's
+  own with `-` as `_`) resolves into that library's module tree, and to
+  its root file for a name that is no module. The libraries a file can
+  name are its package's, those that package takes from a directory, and,
+  where it is a member of a workspace, those of the other members. A path
+  that starts at `crate`, `self` or `super` and goes on with an item names
+  the file of the module it starts at, and one that starts at a module the file declares
   goes into that module. A Go import resolves when
   it names a package of the module the nearest `go.mod` declares: every
   `.go` file of the package's directory but the tests. Where a reader

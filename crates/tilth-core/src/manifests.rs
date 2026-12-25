@@ -34,6 +34,24 @@ pub(crate) struct RustLibrary {
     pub(crate) root: PathBuf,
 }
 
+/// A Cargo package.
+#[derive(Debug)]
+struct RustPackage {
+    dir: PathBuf,
+    library: Option<RustLibrary>,
+    /// The libraries of the packages it takes from a directory.
+    taken: Vec<RustLibrary>,
+}
+
+/// A Cargo workspace.
+#[derive(Debug)]
+struct RustWorkspace {
+    /// The directories of its packages, and its own.
+    members: HashSet<PathBuf>,
+    /// The libraries of its packages.
+    libraries: Vec<RustLibrary>,
+}
+
 /// What the `Gemfile` of a Ruby project gives the programs Bundler starts.
 #[derive(Debug)]
 pub(crate) struct Bundle {
@@ -51,12 +69,11 @@ pub(crate) struct Bundle {
 pub(crate) struct Manifests {
     /// Per directory, the module of the nearest `go.mod` at or above it.
     go: DashMap<PathBuf, Option<Arc<GoModule>>>,
-    /// Per directory, the libraries of the members of the nearest Cargo
-    /// workspace at or above it.
-    workspaces: DashMap<PathBuf, Option<Arc<[RustLibrary]>>>,
-    /// Per directory, the library of the nearest Cargo package at or above
-    /// it, for a package no workspace above claims.
-    packages: DashMap<PathBuf, Option<Arc<[RustLibrary]>>>,
+    /// Per directory, the nearest Cargo workspace at or above it, whether or
+    /// not the package there is a member.
+    workspaces: DashMap<PathBuf, Option<Arc<RustWorkspace>>>,
+    /// Per directory, the nearest Cargo package at or above it.
+    packages: DashMap<PathBuf, Option<Arc<RustPackage>>>,
     /// Per directory, the root files the nearest Cargo package at or above it
     /// names for its targets.
     roots: DashMap<PathBuf, Option<Arc<[PathBuf]>>>,
@@ -84,25 +101,23 @@ impl Manifests {
     /// The root file of the library called `name` in Rust paths from code
     /// in `dir`, when one of the project's own packages has it.
     pub(crate) fn rust_library(&self, dir: &Path, name: &str) -> Option<PathBuf> {
-        self.rust_libraries(dir)?
-            .iter()
-            .find(|library| library.name == name)
-            .map(|library| library.root.clone())
+        self.find_library(dir, |library| {
+            (library.name == name).then(|| library.root.clone())
+        })
     }
 
     /// The name Rust paths call the library whose root file is `root`, when
     /// `root` is the root of one of the project's own libraries.
     pub(crate) fn rust_library_name(&self, root: &Path) -> Option<String> {
-        self.rust_libraries(root.parent()?)?
-            .iter()
-            .find(|library| library.root == root)
-            .map(|library| library.name.clone())
+        self.find_library(root.parent()?, |library| {
+            (library.root == root).then(|| library.name.clone())
+        })
     }
 
     /// The name Rust paths call the library of the package in `dir` by.
     pub(crate) fn rust_package_library(&self, dir: &Path) -> Option<String> {
-        let libraries = nearest(&self.packages, dir, read_package)?;
-        libraries.first().map(|library| library.name.clone())
+        let package = nearest(&self.packages, dir, read_package)?;
+        package.library.as_ref().map(|library| library.name.clone())
     }
 
     /// The files the package `dir` belongs to names as the roots of its
@@ -141,12 +156,22 @@ impl Manifests {
         nearest(&self.bundles, dir, read)
     }
 
-    /// The libraries code in `dir` can name: those of the members of its
-    /// workspace. By Cargo's rule a package that no workspace above claims
-    /// is the root of its own, with itself as the one member.
-    fn rust_libraries(&self, dir: &Path) -> Option<Arc<[RustLibrary]>> {
-        nearest(&self.workspaces, dir, read_workspace)
-            .or_else(|| nearest(&self.packages, dir, read_package))
+    /// What `pick` takes of the first library it wants, among those code in
+    /// `dir` can name: its package's, those that package takes from a
+    /// directory, and those of the workspace the package is a member of. By
+    /// Cargo's rule one that no workspace above claims is the root of its own.
+    fn find_library<T>(&self, dir: &Path, pick: impl Fn(&RustLibrary) -> Option<T>) -> Option<T> {
+        let package = nearest(&self.packages, dir, read_package);
+        let package = package.as_deref();
+        let own = package.and_then(|package| {
+            let mut libraries = package.library.iter().chain(&package.taken);
+            libraries.find_map(&pick)
+        });
+        own.or_else(|| {
+            let workspace = nearest(&self.workspaces, dir, read_workspace)?;
+            let is_member = package.is_none_or(|package| workspace.members.contains(&package.dir));
+            is_member.then(|| workspace.libraries.iter().find_map(&pick))?
+        })
     }
 }
 
@@ -216,21 +241,26 @@ pub fn go_module_path(go_mod: &str) -> Option<String> {
     })
 }
 
-/// The libraries of the workspace `dir/Cargo.toml` roots, when it has a
-/// `[workspace]` table: each member's, and the root package's if it is one.
-fn read_workspace(dir: &Path) -> ControlFlow<Option<Arc<[RustLibrary]>>> {
+/// The workspace `dir/Cargo.toml` roots, when it has a `[workspace]` table.
+fn read_workspace(dir: &Path) -> ControlFlow<Option<Arc<RustWorkspace>>> {
     let Some(manifest) = read_manifest(dir) else {
         return ControlFlow::Continue(());
     };
     let Some(members) = cargo_packages(dir, &manifest) else {
         return ControlFlow::Continue(());
     };
-    let mut libraries: Vec<RustLibrary> = members
-        .iter()
-        .filter_map(|(dir, manifest)| library(dir, manifest))
-        .collect();
-    libraries.extend(library(dir, &manifest));
-    ControlFlow::Break(Some(libraries.into()))
+    let packages = || {
+        let members = members
+            .iter()
+            .map(|(dir, manifest)| (dir.as_path(), manifest));
+        members.chain([(dir, &manifest)])
+    };
+    ControlFlow::Break(Some(Arc::new(RustWorkspace {
+        members: packages().map(|(dir, _)| dir.to_path_buf()).collect(),
+        libraries: packages()
+            .filter_map(|(dir, manifest)| library(dir, manifest))
+            .collect(),
+    })))
 }
 
 /// The directories of the packages that are members of the workspace
@@ -312,15 +342,23 @@ pub fn npm_members(dir: &Path, patterns: &[&str]) -> Vec<PathBuf> {
         .collect()
 }
 
-/// The library of the package `dir/Cargo.toml` describes, when it has a
-/// `[package]` table.
-fn read_package(dir: &Path) -> ControlFlow<Option<Arc<[RustLibrary]>>> {
-    match read_manifest(dir) {
-        Some(manifest) if manifest.contains_key("package") => {
-            ControlFlow::Break(Some(library(dir, &manifest).into_iter().collect()))
-        }
-        _ => ControlFlow::Continue(()),
-    }
+/// The package `dir/Cargo.toml` describes, when it has a `[package]` table.
+fn read_package(dir: &Path) -> ControlFlow<Option<Arc<RustPackage>>> {
+    let manifest = read_manifest(dir).filter(|manifest| manifest.contains_key("package"));
+    let Some(manifest) = manifest else {
+        return ControlFlow::Continue(());
+    };
+    let dirs =
+        dependencies(&manifest).filter_map(|(_, dependency)| dependency.get("path")?.as_str());
+    let taken = dirs.filter_map(|path| {
+        let dir = normalize_path(&dir.join(path));
+        library(&dir, &read_manifest(&dir)?)
+    });
+    ControlFlow::Break(Some(Arc::new(RustPackage {
+        dir: dir.to_path_buf(),
+        library: library(dir, &manifest),
+        taken: taken.collect(),
+    })))
 }
 
 /// The root files the package `dir/Cargo.toml` describes names.

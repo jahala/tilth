@@ -1167,6 +1167,63 @@ fn a_path_dependency_is_a_member_of_the_workspace() {
     }
 }
 
+/// A package that the workspace above leaves out has its own library, and
+/// those it takes from a directory, as a member has the ones left out. It has
+/// no other library of the workspace.
+#[test]
+fn a_package_beside_a_workspace_has_the_libraries_its_manifest_names() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = canonical::path(tmp.path()).unwrap();
+    for (rel, content) in [
+        (
+            "Cargo.toml",
+            "[package]\nname = \"shop\"\n[dependencies]\nseeds = { path = \"seeds\" }\n[workspace]\nmembers = [\"till\"]\nexclude = [\"fuzz\", \"seeds\"]\n",
+        ),
+        (
+            "src/lib.rs",
+            "use fuzzlib::seed_it;\nuse seeds::sow;\nuse till::ring;\npub fn open() {}\n",
+        ),
+        ("till/Cargo.toml", "[package]\nname = \"till\"\n"),
+        ("till/src/lib.rs", "pub fn ring() {}\n"),
+        ("seeds/Cargo.toml", "[package]\nname = \"seeds\"\n"),
+        ("seeds/src/lib.rs", "pub fn sow() {}\n"),
+        (
+            "fuzz/Cargo.toml",
+            "[package]\nname = \"fuzzlib\"\n[dependencies.shop]\npath = \"..\"\n",
+        ),
+        ("fuzz/src/lib.rs", "pub fn seed_it() {}\n"),
+        (
+            "fuzz/tests/t.rs",
+            "use fuzzlib::seed_it;\nuse shop::open;\nuse till::ring;\n",
+        ),
+    ] {
+        write(&root, rel, content);
+    }
+    let owned = |items: &[&str]| items.iter().map(ToString::to_string).collect::<Vec<_>>();
+    for (file, local, external) in [
+        (
+            "fuzz/tests/t.rs",
+            &["fuzz/src/lib.rs", "src/lib.rs"],
+            "till::ring",
+        ),
+        (
+            "src/lib.rs",
+            &["seeds/src/lib.rs", "till/src/lib.rs"],
+            "fuzzlib::seed_it",
+        ),
+    ] {
+        assert_eq!(
+            uses_of(&root, file),
+            (owned(local), owned(&[external])),
+            "{file}"
+        );
+    }
+    assert_eq!(
+        links_of(&root, "fuzz/src/lib.rs"),
+        [("fuzz/tests/t.rs".to_string(), true, None)]
+    );
+}
+
 /// A crate's root is where its manifest says, not only in a `src`.
 #[test]
 fn a_file_of_a_crate_rooted_elsewhere_has_its_importers() {
