@@ -125,7 +125,7 @@ pub fn line_of(node: Node) -> u32 {
 
 /// The lines `node` holds text on.
 #[must_use]
-pub fn lines_of(node: Node) -> LineRange {
+pub(crate) fn lines_of(node: Node) -> LineRange {
     lines_between(node.start_position(), node.end_position())
 }
 
