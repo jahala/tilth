@@ -593,7 +593,8 @@ fn is_capped(byte_len: u64, full_cap: Option<u64>) -> bool {
     full_cap.is_some() || byte_len > tilth_core::program::source::MAX_FILE_SIZE
 }
 
-/// The answer of a file whose bytes are all of `bytes`. The other arguments are those of [`answer_file`].
+/// The answer of a file whose bytes are all of `bytes`. The other arguments
+/// are those of [`answer_file`].
 fn read_whole_file(
     path: &Path,
     bytes: Vec<u8>,
