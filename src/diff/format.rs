@@ -311,7 +311,7 @@ fn format_function_detail(
         }
         Function::Found(i) => {
             let change = &overlay.symbol_changes[*i];
-            let marker = format_marker(&change.change, &change.match_confidence);
+            let marker = format_marker(&change.change, change.match_confidence);
             let label = change_label(change);
             let span = format!("L{}-{}", change.span().first(), change.span().last());
             let name = change.qualified_name();
@@ -438,7 +438,7 @@ fn log_line(overlay: &FileOverlay) -> String {
             let end = other_end(&c.change).map_or_else(String::new, |end| format!(" ({end})"));
             format!(
                 "{} {}{end}",
-                format_marker(&c.change, &c.match_confidence),
+                format_marker(&c.change, c.match_confidence),
                 c.qualified_name()
             )
         })
@@ -458,8 +458,8 @@ fn log_line(overlay: &FileOverlay) -> String {
 
 /// Build the bracket marker for a symbol change.
 /// `Ambiguous` confidence overrides to `[?→]` regardless of change type.
-fn format_marker(change: &ChangeType, confidence: &MatchConfidence) -> String {
-    if matches!(confidence, MatchConfidence::Ambiguous(_)) {
+fn format_marker(change: &ChangeType, confidence: MatchConfidence) -> String {
+    if confidence == MatchConfidence::Ambiguous {
         return "[?→]".to_string();
     }
     match change {
@@ -475,7 +475,7 @@ fn format_marker(change: &ChangeType, confidence: &MatchConfidence) -> String {
 
 /// Format one symbol change as a single overview line (used inside file sections).
 fn format_symbol_line(change: &SymbolChange) -> String {
-    let marker = format_marker(&change.change, &change.match_confidence);
+    let marker = format_marker(&change.change, change.match_confidence);
     let line_no = change.span().first();
 
     let mut s = format!("{marker:<8} {}", change.qualified_name());
@@ -558,8 +558,8 @@ fn other_end(change: &ChangeType) -> Option<String> {
 /// renamed symbol whose text is not the same but for the name says only
 /// that.
 fn edited_part(change: &SymbolChange) -> Option<&'static str> {
-    match (&change.change, &change.match_confidence) {
-        (ChangeType::Renamed { .. }, MatchConfidence::Fuzzy(_)) => Some("text"),
+    match (&change.change, change.match_confidence) {
+        (ChangeType::Renamed { .. }, MatchConfidence::Fuzzy) => Some("text"),
         (other, _) => other.edit().map(|edit| match edit {
             Edit::Signature => "signature",
             Edit::Body => "body",
@@ -571,7 +571,7 @@ fn edited_part(change: &SymbolChange) -> Option<&'static str> {
 /// change, and its patch lines.
 fn change_section(name: &str, change: &SymbolChange) -> Section {
     let (first, last) = (change.span().first(), change.span().last());
-    let marker = format_marker(&change.change, &change.match_confidence);
+    let marker = format_marker(&change.change, change.match_confidence);
     let label = change_label(change);
     Section {
         heading: format!("\n## {marker} {name} — {label} (L{first}-{last})\n"),
@@ -798,7 +798,7 @@ mod tests {
     #[test]
     fn test_overview_ambiguous_marker() {
         let mut change = make_change("fn_ambig", ChangeType::Added);
-        change.match_confidence = MatchConfidence::Ambiguous(3);
+        change.match_confidence = MatchConfidence::Ambiguous;
         let overlay = make_overlay("src/lib.rs", vec![change]);
         let out = format_overview(&[overlay], &[], "HEAD", &[], None);
         assert!(out.contains("[?→]"), "expected [?→]:\n{out}");

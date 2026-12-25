@@ -170,11 +170,10 @@ pub(crate) fn cross_file_matching(files: Vec<Unlinked>) -> Vec<FileOverlay> {
                 to,
                 edit,
                 confidence,
-            } => mark_moved(&mut overlays, from, to, edit, &confidence),
+            } => mark_moved(&mut overlays, from, to, edit, confidence),
             Link::Ambiguous(candidates) => {
-                let confidence = MatchConfidence::Ambiguous(candidates.len() as u32);
                 for (file, at) in candidates {
-                    overlays[file].symbol_changes[at].match_confidence = confidence.clone();
+                    overlays[file].symbol_changes[at].match_confidence = MatchConfidence::Ambiguous;
                 }
             }
         }
@@ -221,7 +220,7 @@ fn links(namesakes: Namesakes) -> Vec<Link> {
                 from,
                 to,
                 edit: Some(edit_between(old, new)),
-                confidence: MatchConfidence::Fuzzy(score),
+                confidence: MatchConfidence::Fuzzy,
             }
         } else {
             Link::Ambiguous(ends)
@@ -237,7 +236,7 @@ fn mark_moved(
     from: At,
     to: At,
     edit: Option<Edit>,
-    confidence: &MatchConfidence,
+    confidence: MatchConfidence,
 ) {
     let old_file = files[from.0].path_before().to_path_buf();
     let new_file = files[to.0].path.clone();
@@ -252,7 +251,7 @@ fn mark_moved(
     ] {
         let change = &mut files[file].symbol_changes[at];
         change.change = ChangeType::Moved { other, edit };
-        change.match_confidence = confidence.clone();
+        change.match_confidence = confidence;
         change.spans = spans;
         change.old_sig.clone_from(&old_sig);
         change.new_sig.clone_from(&new_sig);

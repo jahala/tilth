@@ -163,11 +163,11 @@ pub(super) fn match_with_texts<'a>(
             continue;
         }
         // Ambiguous — every candidate on both sides stays unpaired.
-        let confidence = MatchConfidence::Ambiguous((old_idxs.len() + new_idxs.len()) as u32);
+        let confidence = MatchConfidence::Ambiguous;
         let gone = old_idxs.iter().map(|&oi| Versions::Old(&old[oi]));
         let come = new_idxs.iter().map(|&ni| Versions::New(&new[ni]));
-        changes.extend(gone.map(|side| change_of(side, ChangeType::Deleted, confidence.clone())));
-        changes.extend(come.map(|side| change_of(side, ChangeType::Added, confidence.clone())));
+        changes.extend(gone.map(|side| change_of(side, ChangeType::Deleted, confidence)));
+        changes.extend(come.map(|side| change_of(side, ChangeType::Added, confidence)));
     }
 
     // ------------------------------------------------------------------
@@ -176,7 +176,7 @@ pub(super) fn match_with_texts<'a>(
     let similar = similar_text(&unmatched(old, &old_matched), &unmatched(new, &new_matched));
 
     // Greedy: the best pair first.
-    for ((oi, o), (ni, n), score) in similar {
+    for ((oi, o), (ni, n), _) in similar {
         if old_matched[oi] || new_matched[ni] {
             continue;
         }
@@ -191,7 +191,7 @@ pub(super) fn match_with_texts<'a>(
         changes.push(change_of(
             Versions::Both(o, n),
             change,
-            MatchConfidence::Fuzzy(score),
+            MatchConfidence::Fuzzy,
         ));
     }
 
@@ -588,7 +588,7 @@ pub(super) mod tests {
         let changes = match_symbols(&old, &new);
         let ambiguous = changes
             .iter()
-            .filter(|c| matches!(c.match_confidence, MatchConfidence::Ambiguous(_)))
+            .filter(|c| matches!(c.match_confidence, MatchConfidence::Ambiguous))
             .count();
         assert!(
             ambiguous >= 2,
@@ -617,7 +617,7 @@ pub(super) mod tests {
         let changes = match_symbols(&old, &new);
         let fuzzy: Vec<_> = changes
             .iter()
-            .filter(|c| matches!(c.match_confidence, MatchConfidence::Fuzzy(_)))
+            .filter(|c| matches!(c.match_confidence, MatchConfidence::Fuzzy))
             .collect();
         assert_eq!(fuzzy.len(), 1);
         assert!(matches!(
@@ -671,7 +671,7 @@ pub(super) mod tests {
         // Should not fuzzy-match due to size ratio pre-filter
         let any_fuzzy = changes
             .iter()
-            .any(|c| matches!(c.match_confidence, MatchConfidence::Fuzzy(_)));
+            .any(|c| matches!(c.match_confidence, MatchConfidence::Fuzzy));
         assert!(
             !any_fuzzy,
             "vastly different sizes should be skipped by pre-filter"

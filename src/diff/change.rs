@@ -166,12 +166,17 @@ impl ChangeType {
     }
 }
 
-#[derive(Debug, Clone)]
+/// How an old and a new symbol were found to be one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MatchConfidence {
+    /// By their identity. A symbol nothing was found for has it too.
     Exact,
+    /// By texts of the same structure.
     Structural,
-    Fuzzy(f32),
-    Ambiguous(u32),
+    /// By texts that are alike.
+    Fuzzy,
+    /// Several symbols fit equally well, so none is paired.
+    Ambiguous,
 }
 
 #[derive(Debug)]
