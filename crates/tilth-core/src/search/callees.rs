@@ -196,10 +196,20 @@ struct Reach<'r, 't> {
     beside: Files<'r>,
 }
 
+/// Which of the files in reach a definition is in, the nearest first.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum FoundIn {
+    /// The file of the call.
+    Own,
+    /// What the import at this place among `Uses::local` leads to.
+    Imported(usize),
+    /// Another file of the package.
+    Beside,
+}
+
 /// Definitions of the name of `call` in one file, which the call can mean.
 struct Found<'r> {
-    /// Where the file stands among those in reach.
-    unit: usize,
+    within: FoundIn,
     path: &'r Path,
     parsed: &'r Parsed,
     name: &'r str,
@@ -221,7 +231,7 @@ impl<'r, 't: 'r> Reach<'r, 't> {
     fn meant(&'r self, call: &Call<'t>) -> Option<Found<'r>> {
         let own = self.own(call);
         if !own.is_empty() {
-            return Some(self.found(call, 0, own, false));
+            return Some(self.found(call, FoundIn::Own, own, false));
         }
         if let Some(word) = call.word() {
             for (at, (taken, files)) in self.uses.local.iter().zip(&self.imported).enumerate() {
@@ -233,16 +243,16 @@ impl<'r, 't: 'r> Reach<'r, 't> {
                     .filter(|place| call.form.can_mean(place.thing));
                 let reached: Vec<&Place> = reached.collect();
                 if !reached.is_empty() {
-                    return Some(self.found(call, at + 1, reached, false));
+                    return Some(self.found(call, FoundIn::Imported(at), reached, false));
                 }
             }
         }
         let beside = self.of_package(call);
-        (!beside.is_empty()).then(|| self.found(call, self.imported.len() + 1, beside, false))
+        (!beside.is_empty()).then(|| self.found(call, FoundIn::Beside, beside, false))
     }
 
     /// The definition `call` means that a file it imports only passes on.
-    fn passed_on(&self, call: &Call<'t>) -> Option<(usize, ResolvedCallee)> {
+    fn passed_on(&self, call: &Call<'t>) -> Option<(FoundIn, ResolvedCallee)> {
         let word = call.word()?;
         self.uses.local.iter().enumerate().find_map(|(at, taken)| {
             let mut bindings = taken.bindings.iter();
@@ -250,7 +260,7 @@ impl<'r, 't: 'r> Reach<'r, 't> {
                 .find_map(|binding| passed_on(&word, binding, &taken.files, self.manifests))?;
             let entries = outline_entries(&read_code(&file)?);
             Some((
-                at + 1,
+                FoundIn::Imported(at),
                 row(&entries, &file, call.name, &[LineRange::one(line)], false),
             ))
         })
@@ -407,14 +417,15 @@ impl<'r, 't: 'r> Reach<'r, 't> {
         if is_other {
             return ByName::Nothing;
         }
-        let units = std::iter::once(self.user.own())
-            .chain(self.imported.iter().map(Files::defined))
-            .chain([self.beside.defined()]);
-        let members = units.enumerate().flat_map(|(unit, defined)| {
+        let imported = self.imported.iter().enumerate();
+        let in_reach = std::iter::once((FoundIn::Own, self.user.own()))
+            .chain(imported.map(|(at, files)| (FoundIn::Imported(at), files.defined())))
+            .chain([(FoundIn::Beside, self.beside.defined())]);
+        let members = in_reach.flat_map(|(within, defined)| {
             let places = defined.places(call.name).iter();
-            places.filter_map(move |place| Some((unit, place, called_on(place)?)))
+            places.filter_map(move |place| Some((within, place, called_on(place)?)))
         });
-        let mut members: Vec<(usize, &Place, Option<&str>)> = members.collect();
+        let mut members: Vec<(FoundIn, &Place, Option<&str>)> = members.collect();
         if members.is_empty() {
             return ByName::Nothing;
         }
@@ -426,7 +437,7 @@ impl<'r, 't: 'r> Reach<'r, 't> {
         // A call runs a body. What a type with a base does, the other types of
         // the base do too, so the code around the call has to name one.
         let has_body = |place: &Place| place.thing != Thing::Signature;
-        let may_be_another = |(_, place, on): &(usize, &Place, Option<&str>)| {
+        let may_be_another = |(_, place, on): &(FoundIn, &Place, Option<&str>)| {
             (place.has_base || !has_body(place))
                 && place.extends.is_none()
                 && !on.is_some_and(|on| self.is_named_around(on))
@@ -447,10 +458,10 @@ impl<'r, 't: 'r> Reach<'r, 't> {
             members.retain(|(.., on)| is_named(*on));
         }
         match members.first() {
-            Some(&(unit, ..)) if are_of_one_type(&members) => {
-                let places = members.iter().filter(|(of, ..)| *of == unit);
+            Some(&(within, ..)) if are_of_one_type(&members) => {
+                let places = members.iter().filter(|(of, ..)| *of == within);
                 let places = places.map(|(_, place, _)| *place).collect();
-                ByName::One(self.found(call, unit, places, true))
+                ByName::One(self.found(call, within, places, true))
             }
             _ => ByName::Unclear,
         }
@@ -463,7 +474,7 @@ impl<'r, 't: 'r> Reach<'r, 't> {
     fn leave_out_own_type(
         &self,
         call: &Call<'t>,
-        members: &mut Vec<(usize, &Place, Option<&str>)>,
+        members: &mut Vec<(FoundIn, &Place, Option<&str>)>,
     ) {
         let Some(own) = self.holder(call) else {
             return;
@@ -518,24 +529,28 @@ impl<'r, 't: 'r> Reach<'r, 't> {
             .any(|binding| *binding == Binding::Glob)
     }
 
-    /// The first file of `unit` with any of `places`, and those it has.
+    /// The first of the files that `within` names with any of `places`, and
+    /// those it has.
     fn found(
         &'r self,
         call: &Call<'t>,
-        unit: usize,
+        within: FoundIn,
         mut places: Vec<&'r Place>,
         by_name: bool,
     ) -> Found<'r> {
-        let files = unit.checked_sub(1);
-        let files = files.map(|at| self.imported.get(at).unwrap_or(&self.beside));
         let file = places.iter().map(|place| place.file).min().unwrap_or(0);
         places.retain(|place| place.file == file);
-        let (path, parsed) = files.map_or((self.path, self.source), |files| {
+        let read = |files: &'r Files<'r>| {
             let (path, parsed) = &files.read()[file];
             (*path, parsed)
-        });
+        };
+        let (path, parsed) = match within {
+            FoundIn::Own => (self.path, self.source),
+            FoundIn::Imported(at) => read(&self.imported[at]),
+            FoundIn::Beside => read(&self.beside),
+        };
         Found {
-            unit,
+            within,
             path,
             parsed,
             name: call.name,
@@ -545,7 +560,7 @@ impl<'r, 't: 'r> Reach<'r, 't> {
     }
 }
 
-fn are_of_one_type(members: &[(usize, &Place, Option<&str>)]) -> bool {
+fn are_of_one_type(members: &[(FoundIn, &Place, Option<&str>)]) -> bool {
     members.windows(2).all(|pair| pair[0].2 == pair[1].2)
 }
 
@@ -626,7 +641,7 @@ pub fn resolve_callees(
     }
     let mut rows = rows(&found);
     rows.extend(passed_on);
-    rows.sort_by_key(|(unit, row)| (row.by_name, *unit, row.lines.first()));
+    rows.sort_by_key(|(within, row)| (row.by_name, *within, row.lines.first()));
     let mut seen = HashSet::new();
     let resolved = rows.into_iter().map(|(_, row)| row);
     let resolved = resolved.filter(|row| seen.insert((row.file.clone(), row.lines.first())));
@@ -649,15 +664,15 @@ fn bound_names(binding: &Binding) -> impl Iterator<Item = &str> {
         .filter(|name| !name.is_empty())
 }
 
-/// The row of each of `found`, with where its file stands among those in reach.
-fn rows(found: &[Found]) -> Vec<(usize, ResolvedCallee)> {
+/// The row of each of `found`, with which of the files in reach it is in.
+fn rows(found: &[Found]) -> Vec<(FoundIn, ResolvedCallee)> {
     let mut outlines: HashMap<&Path, Vec<OutlineEntry>> = HashMap::new();
     let rows = found.iter().map(|found| {
         let outline = outlines.entry(found.path);
         let entries = outline.or_insert_with(|| outline_entries(found.parsed));
         let lines: Vec<LineRange> = found.places.iter().map(|place| place.lines).collect();
         let row = row(entries, found.path, found.name, &lines, found.by_name);
-        (found.unit, row)
+        (found.within, row)
     });
     rows.collect()
 }
