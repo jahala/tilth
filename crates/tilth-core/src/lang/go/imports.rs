@@ -19,7 +19,6 @@ pub(crate) const IMPORTS: ImportRules = ImportRules {
         max_depth: Some(1),
         read: |node, src, out| specs(node, node, src, out),
     },
-    is_line: |line| line.starts_with("import "),
     is_external: |_| true,
     source_in: source_by_shape,
     resolver: Some(Resolver {

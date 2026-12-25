@@ -131,6 +131,7 @@ mod tests {
         let dir = tree();
         let query = Query {
             find,
+            door: crate::search::Door::Mcp,
             walk: Walk::new(dir.path(), WalkConfig::default()),
             context: None,
             full: false,

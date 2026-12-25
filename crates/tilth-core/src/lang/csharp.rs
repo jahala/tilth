@@ -103,7 +103,6 @@ const IMPORTS: ImportRules = ImportRules {
         max_depth: None,
         read: read_using,
     },
-    is_line,
     is_external: |_| true,
     source_in: source_by_shape,
     resolver: None,
@@ -195,17 +194,6 @@ fn names_operand_of_nameof(argument: Node, src: &str) -> bool {
     let call = argument.parent().and_then(|arguments| arguments.parent());
     let function = call.and_then(|call| call.child_by_field_name("function"));
     function.is_some_and(|function| text(function, src) == "nameof")
-}
-
-/// Whether `line` opens a using directive. A `using` statement disposes of a
-/// value: it opens with a parenthesis or declares a variable after its type.
-fn is_line(line: &str) -> bool {
-    let line = line.strip_prefix("global ").unwrap_or(line);
-    line.strip_prefix("using ").is_some_and(|rest| {
-        let rest = rest.strip_prefix("static ").unwrap_or(rest);
-        let name = rest.split(['=', ';']).next().unwrap_or_default().trim();
-        !name.contains(['(', ' '])
-    })
 }
 
 /// `using A.B;`, `using static A.B;` and the alias `using X = A.B;` name the

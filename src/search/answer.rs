@@ -10,18 +10,41 @@ use tilth_core::program::callees::ResolvedCalleeNode;
 use tilth_core::program::siblings::ResolvedSibling;
 use tilth_core::Caller;
 
+use super::Door;
 use crate::types::{FacetKind, FileMatches, Hit, SearchResult};
 
 /// The answer to one name, text or pattern.
 pub(super) struct Part<'a> {
     /// The search's totals and notes, and its hits.
     pub facts: &'a SearchResult,
+    /// Only on an answer without matches.
+    pub other_reading: Option<&'a OtherReading>,
     pub overview: Option<Overview>,
     pub layout: Layout<'a>,
     /// Where every match is; `None` when the entries show them all.
     pub locations: Option<Locations>,
     /// What the fit left out; `None` when the whole part fits.
     pub left_out: Option<LeftOut>,
+}
+
+/// Another way to read a query that found nothing, which does find something
+/// in the same files.
+pub(super) struct OtherReading {
+    pub reading: Reading,
+    /// The pattern that asks for it.
+    pub pattern: String,
+    /// How many matches the pattern has.
+    pub matches: usize,
+    pub door: Door,
+}
+
+/// What a query read as literal text may have meant.
+#[derive(Clone, Copy)]
+pub(super) enum Reading {
+    /// Itself, as a pattern.
+    Pattern,
+    /// Any of the names between its commas.
+    List,
 }
 
 /// What a fit left out of an answer to keep it within `budget` tokens.

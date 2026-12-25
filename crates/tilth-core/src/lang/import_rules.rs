@@ -14,9 +14,6 @@ use crate::manifests::Manifests;
 pub(crate) struct ImportRules {
     /// How its import statements are found and read.
     pub(crate) statements: Statements,
-    /// Whether a line, without its indent, opens an import statement
-    /// (`imports::is_import_line`).
-    pub(crate) is_line: fn(&str) -> bool,
     /// Whether an import's source, read alone, names code outside the
     /// project (`imports::is_external`). Some imports it calls external are
     /// the project's own, which only the disk tells the `resolver`.
@@ -54,7 +51,6 @@ impl ImportRules {
     /// The rules of a language whose imports tilth does not read.
     pub(crate) const NONE: Self = Self {
         statements: Statements::None,
-        is_line: |_| false,
         is_external: |_| true,
         source_in: source_by_shape,
         resolver: None,
@@ -379,7 +375,7 @@ pub(crate) fn source_by_shape(statement: &str) -> String {
 
 /// What follows the `use` that `line` opens, under any visibility of Rust's:
 /// `pub`, `pub(crate)`, `pub(in a::b)`.
-pub(crate) fn after_use(line: &str) -> Option<&str> {
+fn after_use(line: &str) -> Option<&str> {
     let item = line.strip_prefix("pub").map_or(line, |rest| {
         let scope = rest.strip_prefix('(').and_then(|rest| rest.split_once(')'));
         scope.map_or(rest, |(_, item)| item).trim_start()

@@ -1,11 +1,9 @@
 use std::path::Path;
 
 use crate::format;
+use tilth_core::program::imports::extract_import_source;
 use tilth_core::program::table::spec;
-use tilth_core::{
-    extract_import_source, Import, Lang, Outline, OutlineEntry, OutlineKind, Parsed, TestEntry,
-    TestKind,
-};
+use tilth_core::{Import, Lang, Outline, OutlineEntry, OutlineKind, Parsed, TestEntry, TestKind};
 
 /// What each outline entry shows besides its line range.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -193,9 +191,9 @@ const SOURCES_SHOWN: usize = 5;
 /// [`SOURCES_SHOWN`] sources by [`format::capped_list`].
 ///
 /// Each module a statement names counts once, so a Go block or a Rust group
-/// lists its members. A statement with no module in `imports` (C# and the
-/// other languages `extract_imports` does not read) counts once, by the
-/// source its own text names.
+/// lists its members. A statement that imports nothing (Go's `import ()`,
+/// Rust's `use a::{};`) has no module in `imports` and counts once, by what
+/// its own text names.
 fn format_imports(statements: &[&OutlineEntry], imports: &[Import], lang: Lang) -> String {
     let mut named: Vec<String> = Vec::new();
     for statement in statements {
@@ -207,7 +205,7 @@ fn format_imports(statements: &[&OutlineEntry], imports: &[Import], lang: Lang) 
                 .map(|i| i.source.clone()),
         );
         if named.len() == before {
-            named.push(extract_import_source(&statement.name, Some(lang)));
+            named.push(extract_import_source(&statement.name, lang));
         }
     }
 
@@ -421,6 +419,18 @@ type UserId = String
             outline_python.contains("[1-]   imports: os, json, a.b\n"),
             "{outline_python}"
         );
+    }
+
+    #[test]
+    fn a_statement_that_imports_nothing_shows_what_its_text_names() {
+        for (lang, source, summary) in [
+            (Lang::Go, "package m\n\nimport ()\n", "imports: ()"),
+            (Lang::Rust, "use a::{};\n", "imports: a"),
+            (Lang::Elixir, "alias A.{}\n", "imports: A.{}"),
+        ] {
+            let outline = outline(source, lang, 1000);
+            assert!(outline.ends_with(summary), "{lang:?}: {outline}");
+        }
     }
 
     /// A Python `from` import is an import: the summary names its module.
