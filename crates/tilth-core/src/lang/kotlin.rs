@@ -12,6 +12,7 @@ use crate::lang::spec::{
     CallForms, EntryRules, LangSpec, NameRule, OutlineWords, StdlibRule, StripFamily, TestRules,
 };
 use crate::lang::treesitter::{bound_parts, extract_definition_name, has_child, is_bodiless};
+use crate::types::Lang;
 
 const CALLEE_QUERY: &str = concat!(
     "(call_expression (identifier) @callee)\n",
@@ -93,7 +94,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     line_comment: "//",
     strip_family: Some(StripFamily::JavaKotlinCSharp),
     callee_filter: None,
-    is_callee_keyword: |_| false,
+    calls_into: &[Lang::Java, Lang::Scala],
     call_forms: CallForms {
         members_bare: true,
         extended_type: Some(extended_type),

@@ -5,7 +5,9 @@
 
 use tree_sitter::Node;
 
-use crate::lang::treesitter::{bound_parts, extract_definition_name, in_function, name_text};
+use crate::lang::treesitter::{
+    bound_parts, extract_definition_name, first_line, in_function, name_node, name_text,
+};
 use crate::lines::line_of;
 use crate::types::OutlineKind;
 
@@ -285,6 +287,10 @@ impl Difference {
 /// the node defines nothing.
 pub(crate) type NameReader = fn(Node, &[&str]) -> Option<String>;
 
+/// Gives the node of the name a node defines, given the lines of its file.
+/// `None` when the node defines nothing.
+pub(crate) type NameNode = for<'t> fn(Node<'t>, &[&str]) -> Option<Node<'t>>;
+
 /// Gives what a declaration declares, in source order: the node of each name,
 /// and of each pattern that takes a value apart.
 pub(crate) type TargetReader = for<'t> fn(Node<'t>) -> Vec<Node<'t>>;
@@ -299,7 +305,10 @@ enum Naming {
     /// One, in a field most grammars keep a name in. A node without it is a
     /// definition without a name: `enum { LEFT }`.
     InField,
-    /// One, or none, as the row's own reader says.
+    /// One, or none, in the node the row's own reader gives.
+    At(NameNode),
+    /// One, or none, as the row's own reader says it, whether or not the
+    /// source spells it so.
     Read(NameReader),
     /// Any number, in the targets of a declaration.
     Bound(TargetReader, IsName),
@@ -337,6 +346,14 @@ impl Row {
         }
     }
 
+    /// The row whose names stand in the nodes `name` gives.
+    pub(crate) const fn named_at(self, name: NameNode) -> Self {
+        Self {
+            naming: Naming::At(name),
+            ..self
+        }
+    }
+
     /// The row with a name reader of its own.
     pub(crate) const fn named(self, name: NameReader) -> Self {
         Self {
@@ -364,25 +381,39 @@ impl Row {
 
     /// The names `node` defines, in source order.
     fn names_of(&self, node: Node, lines: &[&str]) -> Vec<Name> {
-        let read = match self.naming {
-            Naming::InField => extract_definition_name,
-            Naming::Read(read) => read,
-            Naming::Bound(targets, is_name) => {
-                let parts = targets(node).into_iter().flat_map(bound_parts);
-                let names = parts.filter_map(|part| {
-                    let text = name_text(part, lines);
-                    is_name(part, &text).then(|| Name {
-                        text,
-                        line: line_of(part),
-                    })
+        let name = match self.naming {
+            Naming::InField => extract_definition_name(node, lines),
+            Naming::At(name) => name(node, lines).map(|name| first_line(name, lines).to_owned()),
+            Naming::Read(read) => read(node, lines),
+            Naming::Bound(..) => {
+                let names = self.name_nodes_of(node, lines).into_iter();
+                let names = names.map(|part| Name {
+                    text: name_text(part, lines),
+                    line: line_of(part),
                 });
                 return names.collect();
             }
         };
-        let name = read(node, lines).map(|text| Name {
+        let name = name.map(|text| Name {
             text,
             line: name_line(node),
         });
+        name.into_iter().collect()
+    }
+
+    /// The nodes that spell the names `node` defines. None for a name the
+    /// source does not spell: Swift's `deinit`.
+    fn name_nodes_of<'t>(&self, node: Node<'t>, lines: &[&str]) -> Vec<Node<'t>> {
+        let name = match self.naming {
+            Naming::InField | Naming::Read(_) => name_node(node),
+            Naming::At(name) => name(node, lines),
+            Naming::Bound(targets, is_name) => {
+                let parts = targets(node).into_iter().flat_map(bound_parts);
+                return parts
+                    .filter(|part| is_name(*part, &name_text(*part, lines)))
+                    .collect();
+            }
+        };
         name.into_iter().collect()
     }
 
@@ -442,6 +473,11 @@ impl<'t> Definition<'t> {
     /// Each name it defines, in source order.
     pub fn names(&self) -> impl Iterator<Item = &Name> {
         std::iter::once(&self.first).chain(&self.others)
+    }
+
+    /// The nodes that spell its names, in source order.
+    pub(crate) fn name_nodes(&self, lines: &[&str]) -> Vec<Node<'t>> {
+        self.row.name_nodes_of(self.node, lines)
     }
 
     /// Whether `name` is one it defines.
@@ -683,18 +719,63 @@ mod tests {
         ] {
             let parsed = parse(source, lang);
             let lines = parsed.lines();
-            let mut nodes = vec![parsed.root()];
-            let node = loop {
-                let node = nodes.pop().expect("a node of the kind");
-                if node.kind() == kind {
-                    break node;
-                }
-                nodes.extend(node.children(&mut node.walk()));
-            };
+            let node = first_of(parsed.root(), kind);
             let read = spec(lang).defines.read(node, &lines, Reader::Search);
             let names = read.iter().flat_map(Definition::names);
             let names: Vec<&str> = names.map(|name| name.text.as_str()).collect();
             assert_eq!(names, expected, "{source}");
+        }
+    }
+
+    /// The node of a name is the one that defines it, marked `|` here, wherever
+    /// else in the definition the same word stands.
+    #[test]
+    fn a_name_stands_in_the_node_that_defines_it() {
+        for (lang, kind, marked) in [
+            (
+                Lang::Go,
+                "method_declaration",
+                "package p\nfunc (run *T) |run() {}\n",
+            ),
+            (Lang::Go, "var_spec", "package p\nvar |a, |b int\n"),
+            (
+                Lang::C,
+                "function_definition",
+                "struct point |point(void) {}\n",
+            ),
+            (Lang::Rust, "impl_item", "impl<Foo> |Foo {}\n"),
+            (Lang::Elixir, "call", "def |def(a), do: a\n"),
+            (Lang::Elixir, "unary_operator", "@type |t(a) :: a\n"),
+            (
+                Lang::JavaScript,
+                "assignment_expression",
+                "send.|send = function () {};\n",
+            ),
+            (Lang::Bash, "variable_assignment", "|RATE=RATE\n"),
+            (Lang::Swift, "deinit_declaration", "class A { deinit {} }\n"),
+        ] {
+            let source = marked.replace('|', "");
+            let marks = marked.match_indices('|').enumerate();
+            let expected: Vec<usize> = marks.map(|(before, (at, _))| at - before).collect();
+            let parsed = parse(&source, lang);
+            let lines = parsed.lines();
+            let node = first_of(parsed.root(), kind);
+            let read = spec(lang).defines.read(node, &lines, Reader::Outline);
+            let names = read.expect("a definition").name_nodes(&lines);
+            let starts: Vec<usize> = names.iter().map(Node::start_byte).collect();
+            assert_eq!(starts, expected, "{marked}");
+        }
+    }
+
+    /// The first node of `kind` in the tree under `root`.
+    fn first_of<'t>(root: Node<'t>, kind: &str) -> Node<'t> {
+        let mut nodes = vec![root];
+        loop {
+            let node = nodes.pop().expect("a node of the kind");
+            if node.kind() == kind {
+                break node;
+            }
+            nodes.extend(node.children(&mut node.walk()));
         }
     }
 

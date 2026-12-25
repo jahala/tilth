@@ -11,7 +11,7 @@ pub mod callees {
 }
 pub mod callers {
     pub use crate::search::callers::oversized_code_holding;
-    pub use crate::search::leads::{Lead, Sought, find_callers};
+    pub use crate::search::leads::{Callable, Lead, Sought, find_callers};
 }
 pub mod canonical {
     pub use crate::canonical::{normalize_path, path};
@@ -45,7 +45,7 @@ pub mod manifests {
 }
 pub mod outline {
     pub use crate::outline::{
-        header_end, heading_level, heading_text, parse_markdown, walk_top_level,
+        Declared, heading_level, heading_text, parse_markdown, walk_top_level,
     };
 }
 pub mod parser {

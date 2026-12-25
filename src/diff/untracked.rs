@@ -12,7 +12,7 @@ use super::change::FileOverlay;
 use super::error::Unread;
 use super::overlay::{Unlinked, compute_overlay};
 use super::parse::{self, DiffLine, DiffLineKind, FileDiff, FileStatus, Hunk};
-use super::sides::Sides;
+use super::sides::{Sides, Texts};
 use crate::git::{Git, GitError};
 
 /// How many untracked files a diff reads and shows. The rest are counted,
@@ -89,7 +89,7 @@ fn added(path: &Path, sides: &Sides, repo: &Path) -> Unlinked {
             return unread(path, why).into();
         }
     }
-    let mut file = compute_overlay(&file_diff, sides, repo);
+    let mut file = compute_overlay(&file_diff, &Texts::new(sides, repo));
     file.overlay.status = FileStatus::Untracked;
     file
 }

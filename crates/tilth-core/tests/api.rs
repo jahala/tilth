@@ -12,9 +12,10 @@ use tilth_core::{
     Binding, BloomFilterCache, Call, Caller, CallerMatch, CallerWalk, Cancel, DataEntry,
     DataFormat, DataKey, DataOutline, Dependent, DepsResult, FileType, Import, ImportLine, Lang,
     LineRange, Link, LocalDep, ModDecl, Outline, OutlineEntry, OutlineKind, Parsed, SymbolPath,
-    TestEntry, TestKind, TilthError, Unit, Walk, WalkConfig, analyze_deps, detect_file_type,
-    detect_file_type_with_content, extract_imports, find_callers_batch, is_external, is_test_file,
-    outline_entries, resolve_related_files, resolve_units, rust_mod_declarations, test_entries,
+    TestEntry, TestKind, TilthError, Unit, UnreadSide, Walk, WalkConfig, analyze_deps,
+    detect_file_type, detect_file_type_with_content, extract_imports, find_callers_batch,
+    is_external, is_test_file, outline_entries, resolve_related_files, resolve_units,
+    rust_mod_declarations, test_entries,
 };
 
 struct Sample {
@@ -448,6 +449,8 @@ fn callers_across_two_files_name_the_calling_function_and_line() {
     .unwrap();
     assert!(walk.skipped_large.is_empty(), "{walk:?}");
     assert!(walk.retired.is_empty(), "without limits nothing retires");
+    let unread: &Vec<UnreadSide> = &walk.unread_sides;
+    assert!(unread.is_empty(), "no file has a merge conflict");
     let found: Vec<(String, CallerMatch)> = walk.per_file.into_iter().flatten().collect();
     assert_eq!(found.len(), 1, "{found:?}");
     let (target, m) = &found[0];

@@ -644,6 +644,7 @@ mod tests {
             ],
             call: Call {
                 boundary: Boundary::of(None, Some(&root)),
+                callers_in: Ok(root.clone()),
                 server_root: Some(root.clone()),
                 diff: true,
             },

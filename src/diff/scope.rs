@@ -1,6 +1,6 @@
 //! Which files of a diff a scope names, and which function of a file.
 
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 use tilth_core::WalkConfig;
 use tilth_core::program::canonical;
@@ -9,7 +9,7 @@ use super::answer::Function;
 use super::change::FileOverlay;
 use super::error::DiffError;
 use crate::git::{self, GitError};
-use crate::scope::{ScopeError, is_denied};
+use crate::scope::{ScopeError, Wide, is_denied, wide};
 
 /// Split `path:function` into its parts. A trailing `:` names no function.
 fn split_function(scope: &str) -> (&str, Option<&str>) {
@@ -73,15 +73,15 @@ impl ScopeSpec {
     pub fn new(scope: &str, base: &Path, toplevel: Option<&Path>) -> Self {
         let (path, function) = split_function(scope);
         let given = Path::new(path);
-        let absolute = lexical_normalize(&base.join(given));
+        let absolute = canonical::normalize_path(&base.join(given));
         let from_top = match toplevel {
             Some(top) => relative_to(&absolute, top),
-            None if given.is_relative() => Some(lexical_normalize(given)),
+            None if given.is_relative() => Some(canonical::normalize_path(given)),
             None => None,
         };
         let suffix = given
             .is_relative()
-            .then(|| lexical_normalize(given))
+            .then(|| canonical::normalize_path(given))
             .filter(|p| !p.as_os_str().is_empty());
         Self {
             raw: path.to_string(),
@@ -129,6 +129,21 @@ impl ScopeSpec {
         }
     }
 
+    /// Refuses a scope that names no changed file, unless it is there to have
+    /// changed.
+    pub fn without_a_hit(&self) -> Result<(), DiffError> {
+        let scope = || self.raw.clone();
+        // With no repository top, an absolute scope matches no path, so its
+        // existing on disk says nothing about the diff.
+        if self.from_top.is_none() && self.suffix.is_none() {
+            Err(DiffError::UnplacedScope { scope: scope() })
+        } else if self.exists || self.is_dir {
+            Ok(())
+        } else {
+            Err(DiffError::NotInDiff { scope: scope() })
+        }
+    }
+
     /// The files this scope names and how they show, or `None` when nothing
     /// changed there. Only the best kind of [`Hit`] counts, and a trailing
     /// part of a path must be that of one file.
@@ -137,19 +152,7 @@ impl ScopeSpec {
         mut files: Vec<FileOverlay>,
     ) -> Result<Option<(View<'_>, Vec<FileOverlay>)>, DiffError> {
         let Some(best) = files.iter().filter_map(|file| self.hit(file)).min() else {
-            // With no repository top, an absolute scope matches no path, so
-            // its existing on disk says nothing about the diff.
-            return if self.from_top.is_none() && self.suffix.is_none() {
-                Err(DiffError::UnplacedScope {
-                    scope: self.raw.clone(),
-                })
-            } else if self.exists || self.is_dir {
-                Ok(None)
-            } else {
-                Err(DiffError::NotInDiff {
-                    scope: self.raw.clone(),
-                })
-            };
+            return self.without_a_hit().map(|()| None);
         };
         files.retain(|file| self.hit(file) == Some(best));
         match best {
@@ -176,17 +179,21 @@ impl ScopeSpec {
 ///
 /// `base` (the caller's checkout) picks the repository. A scope
 /// that lies outside it names its own instead: a scope in another worktree
-/// diffs that worktree, and blast counts callers there (#321).
-pub(super) fn checkout(base: &Path, scope: Option<&str>) -> Result<(PathBuf, PathBuf), DiffError> {
+/// diffs that worktree, and blast counts callers there (#321), unless that is
+/// too [`Wide`].
+pub(super) fn checkout(
+    base: &Path,
+    scope: Option<&str>,
+) -> Result<(Result<PathBuf, Wide>, PathBuf), DiffError> {
     let top = git::toplevel(base);
     let Some((path, _)) = scope.map(split_function) else {
-        return Ok((base.to_path_buf(), top?));
+        return Ok((Ok(base.to_path_buf()), top?));
     };
-    let full = lexical_normalize(&base.join(path));
+    let full = canonical::normalize_path(&base.join(path));
     if let Ok(t) = top
         && relative_to(&full, &t).is_some()
     {
-        return Ok((base.to_path_buf(), t));
+        return Ok((Ok(base.to_path_buf()), t));
     }
     // A scope may name a file or directory the diff removed, so its
     // repository is found from the nearest directory that still exists.
@@ -203,7 +210,7 @@ pub(super) fn checkout(base: &Path, scope: Option<&str>) -> Result<(PathBuf, Pat
             source,
         }
     })?;
-    Ok((top.clone(), top))
+    Ok((wide(&top).map_or_else(|| Ok(top.clone()), Err), top))
 }
 
 /// The symbol of `file` that `name` names: a qualified name (`Type::method`,
@@ -235,24 +242,6 @@ pub(super) fn function(file: &FileOverlay, name: &str) -> Function {
             matches: candidates,
         },
     }
-}
-
-/// Drop `.` parts and resolve `..` against the part before it, without
-/// touching the filesystem (a removed directory no longer exists).
-fn lexical_normalize(path: &Path) -> PathBuf {
-    let mut out = PathBuf::new();
-    for part in path.components() {
-        match part {
-            Component::CurDir => {}
-            Component::ParentDir => {
-                if !out.pop() {
-                    out.push("..");
-                }
-            }
-            other => out.push(other.as_os_str()),
-        }
-    }
-    out
 }
 
 /// `path` relative to `top`, comparing through symlinks: on macOS `/tmp` is
@@ -311,6 +300,18 @@ mod tests {
             .unwrap();
             assert!(result.contains("$notes = 3"), "{scope}: {result}");
         }
+    }
+
+    /// A path above the caller's directory is no trailing part of another.
+    #[test]
+    fn a_scope_two_folders_up_names_no_file_of_that_name_elsewhere() {
+        let dir = repo_with(&[("a/b/here.rs", "fn h() {}\n"), ("c/x.rs", "fn x() {}\n")]);
+        write_files(dir.path(), &[("c/x.rs", "fn x() { y() }\n")]);
+        let base = dir.path().join("a/b");
+        let err = diff_at(&base, Source::Uncommitted, Some("../../x.rs")).unwrap_err();
+        assert!(matches!(err, DiffError::NotInDiff { .. }), "{err}");
+        let found = diff_at(&base, Source::Uncommitted, Some("../../c/x.rs")).unwrap();
+        assert!(found.contains("c/x.rs"), "{found}");
     }
 
     #[test]

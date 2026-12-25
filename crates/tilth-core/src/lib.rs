@@ -49,7 +49,7 @@ pub use lang::{detect_file_type, detect_file_type_with_content, is_test_file};
 pub use lines::LineRange;
 pub use outline::{Outline, outline_entries};
 pub use parsed::Parsed;
-pub use search::callers::{CallerMatch, CallerWalk, find_callers_batch};
+pub use search::callers::{CallerMatch, CallerWalk, UnreadSide, find_callers_batch};
 pub use search::deps::{Call, Dependent, DepsResult, ImportLine, Link, LocalDep, analyze_deps};
 pub use search::scope::{Caller, SymbolPath};
 pub use search::walk::{Cancel, Walk, WalkConfig};

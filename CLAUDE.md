@@ -13,16 +13,16 @@ crates/tilth-core/src/
   lang/
     mod.rs             What a path, a name or a text says of a language: detect_file_type(), outline_language() (its grammar), is_test_file(), package_root().
     table.rs           spec(), the one dispatch from a Lang to its LangSpec.
-    spec.rs            LangSpec, one per language, and the types of its fields (grammar, what its nodes define, callee query and keywords, what the form of a call says, sibling rules, import rules, stdlib rule, name rule, what opens a line comment, test rules, outline entries and words).
+    spec.rs            LangSpec, one per language, and the types of its fields (grammar, what its nodes define, callee query and which of its captures are calls, what the form of a call says, the languages it calls into, sibling rules, import rules, stdlib rule, name rule, what opens a line comment, test rules, outline entries and words).
     definitions.rs     What a language's nodes define: Definitions, a table per language whose rows give a node kind its Thing (label, weight, outline kind and whether it holds members follow from it, the same in every language), and read(), the one answer symbol search, scope.rs and outline.rs share. All three know the same definitions: a Difference in a row is an answer that does not follow from its thing, and one that keeps a definition from a reader states a fact of the language.
     import_rules.rs    ImportRules, how a language's files name other modules and which files those are: the statement query and reader, is_external, source_in, the resolver, a file's module name, the packages around a node and their files, where a type's name can stand, what a statement passes on (Passes) and a file re-exports, how an import names the module around its file (Around), a header's prototypes, private names, and which imports leave the project (Outside). Also the data a reader gives (Import, Binding, ModDecl, Reference) and the node helpers the readers share.
-    entries.rs         signature_of() and doc_comment(): what most languages' outline entries say of a node. header_end(): where a definition's header stops and its code starts, from the tree.
+    entries.rs         header(), header_end() and doc_comment(): what most languages' outline entries say of a node, and where its header stops and its code starts, from the tree.
     test_calls.rs      called_tests(): the describe/it/test calls most languages' test files are made of, as each grammar writes a call.
     treesitter.rs      Shared AST rules: extract_definition_name(), bound_parts() (the names in a pattern), one_line() (a node's text without its comments), the kinds that wrap or pass through to definitions. compiled_query(): the one compiled-Query cache.
     detection.rs       Generated file detection (lockfiles, .min.js).
     <lang>.rs          One spec per language: all that is true of it alone, its import rules included. go/, javascript/ (shared by TypeScript and TSX), python/, rust/ and scala/ keep the rules in an imports.rs of their own. c.rs, cpp.rs and go/mod.rs also hold test fixtures, shared with the binary's tests through the `test-fixtures` feature.
   search/
-    walk.rs            The shared directory walker: Walk (scope, file, glob, WalkConfig), WalkConfig (threads, gitignore, Cancel), SKIP_DIRS, .tilthignore, glob filter. ParallelWalk::collect() returns what the visitors found in each file, in path order. A set Cancel stops every walk in the walker itself.
+    walk.rs            The shared directory walker: Walk (scope, file, glob, WalkConfig), WalkConfig (threads, gitignore, Cancel), SKIP_DIRS, .tilthignore, glob filter. ParallelWalk::collect() returns what the visitors found in each file, in path order; rounds() and read_each() read the files in that order, for a walk that may stop early. A set Cancel stops every walk in the walker itself.
     callers.rs         Structural call-site detection (tree-sitter + memchr pre-filter): find_callers_batch(), CallerMatch.
     callees.rs         The calls inside a definition, each tied to what it can mean by how it is written; a call on a value is tied by name and marked.
     callee_query.rs    Per-language tree-sitter call-expression queries, shared by callers.rs and callees.rs.
@@ -35,7 +35,7 @@ crates/tilth-core/src/
       taken.rs         The names the target takes from each file it uses: those its imports bind, and those it reaches through them.
       definers.rs      Definers: how many other files define each of the target's names, which orders the dependents only a name ties. Counted in the walk for callers.
       bound.rs         Names: what a file's imports bind, and whether its own code gives a name another meaning at a place. The one rule leads and deps ask.
-    leads.rs           The call sites of a name, each with where the imports of its file lead it: find_callers(), Lead. Leads::lead_away() says when that is to none of the definitions looked for.
+    leads.rs           The call sites of a name, each with where the imports of its file lead it: find_callers(), Lead. Leads::lead_away() says when that is to none of the definitions looked for, and Sought which calls can mean none of them by their language and form.
     bloom_walk.rs      Shared file-prefilter for relational queries (callers/callees/deps): size gate + bloom-filter pre-check before a full parse.
   index/
     bloom.rs           Bloom filter cache for fast "file contains symbol?" pre-check. A filter answers only for the text it was built from.
@@ -44,7 +44,7 @@ crates/tilth-core/src/
     resolve.rs         From references to the files and packages they name: resolve_related_files(), resolve_units(), Unit.
   manifests.rs         Manifests: the go.mod and Cargo manifests import resolution reads, each once per value, what a Cargo package depends on from outside the project, and the members a Cargo or npm workspace lists.
   test_structure.rs    describe/it/test structure of a test file as data: test_entries().
-  outline.rs           Outline entries, built from what lang/definitions.rs says a node defines: walk_top_level(), outline_entries(), and Outline (entries, imports, test entries) of a file. Also the Markdown helpers.
+  outline.rs           Outline entries, built from what lang/definitions.rs says a node defines: walk_top_level(), whose Declared holds an entry with its node, its names' places and its header's end; outline_entries(), the entries alone; and Outline (entries, imports, test entries) of a file. Also the Markdown helpers.
   parsed.rs            Parsed: a text with its language and its tree-sitter tree. Parsed::new is the one door to a parse of code.
   parser.rs            The one parser every parse goes through (tree(), tree_as_written()): a text and a grammar, of no language it knows. It gives no tree past a bound of work (#584) or of 1,000 levels, which every recursive walk fits its stack at (#607). A text with merge conflicts is parsed without their markers where its grammar cannot read it as it stands; tree_as_written() keeps them, for the parse check after an edit. unread_sides() gives the tree and lines of the side of each conflict that tree() left out. clippy.toml forbids tree_sitter::Parser::new elsewhere.
   conflict.rs          Merge conflicts in a text: find(), the one place their markers are recognised, the ranges a parse reads without them, and the side it left out.
@@ -103,7 +103,7 @@ src/
     answer.rs          The answer as data: Answer (Nothing, Overview, File, Function, Log).
     change.rs          What changed, as data: FileOverlay (a file) and SymbolChange (a symbol in it), with the Versions, ChangeType and Edit that say how.
     error.rs           DiffError: why a diff has no answer, with GitError and Error whole in it. Unread: why one file of an answer shows no symbols.
-    sides.rs           Source and the two versions it compares (Sides), the patch git makes of them, and what each holds of a file. The one place that knows what a range means.
+    sides.rs           Source and the two versions it compares (Sides), the patch git makes of them, and what each holds of a file (Texts: one git reads many). The one place that knows what a range means.
     parse.rs           Unified diff parser: git diff output → Vec<FileDiff>, with the types a patch is told in.
     symbols.rs         The symbols of one side of a file (DiffSymbol): name, whole declaration header, and the hashes that say when two are the same.
     matching.rs        Which symbol became which (Matching): by identity, then by the same text, then by a similar one. The one home of when two bodies are the same or alike.
@@ -174,7 +174,7 @@ src/
   timeout.rs           Per-request wall-clock timeout for sync tool calls — worker thread + bounded channel; on expiry sets the call's Cancel so its walks stop, and tracks abandoned threads until they end.
   util.rs              atomic_write_bytes() — shared by write/ and install/.
   diag.rs              The one stderr sink: emit(). clippy.toml forbids std::io::stderr elsewhere.
-  git.rs               The one git runner: Git (pinned config, caller revisions after --end-of-options, optional time limit) and GitError. clippy.toml forbids Command::new elsewhere but the pager in main.rs.
+  git.rs               The one git runner: Git (pinned config, caller revisions after --end-of-options, optional time limit), texts() (many files by one git) and GitError. clippy.toml forbids Command::new elsewhere but the pager in main.rs.
   types.rs             Binary-only types (ViewMode, Capped, Hit, HitKind, SearchResult, FacetKind, FacetTotals) and estimate_tokens().
 npm/                   npm wrapper — postinstall downloads binary, run.js proxies to it.
 garden.json            What tilth is to the tools that install it beside others: how to install it, its CLI, skill and MCP faces, and what a session pays up front. tests/garden.rs holds it to the code; the release archives carry it and skills/SKILL.md.

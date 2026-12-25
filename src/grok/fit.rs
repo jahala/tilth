@@ -125,7 +125,7 @@ pub(super) mod tests {
     use crate::grok::print::print;
     use crate::grok::{Body, Request, ResolvedTarget, SiblingEntry, TestMatch};
     use crate::scope::Scope;
-    use crate::types::{Capped, estimate_tokens};
+    use crate::types::{Capped, Skipped, estimate_tokens};
     use tilth_core::program::callees::ResolvedCallee;
     use tilth_core::{
         BloomFilterCache, Caller, CallerMatch, LineRange, OutlineKind, SymbolPath, Walk,
@@ -167,7 +167,7 @@ pub(super) mod tests {
             tests_matched_by_name: false,
             calls_elsewhere: 0,
             delegate_body: None,
-            skipped_large: Vec::new(),
+            skipped: Skipped::default(),
         }
     }
 
@@ -254,7 +254,7 @@ pub(super) mod tests {
             test_name: named(format!("test{i}")),
         };
         answer.tests = with_more((0..3).map(test), capped);
-        answer.skipped_large = vec![PathBuf::from("/r/huge.rs")];
+        answer.skipped.too_large = vec![PathBuf::from("/r/huge.rs")];
         answer
     }
 

@@ -12,6 +12,7 @@ use crate::lang::spec::{
     StripFamily, TestRules,
 };
 use crate::lang::treesitter::{declarators, is_bodiless};
+use crate::types::Lang;
 
 const CALLEE_QUERY: &str = "(method_invocation name: (identifier) @callee)\n";
 
@@ -64,7 +65,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     line_comment: "//",
     strip_family: Some(StripFamily::JavaKotlinCSharp),
     callee_filter: None,
-    is_callee_keyword: |_| false,
+    calls_into: &[Lang::Kotlin, Lang::Scala],
     call_forms: CallForms {
         members_bare: true,
         bases: &["superclass", "super_interfaces"],

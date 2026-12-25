@@ -13,6 +13,6 @@ pkg_00/use_003.rs:13           use_3_2              → new
 pkg_00/use_004.rs:4            use_4_0              → new (by name)
 pkg_00/use_004.rs:13           use_4_2              → new
 
-... and 275 more by name only, 275 by a name no other file defines
+... and 275 more by name only, each by a name no other file defines
 
-[~247 tokens]
+[~248 tokens]

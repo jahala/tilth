@@ -115,6 +115,7 @@ pub mod __fuzz {
             call: Call {
                 boundary: Boundary::of(path.parent(), None),
                 server_root: None,
+                callers_in: Ok(path.parent().unwrap_or(path).to_path_buf()),
                 diff: true,
             },
         };
