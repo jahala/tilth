@@ -188,9 +188,21 @@ pub fn base_walk_builder(scope: &Path, config: WalkConfig) -> WalkBuilder {
         .require_git(!respect_gitignore)
         .parents(true)
         .add_custom_ignore_filename(".tilthignore");
-    let cancel = config.cancel.clone();
-    builder.filter_entry(move |entry| include_entry(entry, &cancel));
+    narrow(&mut builder, config, |_| true);
     builder
+}
+
+/// Narrows `builder`, a [`base_walk_builder`] of `config`, to the entries
+/// `keep` accepts too, and what lies below those. A builder holds one
+/// filter, so this sets the shared policy again beside `keep`, and a second
+/// call replaces the first.
+pub fn narrow(
+    builder: &mut WalkBuilder,
+    config: WalkConfig,
+    keep: impl Fn(&ignore::DirEntry) -> bool + Send + Sync + 'static,
+) {
+    let cancel = config.cancel.clone();
+    builder.filter_entry(move |entry| include_entry(entry, &cancel) && keep(entry));
 }
 
 /// Whether a walk visits `entry`: none once `cancel` is set.
@@ -280,15 +292,9 @@ pub fn walk_builder(walk: Walk<'_>) -> Result<WalkBuilder, TilthError> {
             })?;
             // A filter, not the builder's overrides: an override whitelist
             // outranks every ignore file and would bring ignored entries back.
-            let cancel = walk.config.cancel.clone();
-            builder.filter_entry(move |entry| {
-                include_entry(entry, &cancel)
-                    && !overrides
-                        .matched(
-                            entry.path(),
-                            entry.file_type().is_some_and(|ft| ft.is_dir()),
-                        )
-                        .is_ignore()
+            narrow(&mut builder, walk.config, move |entry| {
+                let is_dir = entry.file_type().is_some_and(|ft| ft.is_dir());
+                !overrides.matched(entry.path(), is_dir).is_ignore()
             });
         }
     }

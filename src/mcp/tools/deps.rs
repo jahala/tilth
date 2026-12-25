@@ -166,8 +166,8 @@ mod tests {
     }
 
     /// #422: one dependent with 3,000 calling functions answered with
-    /// ~56,000 tokens. With no `budget` it fits the default cap, keeps whole
-    /// rows, lists the rows that fit and says what it left out.
+    /// ~56,000 tokens. With `full` and no `budget` it fits the default cap,
+    /// keeps whole rows, lists the rows that fit and says what it left out.
     #[test]
     fn deps_without_budget_fits_the_default_cap() {
         let tmp = tempfile::tempdir().unwrap();
@@ -178,7 +178,7 @@ mod tests {
             let _ = writeln!(user, "fn user_function_number_{i}() {{ shared_helper(); }}");
         }
         std::fs::write(tmp.path().join("user.rs"), user).unwrap();
-        let args = serde_json::json!({ "path": target.to_str().unwrap() });
+        let args = serde_json::json!({ "path": target.to_str().unwrap(), "full": true });
         let capped = tool_deps(
             &args,
             &bloom(),
@@ -192,7 +192,7 @@ mod tests {
                 path: target.clone(),
                 scope: tmp.path().to_path_buf(),
                 fallback: None,
-                full: false,
+                full: true,
                 budget,
             };
             deps::deps(&request, &bloom(), WalkConfig::default()).unwrap()
