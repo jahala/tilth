@@ -119,7 +119,10 @@ src/
     format.rs          print(): writes an Answer and reads nothing; a test in it fails if it, or fit.rs, names a read. Formatters: overview, file detail, function detail, log, conflicts.
     fit.rs             Cuts a printed diff to its budget: Doc (a head and sections), and the one order its items are kept in (warnings, commits, files, conflicts, changed symbols, lines, lines outside symbols), so more budget never shows less.
   grok/
-    mod.rs             One-call symbol bundle (def + body + callers + callees + siblings + tests): the request both doors build (Request), answer(): resolves the target and does every read, into an Answer. grok() is answer() then print::print().
+    mod.rs             One-call symbol bundle (def + body + callers + callees + siblings + tests): the request both doors build (Request), answer(): resolves the target and does every read, into an Answer. grok() is answer() then print::print(). The callees, a thin wrapper's delegate and the siblings are found here.
+    answer.rs          The answer as data: Answer, and what it holds (ResolvedTarget, Body, SiblingEntry, TestMatch).
+    target.rs          resolve(): the target's text (a name, a qualified name or a path:line) to its definition and the one read and parse of its file.
+    calls.rs           find_calls(): the target's callers and tests in one walk, counted in full, with the first of them spread over the files.
     fit.rs             Cuts an answer to its budget: the longest prefix of its steps (Step) that fits. One row of each section, then the body's lines from both ends, then the other rows in turn.
     print.rs           print(): writes an Answer as far as the fit keeps it, with the counts of the rest, and reads nothing; a test in it fails if it names a read.
   read/

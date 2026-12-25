@@ -333,6 +333,9 @@ src/
 │   ├── mod.rs           Request; answer() resolves the target and does
 │   │                    every read into an Answer; grok() is answer()
 │   │                    then print::print()
+│   ├── answer.rs        The answer as data: Answer and what it holds
+│   ├── target.rs        The target's text to its definition and its file
+│   ├── calls.rs         Its callers and tests, in one walk
 │   ├── fit.rs           Cuts an Answer to its budget
 │   └── print.rs         Writes an Answer; reads nothing (a test in it
 │                        holds that)
