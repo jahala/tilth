@@ -201,7 +201,7 @@ mod tests {
         let full = cli(Some(u64::MAX));
         // Both end in a `[~N tokens]` line whose count differs.
         let body = |out: &str| out.rsplit_once("\n\n[~").unwrap().0.to_string();
-        assert!(crate::fit::fits(&capped, crate::budget::DEFAULT_BUDGET));
+        assert!(crate::fit::fits(&capped, crate::fit::DEFAULT_BUDGET));
         super::super::assert_fitted(&body(&capped), &body(&full));
         assert!(capped.contains("\nuser.rs:2 "), "{capped:.400}");
     }

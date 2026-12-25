@@ -1016,20 +1016,21 @@ mod tests {
     }
 
     /// Each resolve path hands the grok the `Parsed` it made, so one grok
-    /// parses its target's file once, and the caller walk, which parses
-    /// every file that names the target, once more (#487).
+    /// parses its target's file once. The walks that parse every file that
+    /// names the target, for its callers and for a name's definition, each
+    /// parse it once more (#487).
     #[test]
-    fn a_grok_parses_its_target_file_once_beside_the_caller_walk() {
+    fn a_grok_parses_its_target_file_once_beside_the_walks() {
         let tmp = tempfile::tempdir().unwrap();
         let engine = "// a grok parses this once\npub fn helper() -> u32 { 1 }\npub fn start() -> u32 {\n    helper()\n}\n";
         write_fixture(tmp.path(), "engine.rs", engine);
         write_fixture(tmp.path(), "main.rs", "fn main() {\n    start();\n}\n");
-        for spec in ["start", "engine.rs:4"] {
+        for (spec, walks) in [("start", 2), ("engine.rs:4", 1)] {
             let before = tilth_core::program::parses::of(engine);
             assert_eq!(grok_target(tmp.path(), spec).unwrap().name, "start");
             assert_eq!(
                 tilth_core::program::parses::of(engine) - before,
-                2,
+                1 + walks,
                 "{spec}"
             );
         }
@@ -2611,7 +2612,7 @@ fn h() {}
                     context: None,
                     full: false,
                     expand: 1,
-                    budget: crate::budget::DEFAULT_BUDGET,
+                    budget: crate::fit::DEFAULT_BUDGET,
                 };
                 crate::search::answer(&query, &cache, &bloom).unwrap()
             };

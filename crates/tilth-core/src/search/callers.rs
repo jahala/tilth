@@ -258,7 +258,7 @@ fn read_naming<T>(
     }
 
     // Read + size-gate + bloom prefilter in one shared step.
-    let (content, _mtime) =
+    let content =
         super::bloom_walk::read_with_bloom_check(path, words, bloom, crate::source::MAX_FILE_SIZE)?;
 
     // Fast byte check via memchr::memmem (SIMD) — cheap second pass that
