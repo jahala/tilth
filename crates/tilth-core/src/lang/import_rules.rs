@@ -437,33 +437,6 @@ pub(crate) enum CommonJsExport {
     Module,
 }
 
-/// What follows the directive when `line` opens a C `#include` or `#import`,
-/// which includes a file once. `#include_next` is neither: the header it
-/// names comes after this file in the build's search path, so it is never the
-/// one beside it.
-pub(crate) fn after_include(line: &str) -> Option<&str> {
-    let directive = line.strip_prefix('#')?.trim_start_matches([' ', '\t']);
-    let rest = directive
-        .strip_prefix("include")
-        .or_else(|| directive.strip_prefix("import"))?;
-    let word_goes_on = rest.starts_with(|c: char| c == '_' || c.is_alphanumeric());
-    (!word_goes_on).then_some(rest)
-}
-
-/// The header a C include names, in its quotes or angle brackets, from the
-/// text after the directive. Empty for a macro, which spells none.
-pub(crate) fn header_name(text: &str) -> &str {
-    let line = text.trim_start().lines().next().unwrap_or_default();
-    let close = match line.chars().next() {
-        Some('"') => '"',
-        Some('<') => '>',
-        _ => return "",
-    };
-    line[1..]
-        .find(close)
-        .map_or("", |length| &line[..length + 2])
-}
-
 /// The name of a file's module where that is the file's stem.
 pub(crate) fn module_by_stem(file: &Path, _: &Manifests) -> Option<String> {
     file.file_stem()?.to_str().map(str::to_string)
