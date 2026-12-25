@@ -136,15 +136,7 @@ mod tests {
     use std::time::SystemTime;
 
     fn usage(path: &Path, line: &str) -> Hit {
-        Hit::new(
-            path,
-            1,
-            line,
-            true,
-            1,
-            SystemTime::UNIX_EPOCH,
-            HitKind::Usage,
-        )
+        Hit::new(path, 1, line, 1, SystemTime::UNIX_EPOCH, HitKind::Usage)
     }
 
     /// A file under a `test`, `tests` or `spec` directory below the scope is

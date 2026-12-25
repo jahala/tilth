@@ -739,10 +739,10 @@ because the renderer suppresses facet headers on zero totals).
 `sort(matches, query, scope, context, now)` gives each match one
 integer score, and lists them by `Stratum`, then score. A hit starts at
 ten times its `Hit::weight` (a usage weighs 0, a heading 30, an impl
-80); an exact match adds 500, a file under 200 lines 50. A rule that
-reads a path reads the part below the scope (`below`), as `is_test_file`
-does: the folders above it say where the project is checked out. The
-named boosts and penalties add the rest:
+80), and a file under 200 lines adds 50. A rule that reads a path reads
+the part below the scope (`below`), as `is_test_file` does: the folders
+above it say where the project is checked out. The named boosts and
+penalties add the rest:
 
 - `basename_boost` — files whose basename matches the query rank
   higher.

@@ -254,7 +254,6 @@ impl DefinitionWalk<'_> {
             self.path,
             line,
             self.lines.get(line as usize - 1).unwrap_or(&""),
-            true,
             self.file_lines,
             self.mtime,
             kind,
@@ -357,7 +356,7 @@ pub(super) fn headings_naming(
                 section: without_trailing_blanks(heading.section, &lines),
             };
             let text = lines.get(line as usize - 1).unwrap_or(&"");
-            Hit::new(path, line, text, true, file_lines, mtime, kind)
+            Hit::new(path, line, text, file_lines, mtime, kind)
         })
         .collect()
 }

@@ -277,7 +277,6 @@ fn matches_in_file(
     // file skipped is named when it holds the bare name.
     let skipped =
         |why| tilth_core::program::source::file_mentions(path, &[wanted.name]).then_some(Err(why));
-    let query = wanted.query;
     // Skip files that look minified by filename — `.min.js`, `app-min.css`.
     if path
         .file_name()
@@ -338,7 +337,6 @@ fn matches_in_file(
                     path,
                     line_num,
                     line,
-                    line.contains(query),
                     file_lines,
                     mtime,
                     HitKind::Usage,

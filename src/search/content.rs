@@ -149,15 +149,7 @@ fn hits_in_file(
             UTF8(|line_num, line| {
                 let line_num = (lines_before as u64 + line_num) as u32;
                 lines.push(line_num);
-                let mut hit = Hit::new(
-                    path,
-                    line_num,
-                    line,
-                    false,
-                    file_lines,
-                    mtime,
-                    HitKind::Usage,
-                );
+                let mut hit = Hit::new(path, line_num, line, file_lines, mtime, HitKind::Usage);
                 hit.cut = line.trim_end_matches('\n').len() >= MAX_LINE_LEN;
                 best.push(hit);
                 Ok(true)

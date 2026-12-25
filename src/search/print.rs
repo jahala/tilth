@@ -995,7 +995,6 @@ pub(crate) mod tests {
                 &p,
                 line,
                 &format!("fn {name}()"),
-                true,
                 3,
                 SystemTime::now(),
                 kind,
