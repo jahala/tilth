@@ -29,7 +29,7 @@ pub(super) enum Place {
     ClaudeDesktop,
 }
 
-/// Every host, in the order the README and an unknown host's refusal list
+/// Every host, in the order the agent guide and an unknown host's refusal list
 /// them.
 const HOSTS: &[Host] = &[
     host("claude-code", Home(".claude.json"), Json("mcpServers")),
@@ -182,11 +182,10 @@ mod tests {
     use super::*;
     use tilth_core::program::shown;
 
-    /// The README is what a person picks a host from.
+    /// The guide is what a person picks a host from, and the README counts them.
     #[test]
-    fn the_readme_names_every_host_and_its_file() {
-        let readme = include_str!("../../README.md");
-        let listed: Vec<(&str, &str)> = readme
+    fn the_guide_names_every_host_and_its_file() {
+        let listed: Vec<(&str, &str)> = include_str!("../../guide/agents.md")
             .lines()
             .filter_map(|line| line.strip_prefix("tilth install ")?.split_once('#'))
             .map(|(name, file)| (name.trim(), file.trim()))
@@ -205,6 +204,8 @@ mod tests {
             .collect();
         let known: Vec<(&str, &str)> = known.iter().map(|(n, f)| (*n, f.as_str())).collect();
         assert_eq!(listed, known);
+        let count = format!("It supports {} agents", HOSTS.len());
+        assert!(include_str!("../../README.md").contains(&count), "{count}");
     }
 
     #[test]
