@@ -269,7 +269,8 @@ search would skip.
 The request loop in `mcp::run` takes each line from a thread that reads
 stdin, and a `Connection` parses it as JSON and acts on it. It answers
 `initialize`, `tools/call`, `tools/list` and `ping`; anything else returns a
-JSON-RPC `method not found` error. The methods worth describing in detail:
+JSON-RPC `method not found` error, and a line that is not JSON or not UTF-8
+a `parse error`, so it costs one message and not the session. The methods worth describing in detail:
 
 - `initialize` — emits `protocolVersion`, capabilities, `serverInfo`,
   and an `instructions` string. The instructions are the

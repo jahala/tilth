@@ -99,11 +99,12 @@ impl<W: Write> Connection<W> {
     }
 
     /// Act on one line from the client.
-    pub(super) fn read(&mut self, line: &str) -> io::Result<()> {
-        if line.is_empty() {
+    pub(super) fn read(&mut self, line: &[u8]) -> io::Result<()> {
+        // A line that ends as on Windows still holds its carriage return.
+        if line.trim_ascii().is_empty() {
             return Ok(());
         }
-        let msg: Value = match serde_json::from_str(line) {
+        let msg: Value = match serde_json::from_slice(line) {
             Ok(msg) => msg,
             Err(e) => return self.send(&Response::unreadable(&e)),
         };
