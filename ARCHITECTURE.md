@@ -813,12 +813,12 @@ length and the count of further hits:
 `MAX_LINE_LEN` both are lower bounds, and each says `at least`. A line with no hit, or
 a grok body line, shows its start. Cuts fall on grapheme boundaries.
 
-### Relational queries (`callers.rs`, `callees.rs`, `siblings.rs`, `deps/`, `src/blast.rs`)
+### Relational queries (`callers`, `callees.rs`, `siblings.rs`, `deps/`, `src/blast.rs`)
 
 These produce derived views from the same walker + tree-sitter
 machinery:
 
-- **Callers** (`callers.rs`, both crates). `find_callers_batch`
+- **Callers** (`callers/` in the library, `callers.rs` in the program). `find_callers_batch`
   (`tilth-core`) is the single tree-sitter walk that resolves call sites for any number of target
   symbols (1 to N). `find_callers` (`leads.rs`) is the same walk, and says
   of each site where the imports of its file lead it (see Leads):
@@ -1763,7 +1763,7 @@ to take more stack fails there. Checking costs about 2% of the parse.
 ### `BloomFilterCache` (`tilth-core` `bloom.rs`)
 
 Per-file Bloom filters that answer "does file X contain symbol Y?" in
-constant time. Used by `callers.rs` and `callees.rs` to skip files
+constant time. Used by `callers/mod.rs` and `callees.rs` to skip files
 that can't possibly contain a referenced identifier, before the
 expensive tree-sitter parse. Name extraction is a plain scan, fast
 enough to run on every cache miss without a tree-sitter pass. It reads
