@@ -67,17 +67,28 @@ impl<'a> Args<'a> {
             .transpose()
     }
 
-    /// The folder `root`, which places the call's relative paths. The server
-    /// cannot see where the caller stands, so a relative one names no folder.
+    /// The folder `root`, which places the call's relative paths, and is what
+    /// a call without a scope looks through. The server cannot see where the
+    /// caller stands, so a relative one names no folder. In one that is not
+    /// there every tool would find nothing, which reads as a real answer.
     pub(super) fn root(&self) -> Result<Option<&'a Path>, String> {
-        let root = self.string("root")?.map(Path::new);
-        if let Some(relative) = root.filter(|root| !root.is_absolute()) {
+        let Some(root) = self.string("root")?.map(Path::new) else {
+            return Ok(None);
+        };
+        if !root.is_absolute() {
             return Err(format!(
                 "root must be an absolute path, got \"{}\"",
-                shown::path(relative)
+                shown::path(root)
             ));
         }
-        Ok(root)
+        if !root.is_dir() {
+            return Err(format!(
+                "root \"{}\" is not a valid directory. Set \"root\" to an absolute checkout \
+                 directory.",
+                shown::path(root)
+            ));
+        }
+        Ok(Some(root))
     }
 
     /// The string `name`, an empty one too: text to write, which may be none.

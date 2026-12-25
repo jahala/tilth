@@ -237,8 +237,9 @@ directory cannot be read and no other root arrives, the server warns on
 stderr once it knows none is coming, and each call that needs the root
 fails with the words of `ScopeError::NoServerRoot` in its result.
 
-A call's `root` is an absolute path, judged once, where the arguments are
-read (`Args::root`). A relative path or scope is placed by it
+A call's `root` is an absolute path to a folder that is there, judged once,
+where the arguments are read (`Args::root`), so every tool refuses any other
+in the same words. A relative path or scope is placed by it
 (`scope::anchor_path`) and refused without one, since the server cannot see
 the caller's working directory. `tilth_write` alone then places it in the
 server's root, and warns when that is another worktree.
