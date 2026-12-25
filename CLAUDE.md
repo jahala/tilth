@@ -135,7 +135,10 @@ src/
     print.rs           Writes a search answer, callers included, from its data and reads no file; a test in it fails if it names one.
     locations.rs       Where every match is, in an answer that does not show them all: every location, or counts per file, in 1,000 tokens.
     fit.rs             Cuts a search answer to its budget, all its parts in one fit: takes each part's hits, location rows, bodies and sections in a fixed order until one does not fit, so more budget never shows less and no name is dropped.
-  install.rs           `tilth install <host>` — writes MCP config for 23 hosts. InstallError says why it could not.
+  install/
+    mod.rs             run(): `tilth install <host>` adds tilth to the host's config, with one read and one write. InstallError says why it could not.
+    hosts.rs           HOSTS, a row for each of the 23: where its config is (Place) and the format and key of its servers. A test holds the README's list to it.
+    config.rs          with_tilth(): the text of a config with tilth's entry in it, and all its owner wrote kept (comments, key order, what they set on the entry). Reads no file.
   strip.rs             Which lines of a source text are noise (plain comments, debug logs, repeated blank lines), for read and search.
   blast.rs             Blast radius: the callers of definitions touched by edits, as data (Blast), and its text. Above diff and search, whose matching and wording it uses.
   format.rs            Output formatting helpers, and the wording several tools print.
@@ -145,7 +148,7 @@ src/
     sample.rs          The walks behind it: count_sources(), the languages of the whole tree up to a cap, and sample_files(), the top of the project and of each workspace member, which the dirs and tests lines describe.
     manifest.rs        What the project's manifest says of it (Cargo.toml, package.json, go.mod, pyproject.toml): name, version, dependencies, workspace members.
   timeout.rs           Per-request wall-clock timeout for sync tool calls — worker thread + bounded channel; on expiry sets the call's Cancel so its walks stop, and tracks abandoned threads until they end.
-  util.rs              atomic_write_bytes() — shared by write/ and install.rs.
+  util.rs              atomic_write_bytes() — shared by write/ and install/.
   diag.rs              The one stderr sink: emit(). clippy.toml forbids std::io::stderr elsewhere.
   git.rs               The one git runner: Git (pinned config, caller revisions after --end-of-options, optional time limit) and GitError. clippy.toml forbids Command::new elsewhere but the pager in main.rs.
   types.rs             Binary-only types (ViewMode, Hit, HitKind, SearchResult, FacetKind, FacetTotals) and estimate_tokens().
