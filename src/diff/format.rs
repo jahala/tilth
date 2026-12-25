@@ -17,10 +17,6 @@ use super::gaps::{Gap, ViewLine};
 use super::parse::{DiffLineKind, FileStatus};
 use super::warnings::Warning;
 
-// ---------------------------------------------------------------------------
-// Public API
-// ---------------------------------------------------------------------------
-
 /// The text of `answer`, fitted to `budget`. It reads nothing: no file, no
 /// git, no clock.
 pub(crate) fn print(answer: &Answer, budget: Option<u64>) -> String {
@@ -452,10 +448,6 @@ fn log_line(overlay: &FileOverlay) -> String {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Internal helpers
-// ---------------------------------------------------------------------------
-
 /// Build the bracket marker for a symbol change.
 /// `Ambiguous` confidence overrides to `[?→]` regardless of change type.
 fn format_marker(change: &ChangeType, confidence: MatchConfidence) -> String {
@@ -693,10 +685,6 @@ fn format_age(secs: i64) -> String {
     format!("{days}d ago")
 }
 
-// ---------------------------------------------------------------------------
-// Tests
-// ---------------------------------------------------------------------------
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -761,7 +749,7 @@ mod tests {
         }
     }
 
-    // 1. All 6 change types produce correct markers
+    // All 6 change types produce correct markers
     #[test]
     fn test_overview_markers() {
         let changes = vec![
@@ -794,7 +782,7 @@ mod tests {
         assert!(out.contains("[↦]"), "missing [↦]:\n{out}");
     }
 
-    // 2. Ambiguous confidence → [?→]
+    // Ambiguous confidence → [?→]
     #[test]
     fn test_overview_ambiguous_marker() {
         let mut change = make_change("fn_ambig", ChangeType::Added);
@@ -804,7 +792,7 @@ mod tests {
         assert!(out.contains("[?→]"), "expected [?→]:\n{out}");
     }
 
-    // 3. Warnings appended at bottom
+    // Warnings appended at bottom
     #[test]
     fn test_overview_warnings() {
         let overlay = make_overlay("src/lib.rs", vec![]);
@@ -822,7 +810,7 @@ mod tests {
         assert!(warn_pos > file_pos, "warning before file section:\n{out}");
     }
 
-    // 4. Generated files show one-line summary
+    // Generated files show one-line summary
     #[test]
     fn test_overview_generated() {
         let mut overlay = make_overlay("package-lock.json", vec![]);
@@ -832,7 +820,7 @@ mod tests {
         assert!(out.contains(heading), "{out}");
     }
 
-    // 5. A binary file has no line counts, so it says that it changed
+    // A binary file has no line counts, so it says that it changed
     #[test]
     fn test_overview_binary() {
         let mut overlay = make_overlay("image.png", vec![]);
@@ -842,7 +830,7 @@ mod tests {
         assert!(out.contains("## image.png (binary, changed)\n"), "{out}");
     }
 
-    // 6. Small budget truncates with "... truncated"
+    // Small budget truncates with "... truncated"
     #[test]
     fn test_overview_budget() {
         let changes = vec![
@@ -855,7 +843,7 @@ mod tests {
         assert!(out.contains("truncated"), "expected truncation:\n{out}");
     }
 
-    // 7. Unchanged symbols NOT shown in overview
+    // Unchanged symbols NOT shown in overview
     #[test]
     fn test_overview_unchanged_hidden() {
         let changes = vec![
@@ -871,7 +859,7 @@ mod tests {
         );
     }
 
-    // 8. Multiple files — correct file count, both paths present
+    // Multiple files — correct file count, both paths present
     #[test]
     fn test_overview_multiple_files() {
         let overlay_a = make_overlay("src/a.rs", vec![make_change("fn_a", ChangeType::Added)]);
@@ -885,7 +873,7 @@ mod tests {
         assert!(out.contains("src/b.rs"), "missing b.rs:\n{out}");
     }
 
-    // 9. Signature annotation shows old→new for [~:sig]
+    // Signature annotation shows old→new for [~:sig]
     #[test]
     fn test_overview_signature_annotation() {
         let change = make_sig_change("process", "fn process(x: i32)", "fn process(x: i64)");
@@ -916,7 +904,7 @@ mod tests {
         })
     }
 
-    // 10. File detail header — symbol count and the patch's +N/-N
+    // File detail header — symbol count and the patch's +N/-N
     #[test]
     fn test_file_detail_header() {
         let overlay = make_overlay(
@@ -930,7 +918,7 @@ mod tests {
         );
     }
 
-    // 11. File detail — +/-/space prefixes with each line's own number
+    // File detail — +/-/space prefixes with each line's own number
     #[test]
     fn test_file_detail_diff_lines() {
         let mut change = make_change("foo", ChangeType::Edited(Edit::Body));
@@ -948,7 +936,7 @@ mod tests {
         assert!(out.contains("## outside symbols\n  +   3| use x;"), "{out}");
     }
 
-    // 12. File detail — BEFORE/AFTER labels for sig change
+    // File detail — BEFORE/AFTER labels for sig change
     #[test]
     fn test_file_detail_before_after() {
         let overlay = make_overlay(
@@ -962,7 +950,7 @@ mod tests {
         assert!(out.contains("foo(x: i64)"), "missing new sig:\n{out}");
     }
 
-    // 13. File detail — an unchanged symbol is not shown
+    // File detail — an unchanged symbol is not shown
     #[test]
     fn test_file_detail_unchanged_hidden() {
         let changes = vec![
@@ -975,7 +963,7 @@ mod tests {
         assert!(!out.contains("unchanged"), "{out}");
     }
 
-    // 14. Function detail — correct name and content
+    // Function detail — correct name and content
     #[test]
     fn test_function_detail_found() {
         let mut change = make_change("my_fn", ChangeType::Edited(Edit::Body));
@@ -987,7 +975,7 @@ mod tests {
         assert!(!out.contains("not found"), "unexpected 'not found':\n{out}");
     }
 
-    // 14b. Function detail — a bare name two types share is ambiguous; the
+    // Function detail — a bare name two types share is ambiguous; the
     // qualified name, in either spelling, picks one.
     #[test]
     fn test_function_detail_qualified() {
@@ -1031,7 +1019,7 @@ mod tests {
         );
     }
 
-    // 15. Function detail — "not found" message
+    // Function detail — "not found" message
     #[test]
     fn test_function_detail_not_found() {
         let overlay = make_overlay("src/lib.rs", vec![]);
@@ -1040,7 +1028,7 @@ mod tests {
         assert!(out.contains("nonexistent"), "missing fn name:\n{out}");
     }
 
-    // 16. Conflict format — ours/theirs with enclosing function
+    // Conflict format — ours/theirs with enclosing function
     #[test]
     fn test_conflict_format() {
         let conflicts = vec![Conflict {
@@ -1064,7 +1052,7 @@ mod tests {
         assert!(out.contains("let x = 2;"), "missing theirs content:\n{out}");
     }
 
-    // 17. Log format — per-commit with function markers
+    // Log format — per-commit with function markers
     #[test]
     fn test_log_format() {
         use crate::diff::answer::CommitSummary;

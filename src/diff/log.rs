@@ -130,7 +130,6 @@ mod tests {
     use crate::diff::tests::{commit_all, log_at, repo_with, setup_test_repo, write_files};
     use crate::git::tests::git;
 
-    // 17. test_log_mode
     #[test]
     fn test_log_mode() {
         let dir = setup_test_repo();

@@ -184,7 +184,6 @@ pub(super) fn from_of(ask: Result<Ask<'_>, DiffError>) -> Source {
     }
 }
 
-// 1. test_empty_diff
 #[test]
 fn test_empty_diff() {
     let dir = setup_test_repo();
@@ -192,7 +191,6 @@ fn test_empty_diff() {
     assert_eq!(result, "No changes.");
 }
 
-// 2. test_overview_modified
 #[test]
 fn test_overview_modified() {
     let dir = setup_test_repo();
@@ -208,7 +206,6 @@ fn test_overview_modified() {
     assert!(result.contains("[~]"), "expected [~] marker in:\n{result}");
 }
 
-// 3. test_overview_added
 #[test]
 fn test_overview_added() {
     let dir = setup_test_repo();
@@ -221,7 +218,6 @@ fn test_overview_added() {
     assert!(result.contains("[+]"), "expected [+] marker in:\n{result}");
 }
 
-// 4. test_overview_deleted
 #[test]
 fn test_overview_deleted() {
     let dir = setup_test_repo();
@@ -237,7 +233,6 @@ fn test_overview_deleted() {
     assert!(result.contains("[-]"), "expected [-] marker in:\n{result}");
 }
 
-// 5. test_overview_signature_changed
 #[test]
 fn test_overview_signature_changed() {
     let dir = setup_test_repo();
@@ -257,7 +252,6 @@ fn test_overview_signature_changed() {
     );
 }
 
-// 6. test_file_detail_scope
 #[test]
 fn test_file_detail_scope() {
     let dir = setup_test_repo();
@@ -284,7 +278,6 @@ fn test_file_detail_scope() {
     );
 }
 
-// 7. test_function_detail_scope
 #[test]
 fn test_function_detail_scope() {
     let dir = setup_test_repo();
@@ -311,7 +304,6 @@ fn test_function_detail_scope() {
     );
 }
 
-// 8. test_staged_diff
 #[test]
 fn test_staged_diff() {
     let dir = setup_test_repo();
@@ -331,7 +323,6 @@ fn test_staged_diff() {
     );
 }
 
-// 9. test_ref_diff
 #[test]
 fn test_ref_diff() {
     let dir = setup_test_repo();
@@ -360,7 +351,6 @@ fn test_ref_diff() {
     );
 }
 
-// 10. test_generated_file
 #[test]
 fn test_generated_file() {
     let dir = setup_test_repo();
@@ -378,7 +368,6 @@ fn test_generated_file() {
     );
 }
 
-// 11. test_multiple_files
 #[test]
 fn test_multiple_files() {
     let dir = setup_test_repo();
@@ -405,7 +394,6 @@ fn test_multiple_files() {
     );
 }
 
-// 12. test_search_filter
 #[test]
 fn test_search_filter() {
     let dir = setup_test_repo();
@@ -432,7 +420,6 @@ fn test_search_filter() {
     );
 }
 
-// 13. test_search_no_matches
 #[test]
 fn test_search_no_matches() {
     let dir = setup_test_repo();
@@ -459,7 +446,6 @@ fn test_search_no_matches() {
     );
 }
 
-// 15. test_patch_file
 #[test]
 fn test_patch_file() {
     let dir = setup_test_repo();
@@ -527,7 +513,6 @@ fn an_empty_patch_has_no_changes() {
     assert_eq!(result, "No changes.");
 }
 
-// 16. test_file_to_file
 #[test]
 fn test_file_to_file() {
     let dir = setup_test_repo();

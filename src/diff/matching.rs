@@ -377,7 +377,6 @@ pub(super) mod tests {
         match_symbols(&symbols(old), &symbols(new))
     }
 
-    // 1. identity_match_body_changed
     #[test]
     fn identity_match_body_changed() {
         let old = vec![make_sym(
@@ -401,7 +400,6 @@ pub(super) mod tests {
         ));
     }
 
-    // 2. identity_match_signature_changed
     #[test]
     fn identity_match_signature_changed() {
         let old = vec![make_sym(
@@ -429,7 +427,6 @@ pub(super) mod tests {
         );
     }
 
-    // 3. unchanged_symbol
     #[test]
     fn unchanged_symbol() {
         let src = "fn foo() { 42 }";
@@ -450,7 +447,6 @@ pub(super) mod tests {
         assert!(matches!(changes[0].change, ChangeType::Unchanged));
     }
 
-    // 4. overloaded_methods
     #[test]
     fn overloaded_methods() {
         let old = vec![
@@ -490,7 +486,7 @@ pub(super) mod tests {
         assert_eq!(body_changes, 2);
     }
 
-    // 4b. reordered overload: the unchanged twin must match exactly, not
+    // Reordered overload: the unchanged twin must match exactly, not
     // mis-pair positionally and report a spurious BodyChanged.
     #[test]
     fn overload_reorder_matches_unchanged_twin() {
@@ -542,7 +538,6 @@ pub(super) mod tests {
         );
     }
 
-    // 5. rename_detection_structural_hash
     #[test]
     fn rename_detection_structural_hash() {
         let old = vec![make_sym(
@@ -568,7 +563,6 @@ pub(super) mod tests {
         ));
     }
 
-    // 9. ambiguity_multiple_structural
     #[test]
     fn ambiguity_multiple_structural() {
         // Two old and two new with same structural hash
@@ -611,7 +605,6 @@ pub(super) mod tests {
         );
     }
 
-    // 10. fuzzy_match
     #[test]
     fn fuzzy_match() {
         // >80% Jaccard similar, different names, same kind, no identity match.
@@ -641,7 +634,6 @@ pub(super) mod tests {
         ));
     }
 
-    // 11. below_fuzzy_threshold
     #[test]
     fn below_fuzzy_threshold() {
         let old = vec![make_sym(
@@ -667,7 +659,6 @@ pub(super) mod tests {
         assert!(deleted, "unmatched old should be Deleted");
     }
 
-    // 12. prefilter_token_ratio
     #[test]
     fn prefilter_token_ratio() {
         let old = vec![make_sym(
@@ -693,7 +684,6 @@ pub(super) mod tests {
         );
     }
 
-    // 13. added_and_deleted
     #[test]
     fn added_and_deleted() {
         let old = vec![make_sym(
@@ -721,7 +711,6 @@ pub(super) mod tests {
         );
     }
 
-    // 14. empty_inputs
     #[test]
     fn empty_inputs() {
         assert!(match_symbols(&[], &[]).is_empty());

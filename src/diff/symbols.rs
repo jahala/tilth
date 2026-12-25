@@ -849,7 +849,6 @@ pub(super) mod tests {
         }
     }
 
-    // 6. structural_hash_excludes_name
     #[test]
     fn structural_hash_excludes_name() {
         let hash_a = compute_structural_hash("fn foo(x: i32) -> i32 { x + 1 }", "foo", Lang::Rust);
@@ -857,7 +856,6 @@ pub(super) mod tests {
         assert_eq!(hash_a, hash_b, "structural hash should exclude symbol name");
     }
 
-    // 7. structural_hash_differs_for_bodies
     #[test]
     fn structural_hash_differs_for_bodies() {
         let hash_a = compute_structural_hash("fn foo() { 1 + 2 }", "foo", Lang::Rust);
@@ -868,7 +866,6 @@ pub(super) mod tests {
         );
     }
 
-    // 8. structural_hash_skips_comments
     #[test]
     fn structural_hash_skips_comments() {
         let hash_a = compute_structural_hash("fn foo() { x + 1 }", "foo", Lang::Rust);
@@ -880,7 +877,6 @@ pub(super) mod tests {
         assert_eq!(hash_a, hash_b, "comments should not affect structural hash");
     }
 
-    // 15. impl_block_parent_path
     #[test]
     fn impl_block_parent_path() {
         let src = "impl Foo {\n    fn bar(&self) { 1 }\n}";
@@ -896,7 +892,6 @@ pub(super) mod tests {
         );
     }
 
-    // 16. build_diff_symbols_rust
     #[test]
     fn build_diff_symbols_rust() {
         let src = "fn hello() -> i32 { 42 }\nstruct Point { x: f64, y: f64 }";
@@ -908,7 +903,6 @@ pub(super) mod tests {
         assert!(point.is_some());
     }
 
-    // 17. build_diff_symbols_impl_children
     #[test]
     fn build_diff_symbols_impl_children() {
         let src = "impl MyStruct {\n    fn method_a(&self) { }\n    fn method_b(&self) { }\n}";

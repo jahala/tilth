@@ -313,7 +313,6 @@ mod tests {
         }
     }
 
-    // 14. test_file_scope_not_found
     #[test]
     fn test_file_scope_not_found() {
         let dir = setup_test_repo();
