@@ -879,7 +879,8 @@ fn is_recursive_call_site(
 /// otherwise peer top-level definitions in the same file.
 ///
 /// Skips imports/exports (noise) and the target itself. Sorted by:
-/// functions/methods first, then alphabetical.
+/// functions/methods first, an `impl`, which defines no name, last, then
+/// alphabetical.
 fn collect_siblings(
     entries: &[OutlineEntry],
     target: &ResolvedTarget,
@@ -898,7 +899,10 @@ fn collect_siblings(
         .filter(|e| !matches!(e.kind, OutlineKind::Import | OutlineKind::Export))
         .filter(|e| !(e.start_line == target.lines.first() && e.defines(&target.name)))
         .collect();
-    siblings.sort_by_key(|e| (e.kind != OutlineKind::Function, &e.name));
+    siblings.sort_by_key(|e| {
+        let is_impl = e.kind == OutlineKind::Impl;
+        (e.kind != OutlineKind::Function, is_impl, &e.name)
+    });
 
     let label = |e: &OutlineEntry| {
         e.signature
@@ -2036,6 +2040,21 @@ mod tests {
             vec!["fn", "var", "mod", "prop"],
             "functions sort first, and each has its word"
         );
+    }
+
+    /// The list is cut from its end, so blocks of a type listed already must
+    /// not take the place of another definition.
+    #[test]
+    fn siblings_that_define_a_name_come_before_impls() {
+        let entries = vec![
+            make_entry(OutlineKind::Function, "target", 5, 10),
+            make_entry(OutlineKind::Impl, "Config", 12, 14),
+            make_entry(OutlineKind::Struct, "Searcher", 16, 18),
+        ];
+        let target = target_in_file("target", 5, 10, "src/a.rs");
+        let sibs = collect_siblings(&entries, &target, &spec(Lang::Rust).words);
+        let names: Vec<&str> = sibs.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names, ["Searcher", "Config"]);
     }
 
     // -- grok end-to-end integration ------------------------------------
