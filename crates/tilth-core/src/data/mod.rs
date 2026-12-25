@@ -209,7 +209,7 @@ fn short(value: &str) -> String {
 }
 
 /// `name` without the quotes around it.
-fn unquoted(name: &str) -> &str {
+pub(crate) fn unquoted(name: &str) -> &str {
     let inside = |quote| name.strip_prefix(quote)?.strip_suffix(quote);
     inside('"').or_else(|| inside('\'')).unwrap_or(name)
 }

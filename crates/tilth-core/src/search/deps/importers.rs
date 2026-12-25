@@ -8,6 +8,7 @@ use std::sync::Arc;
 
 use dashmap::DashMap;
 
+use super::ImportLine;
 use super::bound::Names;
 use crate::canonical;
 use crate::error::TilthError;
@@ -27,8 +28,8 @@ use crate::types::FileType;
 /// A file found to import one of the files it was searched for.
 pub(super) struct Importer {
     pub(super) path: PathBuf,
-    /// First lines of the statements that name the file.
-    pub(super) lines: Vec<u32>,
+    /// The statements that name the file.
+    pub(super) lines: Vec<ImportLine>,
     /// The text of those statements, which names what the file imports.
     pub(super) statements: String,
     /// What those statements take from it.
@@ -312,14 +313,15 @@ impl<'a> Wanted<'a> {
             passes_on,
             module_name: module_name(path, search.manifests),
             module_stems: module_stems(path, search.manifests),
-            around: around.and_then(|around| Some(((around.holds)(path)?, around.words))),
+            around: around
+                .and_then(|around| Some(((around.holds)(path, search.manifests)?, around.words))),
             // An importer gives a default a name of its own.
             spelled: spelled.filter(|spelled| !spelled.contains(DEFAULT)),
         }
     }
 
     /// Whether `file`, with the text `content`, can import it.
-    fn can_be_taken_by(&self, file: &Path, content: &str) -> bool {
+    fn can_be_taken_by(&self, file: &Path, content: &str, manifests: &Manifests) -> bool {
         let holds =
             |word: &str| memchr::memmem::find(content.as_bytes(), word.as_bytes()).is_some();
         let around = self.around.iter().filter(|(dir, _)| file.starts_with(dir));
@@ -332,7 +334,7 @@ impl<'a> Wanted<'a> {
                 spelled.any(|name| mentions(content.as_bytes(), name))
                     || import_rules_of(file)
                         .and_then(|rules| rules.reexports.as_ref())
-                        .is_some_and(|rules| (rules.may_pass_all)(file, content))
+                        .is_some_and(|rules| (rules.may_pass_all)(file, content, manifests))
             })
     }
 }
@@ -366,7 +368,7 @@ fn importer_from(file: &Path, wanted: &[Wanted<'_>], search: Search<'_>) -> Opti
     let content = crate::source::read_source(file).ok().flatten()?;
     let wanted = wanted.iter();
     let wanted: Vec<&Wanted> = wanted
-        .filter(|wanted| wanted.can_be_taken_by(file, &content))
+        .filter(|wanted| wanted.can_be_taken_by(file, &content, search.manifests))
         .collect();
     if wanted.is_empty() {
         return None;
@@ -432,7 +434,10 @@ fn importer_from(file: &Path, wanted: &[Wanted<'_>], search: Search<'_>) -> Opti
         if !takes_any && passes_on.is_nothing() && !is_named() {
             continue;
         }
-        importer.lines.push(import.lines.first());
+        importer.lines.push(ImportLine {
+            line: import.lines.first(),
+            in_test: import.in_test,
+        });
         if search.through {
             importer.via.get_or_insert_with(|| from.path.to_path_buf());
         }
@@ -468,6 +473,8 @@ struct FileImport {
     passes: Passes,
     /// The names it binds are the file's.
     is_of_file: bool,
+    /// It sits in test code inside the file.
+    in_test: bool,
     /// It is a Rust `mod name;`.
     declares: bool,
 }
@@ -483,7 +490,7 @@ impl FileImports {
         let exported = reexports.map(|rules| (rules.exported)(parsed.root(), content));
         let statements = Names::new(&parsed).into_imports().into_iter();
         let imports = statements.flat_map(|statement| {
-            let is_of_file = statement.is_of_file();
+            let (is_of_file, in_test) = (statement.is_of_file(), statement.in_test);
             statement
                 .names
                 .into_iter()
@@ -492,13 +499,14 @@ impl FileImports {
                     names: reference.bound().map(str::to_owned).collect(),
                     taken: reference.takes(file, lang, manifests),
                     is_of_file,
+                    in_test,
                     declares: matches!(reference, Reference::Mod(_)),
                     passes: reference.into_passes(),
                 })
         });
         Some(Self {
             imports: imports.collect(),
-            passes_imports: reexports.is_some_and(|rules| (rules.passes_imports)(file)),
+            passes_imports: reexports.is_some_and(|rules| (rules.passes_imports)(file, manifests)),
             exported: exported.unwrap_or_default(),
         })
     }

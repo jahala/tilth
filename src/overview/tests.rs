@@ -149,6 +149,42 @@ fn the_dirs_line_leaves_out_folders_that_hold_no_source() {
     );
 }
 
+/// A `**` stands for any number of directories, and pnpm lists its members in
+/// a file of its own.
+#[test]
+fn a_member_at_any_depth_is_sampled() {
+    let source = "export const a = 1;\n";
+    for manifest in [
+        (
+            "package.json",
+            "{\"workspaces\": [\"parts/**\", \"!parts/**/apart\"]}",
+        ),
+        (
+            "pnpm-workspace.yaml",
+            "packages:\n  - '.'\n  - parts/** # all\n  - \"!parts/**/apart\"\n",
+        ),
+    ] {
+        let tmp = tree_of(&[
+            ("package.json", "{}"),
+            manifest,
+            ("src/a.ts", source),
+            ("src/b.ts", source),
+            ("parts/near/package.json", "{}"),
+            ("parts/near/src/a.ts", source),
+            ("parts/far/off/package.json", "{}"),
+            ("parts/far/off/src/a.ts", source),
+            ("parts/far/off/src/b.ts", source),
+            ("parts/far/apart/package.json", "{}"),
+            ("parts/far/apart/src/a.ts", source),
+        ]);
+        assert_eq!(
+            dirs_line(tmp.path()).as_deref(),
+            Some("  dirs: parts/far/off/ src/ parts/near/"),
+            "{manifest:?}"
+        );
+    }
+}
+
 /// The sources of a member lie deeper than those of its project, so a
 /// workspace showed none of them (#532).
 #[test]

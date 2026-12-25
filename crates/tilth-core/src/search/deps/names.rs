@@ -728,6 +728,9 @@ impl<'t> File<'t> {
                     name: tie.item.name.clone(),
                     line,
                     link,
+                    in_test: spec(self.parsed.lang())
+                        .tests
+                        .is_test_code(at.node, self.parsed.text()),
                 };
                 uses.push((call, meaning));
             }
