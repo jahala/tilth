@@ -11,27 +11,28 @@ use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
+use dashmap::DashMap;
 use tree_sitter::Node;
 
 use crate::error::TilthError;
-use crate::imports::{
-    Taken, Unit, is_external, reached_by_import, references, resolves_imports, written_out,
-};
+use crate::imports::{Taken, Unit, is_external, reached_by_import, resolves_imports, written_out};
 use crate::lang::import_rules::{
-    Binding, CommonJsExport, Import, ImportRules, Members, Reference, Takes,
+    Binding, CommonJsExport, Import, ImportRules, Members, Passes, Reference,
 };
 use crate::lang::table::spec;
 use crate::lang::{
     detect_file_type, detect_file_type_with_content, is_test_file, manifest_root, refine_lang,
 };
+use crate::lines::LineRange;
 use crate::manifests::Manifests;
 use crate::outline::outline_entries;
 use crate::parsed::Parsed;
 use crate::search::callers::{CallerMatch, Scan, call_sites_at, split_scans, walk_naming};
 use crate::search::scope::{Caller, after_qualifier, is_word_char, receiver};
 use crate::search::walk::{Walk, WalkConfig};
-use crate::source::{file_mentions, mentions};
+use crate::source::{file_mentions, mentions, mentions_of};
 use crate::types::{FileType, Lang, OutlineEntry, OutlineKind};
 use bound::Names;
 use names::{Exports, Meaning, Nearer, Parts, parts};
@@ -221,12 +222,14 @@ pub fn analyze_deps(
     // is what other files use, so past the cap those names are searched
     // first.
     let mut skipped_large = Vec::new();
+    let known = &DashMap::new();
     let direct = importers_of(
-        std::slice::from_ref(path),
+        &[(path.clone(), PassesOn::Module)],
         Search {
             walk,
             manifests,
-            keep: &|_| true,
+            names: &[],
+            known,
             through: false,
         },
         &mut skipped_large,
@@ -243,15 +246,19 @@ pub fn analyze_deps(
 
     // Files that import the target, whether or not they call it, and the
     // files that import it through a re-exporting file. The names keep the
-    // second kind honest: a file that imports a barrel for something else
+    // second kind honest: a file that imports the other for something else
     // does not depend on the target.
     let every_name: Vec<String> = searched.iter().chain(&unsearched).cloned().collect();
     let importers = with_reexport_importers(
         path,
         direct,
-        walk,
-        manifests,
-        &every_name,
+        Search {
+            walk,
+            manifests,
+            names: &every_name,
+            known,
+            through: true,
+        },
         &mut skipped_large,
     )?;
 
@@ -828,18 +835,154 @@ struct Importer {
     passes_on: PassesOn,
 }
 
-/// What a file passes on, to its own importers, of a file it imports.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+/// What a file passes on of the target, to the files that import it.
+#[derive(Clone, PartialEq, Eq)]
 enum PassesOn {
-    /// Nothing: the file only uses it.
-    Nothing,
-    /// Some or all of its names, among the file's own: the file is a
-    /// barrel, and an importer that names one of them depends on it.
-    Names,
-    /// The whole module, as the file's exports
-    /// (`module.exports = require("./target")`): an importer of the file
-    /// imports it as surely as an importer of it does.
+    /// All the target exports, as all the file exports: the target itself, and
+    /// a file with `module.exports = require("./target")`.
     Module,
+    /// These, each by the name the file exports it under. None in a file that
+    /// only uses the target.
+    Names(Vec<Binding>),
+}
+
+impl Default for PassesOn {
+    fn default() -> Self {
+        Self::Names(Vec::new())
+    }
+}
+
+impl PassesOn {
+    /// Takes in what else the file passes on, and gives what of it is new.
+    fn add(&mut self, other: Self) -> Self {
+        let new = match (&mut *self, other) {
+            (Self::Module, _) => return Self::default(),
+            (Self::Names(known), Self::Names(mut names)) => {
+                names.retain(|name| {
+                    let is_new = !known.contains(name);
+                    if is_new {
+                        known.push(name.clone());
+                    }
+                    is_new
+                });
+                return Self::Names(names);
+            }
+            (Self::Names(_), Self::Module) => Self::Module,
+        };
+        *self = new.clone();
+        new
+    }
+
+    /// What it is of the target, whose names are `names`, where it is of a file
+    /// that `given` is passed on by.
+    fn through(self, given: &Self, names: &[String]) -> Self {
+        let Self::Names(own) = self else {
+            return given.clone();
+        };
+        let of_target = |binding| given.of_target(binding, names, &|_, _| true);
+        Self::Names(own.iter().flat_map(of_target).collect())
+    }
+
+    fn is_nothing(&self) -> bool {
+        matches!(self, Self::Names(names) if names.is_empty())
+    }
+
+    /// The words one of which spells something of the target in a file that
+    /// imports this one, where `names` are the target's.
+    fn spelled<'a>(&'a self, names: &'a [String]) -> HashSet<&'a str> {
+        let Self::Names(given) = self else {
+            return HashSet::new();
+        };
+        let spelled = given.iter().flat_map(|given| match given {
+            Binding::Source { name } | Binding::Member { name, .. } => vec![name.as_str()],
+            Binding::Glob => names.iter().map(String::as_str).collect(),
+        });
+        spelled.collect()
+    }
+
+    /// What `binding`, by which a file imports this one, is of the target,
+    /// where `names` are the target's. `uses` says whether the file spells a
+    /// name, after that of a module where one is given.
+    fn of_target(
+        &self,
+        binding: &Binding,
+        names: &[String],
+        uses: &dyn Fn(Option<&str>, &str) -> bool,
+    ) -> Vec<Binding> {
+        let Self::Names(given) = self else {
+            return vec![binding.clone()];
+        };
+        let whole = match binding {
+            Binding::Source { name } => Some(name),
+            Binding::Member { name, member } if member == DEFAULT => Some(name),
+            _ => None,
+        };
+        let is_whole = |of: &str| matches!(binding, Binding::Source { .. }) && of == DEFAULT;
+        let of_one = |given: &Binding| match (binding, given) {
+            (
+                Binding::Member { name, member },
+                Binding::Member {
+                    name: by,
+                    member: of,
+                },
+            ) if member == by => Some(Binding::member(name, of)),
+            (Binding::Source { name }, Binding::Member { name: by, member }) if is_whole(by) => {
+                Some(Binding::member(name, member))
+            }
+            (Binding::Member { name, member: of }, Binding::Source { name: by }) if of == by => {
+                Some(Binding::source(name))
+            }
+            (Binding::Source { name }, Binding::Source { name: by }) if is_whole(by) => {
+                Some(Binding::source(name))
+            }
+            (Binding::Member { member, .. }, Binding::Glob) if names.contains(member) => {
+                Some(binding.clone())
+            }
+            (Binding::Glob, Binding::Glob) => names
+                .iter()
+                .any(|name| uses(None, name))
+                .then_some(Binding::Glob),
+            (Binding::Glob, Binding::Source { name } | Binding::Member { name, .. }) => {
+                uses(None, name).then(|| given.clone())
+            }
+            (_, Binding::Glob) => whole
+                .filter(|whole| names.iter().any(|name| uses(Some(whole), name)))
+                .map(|whole| Binding::source(whole)),
+            (_, Binding::Member { name, .. }) => whole
+                .filter(|whole| uses(Some(whole), name))
+                .map(|whole| Binding::source(whole)),
+            (_, Binding::Source { name }) => whole
+                .filter(|whole| uses(Some(whole), name))
+                .map(|whole| Binding::source(&format!("{whole}.{name}"))),
+        };
+        given.iter().filter_map(of_one).collect()
+    }
+}
+
+/// What a file exports as a whole is a member of this name.
+const DEFAULT: &str = "default";
+
+/// Whether `text` spells `name` after `module`, or takes the module apart by
+/// names: `const { till } = shop`.
+fn is_reached_through(text: &str, module: &str, name: &str) -> bool {
+    mentions_of(text, module).any(|at| {
+        let after = text[at.end..].trim_start();
+        let member = ["?.", "::", "."]
+            .iter()
+            .find_map(|on| after.strip_prefix(on));
+        match member {
+            Some(member) => {
+                let rest = member.trim_start().strip_prefix(name);
+                rest.is_some_and(|rest| !rest.starts_with(is_word_char))
+            }
+            None => {
+                let before = text[..at.start].trim_end().strip_suffix('=');
+                let names = before.and_then(|before| before.trim_end().strip_suffix('}'));
+                let names = names.and_then(|names| Some(names.rsplit_once('{')?.1));
+                names.is_some_and(|names| mentions(names.as_bytes(), name))
+            }
+        }
+    })
 }
 
 /// The names to search for call sites, and the ones left out: all of
@@ -889,90 +1032,61 @@ fn choose_names(
 }
 
 /// `direct`, the files that import `target`, followed by every file that
-/// imports one of those that pass it on, and so on up the chain. Every
-/// importer of a file whose exports are the target's (or whose exports are
-/// another such file's) is followed; an importer of a barrel is followed
-/// when its statement names one of `names`. Each file once, with what all
-/// its imports of the target and of the files that pass it on bind.
+/// imports what one of them passes on of it, as `search` finds them, and so on
+/// up the chain. Each file once, with what all its imports of the target
+/// and of the files that pass it on bind.
 fn with_reexport_importers(
     target: &Path,
     direct: Vec<Importer>,
-    walk: Walk<'_>,
-    manifests: &Manifests,
-    names: &[String],
+    search: Search<'_>,
     skipped_large: &mut Vec<PathBuf>,
 ) -> Result<Vec<Importer>, TilthError> {
-    let mut seen: HashMap<PathBuf, Option<usize>> = HashMap::from([(target.to_path_buf(), None)]);
-    let mut out = Vec::new();
-    let mut next = Barrels::default();
-    next.admit(direct, true, &mut seen, &mut out);
-    let names_one = |text: &str| names.iter().any(|n| mentions(text.as_bytes(), n));
-    let through = |keep| Search {
-        walk,
-        manifests,
-        keep,
-        through: true,
+    let mut chain = Chain {
+        places: HashMap::from([(target.to_path_buf(), None)]),
+        importers: Vec::new(),
+        next: Vec::new(),
     };
-    while !next.is_empty() {
-        let Barrels { whole, named } = std::mem::take(&mut next);
-        if !whole.is_empty() {
-            let found = importers_of(&whole, through(&|_| true), skipped_large)?;
-            next.admit(found, true, &mut seen, &mut out);
-        }
-        if !named.is_empty() {
-            let found = importers_of(&named, through(&names_one), skipped_large)?;
-            next.admit(found, false, &mut seen, &mut out);
-        }
+    chain.admit(direct);
+    while !chain.next.is_empty() {
+        let passing = std::mem::take(&mut chain.next);
+        chain.admit(importers_of(&passing, search, skipped_large)?);
     }
-    Ok(out)
+    Ok(chain.importers)
 }
 
-/// The files that pass the target on, whose importers are looked up next.
-#[derive(Default)]
-struct Barrels {
-    /// Files whose exports are the target's: each importer imports it.
-    whole: Vec<PathBuf>,
-    /// Files that pass on some of the target's names: an importer imports
-    /// it when its statement names one of them.
-    named: Vec<PathBuf>,
+/// The files that import the target, itself or through one another.
+struct Chain {
+    /// Where in `importers` each file is, by its canonical path. `None` for
+    /// the target.
+    places: HashMap<PathBuf, Option<usize>>,
+    importers: Vec<Importer>,
+    /// The files whose importers are looked up next, and what they pass on.
+    next: Vec<(PathBuf, PassesOn)>,
 }
 
-impl Barrels {
-    fn is_empty(&self) -> bool {
-        self.whole.is_empty() && self.named.is_empty()
-    }
-
-    /// Adds each of `found` not yet `seen` to `out`, and to the barrels
-    /// when it passes the target on; one already in `out` gains what its
-    /// newly found import binds. `seen` holds each file's place in `out`,
-    /// and `None` for the target. With `whole`, `found` import files whose
-    /// exports are the target's, so a file whose exports are its import's
-    /// has the target's too.
-    fn admit(
-        &mut self,
-        found: Vec<Importer>,
-        whole: bool,
-        seen: &mut HashMap<PathBuf, Option<usize>>,
-        out: &mut Vec<Importer>,
-    ) {
-        for importer in found {
-            let canonical =
-                canonical::path(&importer.path).unwrap_or_else(|_| importer.path.clone());
-            match seen.get(&canonical) {
-                Some(&Some(index)) => {
-                    out[index].bindings.extend(importer.bindings);
-                    continue;
-                }
+impl Chain {
+    /// Adds each of `found`. One already known gains what its newly found
+    /// import binds, and what that passes on is followed in its turn.
+    fn admit(&mut self, found: Vec<Importer>) {
+        for mut importer in found {
+            let path = canonical::path(&importer.path).unwrap_or_else(|_| importer.path.clone());
+            let passes_on = std::mem::take(&mut importer.passes_on);
+            let place = match self.places.get(&path) {
                 Some(None) => continue,
-                None => {}
+                Some(&Some(place)) => {
+                    self.importers[place].bindings.extend(importer.bindings);
+                    place
+                }
+                None => {
+                    self.places.insert(path.clone(), Some(self.importers.len()));
+                    self.importers.push(importer);
+                    self.importers.len() - 1
+                }
+            };
+            let new = self.importers[place].passes_on.add(passes_on);
+            if !new.is_nothing() {
+                self.next.push((path, new));
             }
-            match importer.passes_on {
-                PassesOn::Module if whole => self.whole.push(canonical.clone()),
-                PassesOn::Module | PassesOn::Names => self.named.push(canonical.clone()),
-                PassesOn::Nothing => {}
-            }
-            seen.insert(canonical, Some(out.len()));
-            out.push(importer);
         }
     }
 }
@@ -983,47 +1097,30 @@ struct Search<'a> {
     walk: Walk<'a>,
     /// The project manifests every resolution of the call reads.
     manifests: &'a Manifests,
-    /// Whether an import statement's text counts.
-    keep: &'a (dyn Fn(&str) -> bool + Sync),
-    /// The targets are re-exporting files, and each importer records the
+    /// The names of the file whose importers are looked for.
+    names: &'a [String],
+    /// The imports of the files read so far: a file is parsed once, however
+    /// many files pass the target on.
+    known: &'a DashMap<PathBuf, Arc<FileImports>>,
+    /// The targets are files that pass it on, and each importer records the
     /// one it imports as its `via`.
     through: bool,
 }
 
-/// The files `search` walks whose imports resolve to one of `targets`
-/// (canonical paths) by a statement whose text its `keep` accepts, sorted
-/// by path. A file is parsed only when its text names a target's module
-/// and passes `keep`, so the walk parses few files. Files over the size
-/// cap whose text holds a target's `module_name` as a word are added to
-/// `skipped_large`.
+/// The files `search` walks that import what one of `targets` (canonical
+/// paths) passes on, sorted by path. A file is parsed only when its text names
+/// a target's module and can name what it passes on, so the walk parses few
+/// files. Files over the size cap whose text holds a target's `module_name` as
+/// a word are added to `skipped_large`.
 fn importers_of(
-    targets: &[PathBuf],
+    targets: &[(PathBuf, PassesOn)],
     search: Search<'_>,
     skipped_large: &mut Vec<PathBuf>,
 ) -> Result<Vec<Importer>, TilthError> {
-    let modules: Vec<String> = targets
-        .iter()
-        .filter_map(|t| module_name(t, search.manifests))
+    let wanted = targets.iter();
+    let wanted: Vec<Wanted> = wanted
+        .map(|(path, passes_on)| Wanted::new(path, passes_on, search))
         .collect();
-    let stems: Vec<String> = targets
-        .iter()
-        .flat_map(|t| module_stems(t, search.manifests))
-        .collect();
-    let names: HashSet<&std::ffi::OsStr> = targets.iter().filter_map(|t| t.file_name()).collect();
-    let around: Vec<(PathBuf, &[&str])> = targets
-        .iter()
-        .filter_map(|target| {
-            let around = import_rules_of(target)?.around.as_ref()?;
-            Some(((around.holds)(target)?, around.words))
-        })
-        .collect();
-    let wanted = Wanted {
-        targets,
-        modules: &modules,
-        stems: &stems,
-        around: &around,
-        names: &names,
-    };
     let files = super::walk::walker(search.walk)?
         .collect(|| |file: &Path| ControlFlow::Continue(imports_one_of(file, &wanted, search)));
     let (found, too_large) = split_scans(files);
@@ -1031,24 +1128,65 @@ fn importers_of(
     Ok(found)
 }
 
-/// The files an importer walk looks for, and the words that pre-filter it.
+/// A file whose importers a walk looks for, and the words that pre-filter it.
 struct Wanted<'a> {
-    /// Canonical paths.
-    targets: &'a [PathBuf],
-    /// Each target's `module_name`.
-    modules: &'a [String],
-    /// Each target's `module_stems`.
-    stems: &'a [String],
-    /// For each target that a file can be in the module of, the directory of
-    /// those files, and what one's import of it says in place of a stem.
-    around: &'a [(PathBuf, &'static [&'static str])],
-    /// Each target's file name.
-    names: &'a HashSet<&'a std::ffi::OsStr>,
+    /// Its canonical path.
+    path: &'a Path,
+    passes_on: &'a PassesOn,
+    module_name: Option<String>,
+    module_stems: Vec<String>,
+    /// The directory of the files in its module, and what one's import of it
+    /// says in place of a stem.
+    around: Option<(PathBuf, &'static [&'static str])>,
+    /// What a file that takes something of it spells one of, but for a file
+    /// that passes everything on. `None` where it need spell none.
+    spelled: Option<HashSet<&'a str>>,
+}
+
+impl<'a> Wanted<'a> {
+    fn new(path: &'a Path, passes_on: &'a PassesOn, search: Search<'a>) -> Self {
+        let spelled = match passes_on {
+            PassesOn::Module => None,
+            PassesOn::Names(_) => Some(passes_on.spelled(search.names)),
+        };
+        let around = import_rules_of(path).and_then(|rules| rules.around.as_ref());
+        Self {
+            path,
+            passes_on,
+            module_name: module_name(path, search.manifests),
+            module_stems: module_stems(path, search.manifests),
+            around: around.and_then(|around| Some(((around.holds)(path)?, around.words))),
+            // An importer gives a default a name of its own.
+            spelled: spelled.filter(|spelled| !spelled.contains(DEFAULT)),
+        }
+    }
+
+    /// Whether `file`, with the text `content`, can import it.
+    fn can_be_taken_by(&self, file: &Path, content: &str) -> bool {
+        let holds =
+            |word: &str| memchr::memmem::find(content.as_bytes(), word.as_bytes()).is_some();
+        let around = self.around.iter().filter(|(dir, _)| file.starts_with(dir));
+        let mut words = around.flat_map(|(_, words)| words.iter());
+        let is_named =
+            self.module_stems.iter().any(|stem| holds(stem)) || words.any(|word| holds(word));
+        is_named
+            && self.spelled.as_ref().is_none_or(|spelled| {
+                let mut spelled = spelled.iter();
+                spelled.any(|name| mentions(content.as_bytes(), name))
+                    || import_rules_of(file)
+                        .and_then(|rules| rules.reexports.as_ref())
+                        .is_some_and(|rules| (rules.may_pass_all)(file, content))
+            })
+    }
 }
 
 /// `file` as an `Importer` of one of the `wanted` targets, if its imports
 /// name one.
-fn imports_one_of(file: &Path, wanted: &Wanted<'_>, search: Search<'_>) -> Option<Scan<Importer>> {
+fn imports_one_of(
+    file: &Path,
+    wanted: &[Wanted<'_>],
+    search: Search<'_>,
+) -> Option<Scan<Importer>> {
     let resolvable = matches!(
         detect_file_type(file),
         FileType::Code(lang) if resolves_imports(lang)
@@ -1058,7 +1196,8 @@ fn imports_one_of(file: &Path, wanted: &Wanted<'_>, search: Search<'_>) -> Optio
     }
     let meta = std::fs::metadata(file).ok()?;
     if meta.len() > crate::source::MAX_FILE_SIZE {
-        let modules: Vec<&str> = wanted.modules.iter().map(String::as_str).collect();
+        let modules = wanted.iter().filter_map(|w| w.module_name.as_deref());
+        let modules: Vec<&str> = modules.collect();
         return crate::source::file_mentions(file, &modules).then_some(Scan::TooLarge);
     }
     importer_from(file, wanted, search).map(Scan::Read)
@@ -1066,117 +1205,193 @@ fn imports_one_of(file: &Path, wanted: &Wanted<'_>, search: Search<'_>) -> Optio
 
 /// `file`, under the size cap, as an `Importer` of one of the `wanted`
 /// targets.
-fn importer_from(file: &Path, wanted: &Wanted<'_>, search: Search<'_>) -> Option<Importer> {
-    let Search {
-        manifests,
-        keep,
-        through,
-        ..
-    } = search;
-    let Wanted {
-        targets,
-        stems,
-        around,
-        names,
-        ..
-    } = *wanted;
+fn importer_from(file: &Path, wanted: &[Wanted<'_>], search: Search<'_>) -> Option<Importer> {
     let content = crate::source::read_source(file).ok().flatten()?;
-    let holds = |word: &str| memchr::memmem::find(content.as_bytes(), word.as_bytes()).is_some();
-    let mut around = around.iter().filter(|(dir, _)| file.starts_with(dir));
-    if !stems.iter().any(|stem| holds(stem))
-        && !around.any(|(_, words)| words.iter().any(|word| holds(word)))
-    {
+    let wanted = wanted.iter();
+    let wanted: Vec<&Wanted> = wanted
+        .filter(|wanted| wanted.can_be_taken_by(file, &content))
+        .collect();
+    if wanted.is_empty() {
         return None;
     }
-    // A file that names none of what `keep` wants can still pass it all on
-    // with a statement that spells no name: `export * from`,
-    // `module.exports = require("./target")`,
-    // `Object.assign(exports, require("./target"))` or TypeScript's
-    // `export = require("./target")`. Any `*` would not do as a pre-filter:
-    // most Python files hold `*args`.
-    let mentions_wanted = keep(&content);
-    let may_take_all = ["import *", "export *", "exports", "export ="]
-        .iter()
-        .any(|all| holds(all));
-    if !mentions_wanted && !may_take_all {
-        return None;
-    }
-    let FileType::Code(lang) = detect_file_type_with_content(file, &content) else {
-        return None;
-    };
-    let parsed = Parsed::new(content, lang)?;
-    let content = parsed.text();
+    let known = search.known.get(file).map(|known| Arc::clone(&known));
+    let read = known.or_else(|| {
+        let read = Arc::new(FileImports::read(file, &content, search.manifests)?);
+        search.known.insert(file.to_path_buf(), Arc::clone(&read));
+        Some(read)
+    })?;
     let text: Vec<&str> = content.lines().collect();
-    let mut lines = Vec::new();
-    let mut statements = String::new();
-    let (mut bindings, mut declares) = (Vec::new(), false);
-    let mut via = None;
-    let reexports = spec(lang).imports.reexports.as_ref();
-    let barrel_file = reexports.is_some_and(|rules| (rules.is_barrel)(file));
-    let mut passes_on = if barrel_file {
-        PassesOn::Names
-    } else {
-        PassesOn::Nothing
+    let uses = |module: Option<&str>, name: &str| match module {
+        Some(module) => is_reached_through(&content, module, name),
+        None => mentions(content.as_bytes(), name),
+    };
+    let mut importer = Importer {
+        path: file.to_path_buf(),
+        lines: Vec::new(),
+        statements: String::new(),
+        bindings: Vec::new(),
+        declares: false,
+        via: None,
+        passes_on: PassesOn::default(),
     };
     let own_path = canonical::path(file).ok()?;
-    for reference in references(&parsed) {
-        let mut taken = reference.takes(file, lang, manifests);
-        let wanted = |taken: &Taken| {
+    for import in &read.imports {
+        let named_by = |taken: &Taken| {
             let files = taken.files.iter();
             let mut files = files
-                .filter(|r| r.file_name().is_some_and(|n| names.contains(n)))
-                .map(|r| canonical::path(r).unwrap_or_else(|_| r.clone()));
-            files.find(|r| targets.contains(r) && *r != own_path)
+                .filter(|file| {
+                    wanted
+                        .iter()
+                        .any(|w| w.path.file_name() == file.file_name())
+                })
+                .map(|file| canonical::path(file).unwrap_or_else(|_| file.clone()))
+                .filter(|file| *file != own_path);
+            files.find_map(|file| wanted.iter().find(|wanted| wanted.path == file).copied())
         };
-        let Some(resolved) = taken.iter().find_map(wanted) else {
+        let Some(from) = import.taken.iter().find_map(named_by) else {
             continue;
         };
-        taken.retain(|taken| wanted(taken).as_ref() == Some(&resolved));
-        let covered = reference.lines();
-        let statement = covered.of(&text).join("\n");
-        // A star statement takes every name without spelling one. Passing
-        // them on (`export *`, a star import in a package's entry file, or
-        // a CommonJS file's exports) carries the target to the file's own
-        // importers; taking them (`import * as ns`) uses the target when
-        // the file names it.
-        let takes = reexports.map_or_else(Takes::default, |rules| (rules.takes)(&statement));
-        let commonjs = reference.commonjs_export();
-        let passes_every_name = (takes.every_name && (takes.exported || barrel_file))
-            || commonjs.is_some_and(|export| export >= CommonJsExport::EveryName);
-        if !(keep(&statement) || passes_every_name || (takes.every_name && mentions_wanted)) {
+        let taken = import.taken.iter();
+        let bound = taken.filter(|taken| named_by(taken).is_some_and(|w| w.path == from.path));
+        let bound: Vec<&Binding> = bound.flat_map(|taken| &taken.bindings).collect();
+        let of_target = |binding| from.passes_on.of_target(binding, search.names, &uses);
+        let bindings: Vec<Binding> = bound.iter().copied().flat_map(of_target).collect();
+        let exports = read.exports_of(import, &bound);
+        let mut passes_on = exports.through(from.passes_on, search.names);
+        if read.passes_imports && import.is_of_file {
+            let given = bound.iter().copied();
+            let given = given.filter(|binding| import.gives(binding));
+            passes_on.add(PassesOn::Names(given.flat_map(of_target).collect()));
+        }
+        let statement = import.lines.of(&text).join("\n");
+        // `require("./target").till()` binds nothing.
+        let is_named = || {
+            let mut spelled = from.passes_on.spelled(search.names).into_iter();
+            bound.is_empty() && spelled.any(|name| mentions(statement.as_bytes(), name))
+        };
+        let takes_any = *from.passes_on == PassesOn::Module || !bindings.is_empty();
+        if !takes_any && passes_on.is_nothing() && !is_named() {
             continue;
         }
-        lines.push(covered.first());
-        if through {
-            via.get_or_insert(resolved);
+        importer.lines.push(import.lines.first());
+        if search.through {
+            importer.via.get_or_insert_with(|| from.path.to_path_buf());
         }
-        let passes = match commonjs {
-            Some(CommonJsExport::Module) => PassesOn::Module,
-            Some(CommonJsExport::EveryName | CommonJsExport::OneName) => PassesOn::Names,
-            // `export { x } from "./target"` passes the target on.
-            None if takes.exported => PassesOn::Names,
-            None => PassesOn::Nothing,
-        };
-        passes_on = passes_on.max(passes);
-        statements.push_str(&statement);
-        statements.push('\n');
-        bindings.extend(taken.into_iter().flat_map(|taken| taken.bindings));
-        declares |= matches!(reference, Reference::Mod(_));
+        importer.passes_on.add(passes_on);
+        importer.statements.push_str(&statement);
+        importer.statements.push('\n');
+        importer.bindings.extend(bindings);
+        importer.declares |= import.declares;
     }
-    if lines.is_empty() {
+    if importer.lines.is_empty() {
         return None;
     }
-    lines.sort_unstable();
-    lines.dedup();
-    Some(Importer {
-        path: file.to_path_buf(),
-        lines,
-        statements,
-        bindings,
-        declares,
-        via,
-        passes_on,
-    })
+    importer.lines.sort_unstable();
+    importer.lines.dedup();
+    Some(importer)
+}
+
+/// What the imports of a file take, whatever is looked for in them.
+struct FileImports {
+    imports: Vec<FileImport>,
+    /// It passes on every name its imports bind.
+    passes_imports: bool,
+    /// What it exports by statements that name no module.
+    exported: Vec<Binding>,
+}
+
+/// A module an import of a file names.
+struct FileImport {
+    lines: LineRange,
+    /// The names it gives the file.
+    names: Vec<String>,
+    taken: Vec<Taken>,
+    passes: Passes,
+    /// The names it binds are the file's.
+    is_of_file: bool,
+    /// It is a Rust `mod name;`.
+    declares: bool,
+}
+
+impl FileImports {
+    /// Those of `file`, whose text is `content`.
+    fn read(file: &Path, content: &str, manifests: &Manifests) -> Option<Self> {
+        let FileType::Code(lang) = detect_file_type_with_content(file, content) else {
+            return None;
+        };
+        let parsed = Parsed::new(content.to_owned(), lang)?;
+        let reexports = spec(lang).imports.reexports.as_ref();
+        let exported = reexports.map(|rules| (rules.exported)(parsed.root(), content));
+        let statements = Names::new(&parsed).into_imports().into_iter();
+        let imports = statements.flat_map(|statement| {
+            let is_of_file = statement.is_of_file();
+            statement
+                .names
+                .into_iter()
+                .map(move |reference| FileImport {
+                    lines: reference.lines(),
+                    names: reference.bound().map(str::to_owned).collect(),
+                    taken: reference.takes(file, lang, manifests),
+                    is_of_file,
+                    declares: matches!(reference, Reference::Mod(_)),
+                    passes: reference.into_passes(),
+                })
+        });
+        Some(Self {
+            imports: imports.collect(),
+            passes_imports: reexports.is_some_and(|rules| (rules.passes_imports)(file)),
+            exported: exported.unwrap_or_default(),
+        })
+    }
+
+    /// What `import`, one of these, passes on of its module by a statement that
+    /// says so, where it has `bound` these names of it.
+    fn exports_of(&self, import: &FileImport, bound: &[&Binding]) -> PassesOn {
+        let mut passed = match &import.passes {
+            Passes::CommonJs(CommonJsExport::Module) => return PassesOn::Module,
+            Passes::Names(names) => names.clone(),
+            // Which name of the exports it is, is not read.
+            Passes::CommonJs(_) => vec![Binding::Glob],
+            Passes::Bound | Passes::Nothing => Vec::new(),
+        };
+        let bound = bound.iter().copied();
+        // An inline module passes on too: `pub mod shop { pub use crate::Till; }`.
+        if matches!(import.passes, Passes::Bound) {
+            passed.extend(bound.clone().filter(|one| import.gives(one)).cloned());
+        }
+        if import.is_of_file {
+            let exported = self.exported.iter();
+            passed.extend(exported.flat_map(|one| bound.clone().filter_map(|b| given_as(one, b))));
+        }
+        PassesOn::Names(passed)
+    }
+}
+
+impl FileImport {
+    /// Whether `binding` is by a name the import gives the file, not by the
+    /// path to it as code can write it out: Rust's `use a::b` gives `b` and
+    /// not `a`.
+    fn gives(&self, binding: &Binding) -> bool {
+        let is_given = |name: &str| self.names.iter().any(|given| given == name);
+        binding.name().is_none_or(is_given)
+    }
+}
+
+/// What `exported`, a name of a file with the `member` it is there, passes on
+/// where that member is the name `bound` binds.
+fn given_as(exported: &Binding, bound: &Binding) -> Option<Binding> {
+    let Binding::Member {
+        name,
+        member: local,
+    } = exported
+    else {
+        return None;
+    };
+    match bound {
+        Binding::Member { name: by, member } if by == local => Some(Binding::member(name, member)),
+        Binding::Source { name: by } if by == local => Some(Binding::source(name)),
+        _ => None,
+    }
 }
 
 /// The words an import of `path` contains one of: its module's name, and
@@ -1810,6 +2025,156 @@ mod tests {
                     vec![],
                     Some("lib/index.ts".to_string())
                 ),
+            ]
+        );
+    }
+
+    /// The dependents of the first of `files`, as `links_of` gives them.
+    fn links_in(files: &[(&str, &str)]) -> Vec<(String, bool, Option<String>)> {
+        let tmp = tempfile::tempdir().unwrap();
+        for (rel, content) in files {
+            write(tmp.path(), rel, content);
+        }
+        links_of(tmp.path(), files[0].0)
+    }
+
+    /// Any file can export what it imports by a later statement, under another
+    /// name too. What a file takes of it that is not the target's makes it no
+    /// dependent.
+    #[test]
+    fn a_name_exported_after_its_import_is_passed_on() {
+        let target = (
+            "impl.ts",
+            "export function alpha() {}\nexport function gamma() {}\n",
+        );
+        for (barrel, takes, others) in [
+            (
+                "import { alpha } from \"./impl\";\nexport { alpha };\nexport const other = 1;\n",
+                "import { alpha } from \"./mid\";\nalpha();\n",
+                "import { other } from \"./mid\";\nconst gamma = other;\n",
+            ),
+            (
+                "import { alpha as a } from \"./impl\";\nexport { a as beta };\n",
+                "import { beta } from \"./mid\";\nbeta();\n",
+                "import { a } from \"./mid\";\na();\n",
+            ),
+            (
+                "import { alpha } from \"./impl\";\nexport default alpha;\n",
+                "import run from \"./mid\";\nrun();\n",
+                "import { run } from \"./mid\";\nrun();\n",
+            ),
+            (
+                "import * as impl from \"./impl\";\nexport { impl };\n",
+                "import * as mid from \"./mid\";\nmid.impl.alpha();\n",
+                "import * as mid from \"./mid\";\nmid.other();\n",
+            ),
+            (
+                "export { alpha as beta } from \"./impl\";\n",
+                "import { beta } from \"./mid\";\nbeta();\n",
+                "import { delta } from \"./mid\";\ndelta();\n",
+            ),
+            (
+                "const { alpha } = require(\"./impl\");\nmodule.exports = { beta: alpha };\n",
+                "const mid = require(\"./mid\");\nmid.beta();\n",
+                "const mid = require(\"./mid\");\nmid.other();\n",
+            ),
+            (
+                "exports.alpha = require(\"./impl\").alpha;\n",
+                "const mid = require(\"./mid\");\nconst { alpha } = mid;\n",
+                "const mid = require(\"./mid\");\nconst alpha = 1;\nconst app = mid();\n",
+            ),
+        ] {
+            let files = [
+                target,
+                ("mid.ts", barrel),
+                ("app.ts", takes),
+                ("no.ts", others),
+            ];
+            let expected = [
+                ("app.ts".to_owned(), true, Some("mid.ts".to_owned())),
+                ("mid.ts".to_owned(), true, None),
+            ];
+            assert_eq!(links_in(&files), expected, "{barrel}");
+        }
+    }
+
+    /// A file can pass on one name at once and another through more files.
+    #[test]
+    fn a_name_that_comes_by_a_longer_way_is_passed_on() {
+        let files = [
+            (
+                "impl.ts",
+                "export function alpha() {}\nexport function gamma() {}\n",
+            ),
+            (
+                "all.ts",
+                "export { alpha } from \"./impl\";\nexport { gamma } from \"./far\";\n",
+            ),
+            ("far.ts", "export { gamma } from \"./near\";\n"),
+            ("near.ts", "export { gamma } from \"./impl\";\n"),
+            ("app.ts", "import { gamma } from \"./all\";\ngamma();\n"),
+        ];
+        let app = ("app.ts".to_owned(), true, Some("all.ts".to_owned()));
+        assert!(links_in(&files).contains(&app));
+    }
+
+    /// A Rust module gives its names on by `pub use`, and to the modules in it
+    /// by any `use`.
+    #[test]
+    fn a_rust_name_is_passed_on_by_the_module_that_uses_it() {
+        let found = links_in(&[
+            ("src/till.rs", "pub struct Till;\npub fn open_it() {}\n"),
+            (
+                "src/lib.rs",
+                "mod till;\nmod shop;\nmod tax;\npub use till::Till;\nuse till::open_it as ring;\npub struct Safe;\npub mod door { pub use crate::till::open_it; }\n",
+            ),
+            (
+                "src/shop.rs",
+                "use crate::Till;\nuse crate::ring;\nmod rack;\n",
+            ),
+            ("src/shop/rack.rs", "use super::*;\nfn f(till: Till) {}\n"),
+            ("src/shop/none.rs", "use super::*;\nfn f() {}\n"),
+            ("src/tax.rs", "use crate::shop;\nstruct Own;\n"),
+            ("src/hall.rs", "use crate::door::open_it;\n"),
+            (
+                "Cargo.toml",
+                "[package]\nname = \"mall\"\nversion = \"0.1.0\"\n",
+            ),
+            ("examples/none.rs", "use mall::Safe;\nfn main() {}\n"),
+        ]);
+        let through = |file: &str, via: &str| (file.to_owned(), true, Some(via.to_owned()));
+        assert_eq!(
+            found,
+            [
+                through("src/hall.rs", "src/lib.rs"),
+                ("src/lib.rs".to_owned(), true, None),
+                through("src/shop.rs", "src/lib.rs"),
+                through("src/shop/rack.rs", "src/shop.rs"),
+            ]
+        );
+    }
+
+    /// Any module of Python has the names it imports, but those a function
+    /// does.
+    #[test]
+    fn a_python_module_passes_on_what_it_imports() {
+        let found = links_in(&[
+            (
+                "till.py",
+                "def open_it():\n    pass\n\ndef close_it():\n    pass\n",
+            ),
+            (
+                "compat.py",
+                "from till import open_it\n\ndef f():\n    from till import close_it\n",
+            ),
+            ("app.py", "import compat\n\ncompat.open_it()\n"),
+            ("late.py", "from compat import close_it\n"),
+        ]);
+        assert_eq!(
+            found,
+            [
+                ("app.py".to_owned(), true, Some("compat.py".to_owned())),
+                ("compat.py".to_owned(), true, None),
             ]
         );
     }

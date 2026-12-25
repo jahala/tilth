@@ -41,6 +41,12 @@ pub(crate) struct Statement {
 }
 
 impl Statement {
+    /// Whether the names it binds are the file's: it stands in no function and
+    /// no inline module.
+    pub(crate) fn is_of_file(&self) -> bool {
+        self.scope == WHOLE_FILE
+    }
+
     fn new((at, names): (Node, Vec<Reference>)) -> Self {
         let mut around = ancestors(at);
         let declarator = around.find(|around| around.kind() == "variable_declarator");
@@ -86,6 +92,10 @@ impl<'t> Names<'t> {
 
     pub(crate) fn imports(&self) -> &[Statement] {
         &self.imports
+    }
+
+    pub(crate) fn into_imports(self) -> Vec<Statement> {
+        self.imports
     }
 
     /// The modules its imports name.

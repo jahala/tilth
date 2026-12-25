@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use super::references;
 use crate::canonical::normalize_path;
-use crate::lang::import_rules::{Binding, Reference, Target};
+use crate::lang::import_rules::{Binding, Passes, Reference, Target};
 use crate::lang::table::spec;
 use crate::manifests::Manifests;
 use crate::parsed::Parsed;
@@ -66,6 +66,8 @@ pub(crate) struct Taken {
     pub(crate) files: Vec<PathBuf>,
     /// The names it binds, by what they stand for in those files.
     pub(crate) bindings: Vec<Binding>,
+    /// The names it passes on without binding them in its file.
+    pub(crate) passes: Vec<Binding>,
 }
 
 /// `items` without repeats, each where it first appears.
@@ -100,6 +102,10 @@ impl Reference {
             unit: Unit::File(file.clone()),
             files: vec![file],
             bindings,
+            passes: match self.passes() {
+                Passes::Names(names) => names.clone(),
+                _ => Vec::new(),
+            },
         };
         match self.target(file_path, lang, manifests) {
             Some(Target::Files(files)) => files
@@ -114,6 +120,7 @@ impl Reference {
                 unit: Unit::Package(dir),
                 files,
                 bindings: bound(),
+                passes: Vec::new(),
             }],
             None => Vec::new(),
         }

@@ -482,14 +482,6 @@ const TYPE_PARAMETER_KINDS: &[&str] = &[
     "type_parameter_declaration",
 ];
 
-/// The name an import binds to all or one thing of what it names.
-fn bound_name(binding: &Binding) -> Option<&str> {
-    match binding {
-        Binding::Source { name } | Binding::Member { name, .. } => Some(name),
-        Binding::Glob => None,
-    }
-}
-
 impl<'t> File<'t> {
     /// Each place that spells a name a type of the target may go by here: its
     /// own, or one that an import gives it. An import's own words are none,
@@ -497,7 +489,7 @@ impl<'t> File<'t> {
     fn occurrences(&self, references: &[Reference]) -> Vec<Occurrence<'t>> {
         let types = self.exports.items.iter().filter(|item| item.is_type());
         let imported = self.imports.iter().filter(|import| import.names_type);
-        let bound = imported.flat_map(|import| import.bindings.iter().filter_map(bound_name));
+        let bound = imported.flat_map(|import| import.bindings.iter().filter_map(Binding::name));
         let words: HashSet<&str> = types.map(|item| item.word.as_str()).chain(bound).collect();
         let root = self.rules.package.as_ref().and_then(|package| package.root);
         let text = self.parsed.text();
@@ -597,7 +589,7 @@ impl<'t> File<'t> {
         let mut types = self.exports.items.iter().filter(|item| item.is_type());
         let head = before.first().copied().unwrap_or(at.word);
         let binds_head = |import: &&Imported| {
-            let mut names = import.bindings.iter().filter_map(bound_name);
+            let mut names = import.bindings.iter().filter_map(Binding::name);
             !from_root && names.any(|name| name == head)
         };
         let mut bound = self.imports.iter().filter(binds_head).peekable();
@@ -808,7 +800,7 @@ impl<'t> File<'t> {
                 import
                     .bindings
                     .iter()
-                    .filter_map(bound_name)
+                    .filter_map(Binding::name)
                     .any(|b| b == name)
             })
             .peekable();

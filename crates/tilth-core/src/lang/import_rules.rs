@@ -122,20 +122,27 @@ pub(crate) enum Members {
 
 /// How a language's files pass on names they take from others.
 pub(crate) struct ReExports {
-    /// Whether the file at this path stands for its directory, so it passes
-    /// on every name it takes.
-    pub(crate) is_barrel: fn(&Path) -> bool,
-    /// What a statement does with the names of its module, by its text.
-    pub(crate) takes: fn(&str) -> Takes,
+    /// Whether the file at this path passes on every name its imports bind,
+    /// with no statement that says so.
+    pub(crate) passes_imports: fn(&Path) -> bool,
+    /// Whether the file at this path, with this text, can hold a statement that
+    /// passes on names it does not spell. Such a file is read for any name.
+    pub(crate) may_pass_all: fn(&Path, &str) -> bool,
+    /// The names a file, given its root and its text, exports by statements
+    /// that name no module, each as the `member` that is its name in the file.
+    /// The one that is all the file exports is `default`.
+    pub(crate) exported: fn(Node, &str) -> Vec<Binding>,
 }
 
-/// What an import statement does with the names of its module.
-#[derive(Default)]
-pub(crate) struct Takes {
-    /// It takes them all and spells none of them.
-    pub(crate) every_name: bool,
-    /// It passes on those it takes, as names of its own file.
-    pub(crate) exported: bool,
+/// What an import statement passes on to the importers of its file.
+pub(crate) enum Passes {
+    Nothing,
+    /// Every name it binds: Rust's `pub use`.
+    Bound,
+    /// These, which it binds in no other way: `export { till } from "m"`.
+    Names(Vec<Binding>),
+    /// What `module.exports` holds of the module.
+    CommonJs(CommonJsExport),
 }
 
 /// How a language's import statements are found and read.
@@ -312,6 +319,14 @@ impl Binding {
             member: member.to_string(),
         }
     }
+
+    /// Its name in the importing file. A glob spells none.
+    pub(crate) fn name(&self) -> Option<&str> {
+        match self {
+            Self::Source { name } | Self::Member { name, .. } => Some(name),
+            Self::Glob => None,
+        }
+    }
 }
 
 /// A Rust `mod name;`: a module whose code is in a file of its own, which
@@ -339,25 +354,25 @@ pub(crate) enum Reference {
     /// An import, with the Rust inline modules its statement sits in,
     /// outermost first (empty at a file's top level and in other
     /// languages), the Rust `mod` declarations beside it of the module its
-    /// path starts at (one for each `#[cfg]`), and what the file exports of the module through `module.exports`.
+    /// path starts at (one for each `#[cfg]`), and what the statement passes on.
     Import {
         import: Import,
         within: Vec<String>,
         modules: Vec<ModDecl>,
-        exports: Option<CommonJsExport>,
+        passes: Passes,
     },
     /// A Rust `mod` declaration.
     Mod(ModDecl),
 }
 
 impl From<Import> for Reference {
-    /// An import at its file's top level, none of which the file exports.
+    /// An import at its file's top level that passes nothing on.
     fn from(import: Import) -> Self {
         Self::Import {
             import,
             within: Vec::new(),
             modules: Vec::new(),
-            exports: None,
+            passes: Passes::Nothing,
         }
     }
 }
@@ -377,11 +392,7 @@ impl Reference {
             Self::Import { import, .. } => (import.bindings.as_slice(), None),
             Self::Mod(module) => (&[][..], Some(module.name.as_str())),
         };
-        let names = bindings.iter().filter_map(|binding| match binding {
-            Binding::Source { name } | Binding::Member { name, .. } => Some(name.as_str()),
-            Binding::Glob => None,
-        });
-        names.chain(module)
+        bindings.iter().filter_map(Binding::name).chain(module)
     }
 
     /// Whether it takes every name of the module around an inline one, which
@@ -399,12 +410,17 @@ impl Reference {
         }
     }
 
-    /// What the file exports of the module, when it assigns the module's
-    /// `require` to `module.exports` or to a property of the exports.
-    pub(crate) fn commonjs_export(&self) -> Option<CommonJsExport> {
+    pub(crate) fn passes(&self) -> &Passes {
         match self {
-            Self::Import { exports, .. } => *exports,
-            Self::Mod(_) => None,
+            Self::Import { passes, .. } => passes,
+            Self::Mod(_) => &Passes::Nothing,
+        }
+    }
+
+    pub(crate) fn into_passes(self) -> Passes {
+        match self {
+            Self::Import { passes, .. } => passes,
+            Self::Mod(_) => Passes::Nothing,
         }
     }
 }

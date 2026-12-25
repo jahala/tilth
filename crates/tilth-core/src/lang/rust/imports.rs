@@ -6,10 +6,11 @@ use std::path::{Path, PathBuf};
 use tree_sitter::Node;
 
 use crate::lang::import_rules::{
-    Around, Binding, Import, ImportRules, ModDecl, Origin, Outside, Reference, Resolver,
-    Statements, Target, compact, join_path, last_name, module_by_directory, module_by_stem,
-    source_by_shape, spelled_exactly, text, unquote,
+    Around, Binding, Import, ImportRules, ModDecl, Origin, Outside, Passes, ReExports, Reference,
+    Resolver, Statements, Target, compact, join_path, last_name, module_by_directory,
+    module_by_stem, source_by_shape, spelled_exactly, text, unquote,
 };
+use crate::lang::treesitter::has_child;
 use crate::lines::line_of;
 use crate::manifests::Manifests;
 use crate::source::file_mentions;
@@ -44,10 +45,29 @@ pub(crate) const IMPORTS: ImportRules = ImportRules {
     package: None,
     names_type: None,
     program_wide: None,
-    reexports: None,
+    reexports: Some(ReExports {
+        // The modules in a file see what it imports for itself.
+        passes_imports: has_modules,
+        may_pass_all: |file, text| {
+            let mut globs = text.match_indices("::*").map(|(at, _)| &text[..at]);
+            let is_passed_on = |before: &str| {
+                let before = before
+                    .rsplit_once("use ")
+                    .map(|(before, _)| before.trim_end());
+                before.is_some_and(|before| before.ends_with("pub") || before.ends_with(')'))
+            };
+            globs.any(|before| is_passed_on(before) || has_modules(file))
+        },
+        exported: |_, _| Vec::new(),
+    }),
     private_names: Some(crate_private_names),
     prototypes: None,
 };
+
+/// Whether the module of `file` can hold others in files of their own.
+fn has_modules(file: &Path) -> bool {
+    module_dir(file).is_some_and(|dir| dir.is_dir())
+}
 
 /// Read a `use` declaration or a `mod` item, with the inline modules it
 /// sits in, or a path in the code that starts at `node`: `crate::a::b`, which
@@ -67,12 +87,17 @@ fn read(node: Node, src: &str, out: &mut Vec<Reference>) {
         _ => used_paths(node, src),
     };
     let within = inline_modules(node, src);
+    let is_passed_on = has_child(node, "visibility_modifier");
     let imports = imports.into_iter();
     out.extend(imports.map(|import| Reference::Import {
         modules: declared_beside(node, &import.source, src),
         import,
         within: within.clone(),
-        exports: None,
+        passes: if is_passed_on {
+            Passes::Bound
+        } else {
+            Passes::Nothing
+        },
     }));
 }
 

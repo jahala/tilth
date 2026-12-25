@@ -57,7 +57,10 @@ impl Uses<'_> {
     /// Adds what a reference takes to what is known of its unit.
     pub(crate) fn add(&mut self, taken: Taken) {
         match self.local.iter_mut().find(|known| known.unit == taken.unit) {
-            Some(known) => known.bindings.extend(taken.bindings),
+            Some(known) => {
+                known.bindings.extend(taken.bindings);
+                known.passes.extend(taken.passes);
+            }
             None => self.local.push(taken),
         }
     }
@@ -224,7 +227,7 @@ impl<'t> User<'t> {
         let mut names = BTreeSet::new();
         let words = self.words().values().flatten();
         let words: Vec<&Word> = words.filter(|word| !self.is_own(word)).collect();
-        for binding in &taken.bindings {
+        for binding in taken.bindings.iter().chain(&taken.passes) {
             match binding {
                 // Only the file that imports it has a name for a default.
                 Binding::Member { name, member } if member == "default" => {
@@ -238,6 +241,8 @@ impl<'t> User<'t> {
                 }
                 Binding::Source { .. } | Binding::Glob => {}
             }
+        }
+        for binding in &taken.bindings {
             for word in &words {
                 let led = self.led(word, binding, &files).unwrap_or_default();
                 names.extend(word.path[led].iter().map(ToString::to_string));
@@ -383,26 +388,6 @@ impl<'t> User<'t> {
         })
     }
 
-    /// The files whose names it exports without binding one: `export { Till }
-    /// from "./till"`.
-    fn exported_from(&self, manifests: &Manifests) -> Vec<PathBuf> {
-        let lang = self.parsed.lang();
-        let Some(rules) = &spec(lang).imports.reexports else {
-            return Vec::new();
-        };
-        let lines = self.parsed.lines();
-        let exports = self.names.references().filter(|reference| {
-            let statement = reference.lines().of(&lines).join("\n");
-            let binds_none = reference
-                .import()
-                .is_some_and(|import| import.bindings.is_empty());
-            binds_none && (rules.takes)(&statement).exported
-        });
-        exports
-            .flat_map(|reference| reference.resolve(self.path, lang, manifests))
-            .collect()
-    }
-
     /// The other files its package is built from, where a package is a
     /// directory, so that it needs no import of them.
     pub(crate) fn beside(&self) -> Vec<PathBuf> {
@@ -496,14 +481,20 @@ pub(crate) fn passed_on(
         if let Some(place) = places.find(|place| place.is_held_by(holder)) {
             return Some((file.clone(), place.lines.first()));
         }
+        let reexports = spec(parsed.lang()).imports.reexports.as_ref();
+        let exported = reexports.map(|rules| (rules.exported)(parsed.root(), parsed.text()));
+        let mut exported = exported.iter().flatten();
+        let within = exported.find_map(|export| beyond(export, path.clone()));
+        let within = within.unwrap_or_else(|| path.clone());
         for taken in user.uses(manifests).local {
-            let mut on = taken.bindings.iter();
-            if let Some(path) = on.find_map(|binding| beyond(binding, path.clone())) {
+            let on = |bindings: &[Binding], path: &[String]| {
+                let mut bindings = bindings.iter();
+                bindings.find_map(|binding| beyond(binding, path.to_vec()))
+            };
+            let further = on(&taken.passes, &path).or_else(|| on(&taken.bindings, &within));
+            if let Some(path) = further {
                 open.extend(taken.files.into_iter().map(|file| (file, path.clone())));
             }
-        }
-        for file in user.exported_from(manifests) {
-            open.push((file, path.clone()));
         }
     }
     None
@@ -836,6 +827,24 @@ mod tests {
                 "src/kind.rs: Cash Kind count walk",
                 "src/shop.rs: Till open"
             ]
+        );
+    }
+
+    /// The names a statement passes on are taken as those one binds.
+    #[test]
+    fn a_re_export_takes_the_names_it_passes_on() {
+        let files = [
+            ("a.ts", "export function open_it() {}\nexport default 1;\n"),
+            ("b.ts", "export const rate = 1;\n"),
+            ("c.ts", "export const own = 1;\n"),
+            (
+                "main.ts",
+                "export { open_it as ring, default as one } from \"./a\";\nexport * from \"./b\";\nexport * as c from \"./c\";\n",
+            ),
+        ];
+        assert_eq!(
+            takes("main.ts", &files),
+            ["a.ts: one open_it", "b.ts:", "c.ts:"]
         );
     }
 
