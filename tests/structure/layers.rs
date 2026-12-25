@@ -138,7 +138,8 @@ const LANG: Order = &[
 ];
 
 /// Where things are, then who calls a definition and which members of its
-/// type it uses, then what the calls say of files, then what a definition calls by what its file takes from others.
+/// type it uses, then what the calls say of files, then what a definition
+/// calls by what its file takes from others.
 const SEARCH: Order = &[
     &["walk", "bloom_walk", "callee_query", "scope"],
     &["callers", "siblings"],
