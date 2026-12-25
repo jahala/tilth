@@ -1,20 +1,20 @@
 //! The public surface of `tilth-core`, exercised from outside the crate: a
 //! consumer with only this crate must be able to do all of it. Four inline
 //! language samples, per-module imports in Go, Rust, Python and TypeScript
-//! with what each binds, the units imports name, a two-file callers case
-//! and a two-file deps case.
+//! with what each binds, the units imports name, a two-file callers case,
+//! a two-file deps case and the steps of a workflow.
 
 use std::collections::{BTreeSet, HashSet};
 use std::fs;
 use std::path::Path;
 
 use tilth_core::{
-    Binding, BloomFilterCache, Call, Caller, CallerMatch, CallerWalk, Cancel, Dependent,
-    DepsResult, FileType, Import, Lang, LineRange, Link, LocalDep, ModDecl, Outline, OutlineEntry,
-    OutlineKind, Parsed, SymbolPath, TestEntry, TestKind, TilthError, Unit, Walk, WalkConfig,
-    analyze_deps, detect_file_type, detect_file_type_with_content, extract_imports,
-    find_callers_batch, is_external, is_test_file, outline_entries, resolve_related_files,
-    resolve_units, rust_mod_declarations, test_entries,
+    Binding, BloomFilterCache, Call, Caller, CallerMatch, CallerWalk, Cancel, DataEntry,
+    DataFormat, DataKey, DataOutline, Dependent, DepsResult, FileType, Import, Lang, LineRange,
+    Link, LocalDep, ModDecl, Outline, OutlineEntry, OutlineKind, Parsed, SymbolPath, TestEntry,
+    TestKind, TilthError, Unit, Walk, WalkConfig, analyze_deps, detect_file_type,
+    detect_file_type_with_content, extract_imports, find_callers_batch, is_external, is_test_file,
+    outline_entries, resolve_related_files, resolve_units, rust_mod_declarations, test_entries,
 };
 
 struct Sample {
@@ -572,4 +572,50 @@ fn the_readme_and_this_file_name_every_root_export_and_nothing_else() {
             "in lib.rs or {place}, not both: {in_one:?}"
         );
     }
+}
+
+/// What a judge of workflows asks: each step, the job it sits in, whether it
+/// may fail, and the lines of its script. The value of a key says the first
+/// two, its lines the last.
+#[test]
+fn a_workflows_steps_are_told_with_their_job_and_lines() {
+    let source = "\
+jobs:
+  check:
+    runs-on: linux
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test
+        continue-on-error: true
+        run: |
+          cargo test
+          cargo doc
+";
+    let path = Path::new(".github/workflows/ci.yml");
+    let format = DataFormat::of(path).unwrap();
+    assert_eq!(format, DataFormat::Yaml);
+    let outline = DataOutline::of(source, format).unwrap();
+    assert_eq!(outline.unread, [] as [LineRange; 0]);
+
+    let named = |entries: &[DataEntry], name: &str| -> Option<DataEntry> {
+        let key = DataKey::Name(name.to_owned());
+        entries.iter().find(|entry| entry.key == key).cloned()
+    };
+    let job = &named(&outline.entries, "jobs").unwrap().entries[0];
+    assert_eq!(job.key, DataKey::Name("check".to_owned()));
+    let step = &named(&job.entries, "steps").unwrap().entries[1];
+    assert_eq!(step.key, DataKey::Item(1));
+    assert_eq!(Some(step.lines), LineRange::new(6, 10));
+    let may_fail = named(&step.entries, "continue-on-error").unwrap();
+    assert_eq!(may_fail.value.as_deref(), Some("true"));
+    let script = named(&step.entries, "run").unwrap().lines;
+    let lines: Vec<&str> = source.lines().collect();
+    assert_eq!(script.of(&lines), &lines[7..]);
+
+    let by_path = outline.by_path();
+    let (_, found) = by_path
+        .iter()
+        .find(|(path, _)| path == "jobs.check.steps[1]")
+        .unwrap();
+    assert_eq!(*found, step);
 }

@@ -45,6 +45,7 @@ crates/tilth-core/src/
   parsed.rs            Parsed: a text with its language and its tree-sitter tree. Parsed::new is the one door to a parse of code.
   parser.rs            The one parser every parse goes through (tree(), tree_as_written()): a text and a grammar, of no language it knows. It gives no tree past a bound of work (#584) or of 1,000 levels, which every recursive walk fits its stack at (#607). A text with merge conflicts is parsed without their markers where its grammar cannot read it as it stands; tree_as_written() keeps them, for the parse check after an edit. unread_sides() gives the tree and lines of the side of each conflict that tree() left out. clippy.toml forbids tree_sitter::Parser::new elsewhere.
   conflict.rs          Merge conflicts in a text: find(), the one place their markers are recognised, the ranges a parse reads without them, and the side it left out.
+  data/                DataOutline: the keys, list items and documents of a JSON, YAML or TOML text as entries, each with its lines and a short value. A DataFormat is no Lang, so symbol search never lists a key. A file per format says what its grammar's tree means; yaml.rs reads a document again without the lines that stop its grammar.
   source.rs            OpenFile, the one way a file is opened to read, and into_text(), the one rule for text and binary (is_binary()). read_source() is the text of a file for parsing or search.
   cache.rs             OutlineCache — for each file, what was made of one text of it: the parse (Parsed), the code outline (Outline) and the text outlines by line cap. Answers only for that text, which the caller hands in; it reads no file. Shared across tools.
   fingerprint.rs       Fingerprint: which text a cached thing was made from, the one rule cache.rs and index/bloom.rs check an entry by. Never a file's modification time.
@@ -95,13 +96,22 @@ src/
     fit.rs             Cuts either answer to its budget: the longest prefix of its steps that fits. The tree's steps go level by level, folders before files; the flat list's in path order.
     print.rs           Writes the tree with rollups (tilth_list, and the map with its names) and the flat list (the CLI's glob query), as far as the fit keeps them, with the counts of the rest; reads nothing, and a test in it fails if it names a read.
   diff/
-    mod.rs             Structural diff types, the request both doors build (Request, Ask, Source), answer(): every read, into an Answer (Nothing, Overview, File, Function, Log) with Warning values and each file's conflicts. diff() is answer() then format::print().
+    mod.rs             The request both doors build (Request, Ask), answer(): every read, into an Answer. diff() is answer() then format::print().
+    answer.rs          The answer as data: Answer (Nothing, Overview, File, Function, Log).
+    change.rs          What changed, as data: FileOverlay (a file) and SymbolChange (a symbol in it), with the Versions, ChangeType and Edit that say how.
     error.rs           DiffError: why a diff has no answer, with GitError and Error whole in it. Unread: why one file of an answer shows no symbols.
-    parse.rs           Unified diff parser: git diff output → Vec<FileDiff>.
-    matching.rs        Three-phase symbol matching: identity → structural hash → fuzzy similarity. The one home of when two bodies are the same or alike.
-    overlay.rs         Per-file structural overlay: outline old/new, match symbols, attribute hunks. Matches moves between files by the rule in matching.rs.
+    sides.rs           Source and the two versions it compares (Sides), the patch git makes of them, and what each holds of a file. The one place that knows what a range means.
+    parse.rs           Unified diff parser: git diff output → Vec<FileDiff>, with the types a patch is told in.
+    symbols.rs         The symbols of one side of a file (DiffSymbol): name, whole declaration header, and the hashes that say when two are the same.
+    matching.rs        Which symbol became which (Matching): by identity, then by the same text, then by a similar one. The one home of when two bodies are the same or alike.
+    overlay.rs         One file: reads both sides, matches their symbols, and gives each patch line to the symbol that holds it.
+    moves.rs           Symbols that went from one file to another, by the rule in matching.rs.
     gaps.rs            Joins a view's patch lines: a few unchanged lines left out between two of them are shown, more are counted with their range.
     untracked.rs       Files git neither tracks nor ignores, as added files of a diff against the working tree, capped at 100.
+    scope.rs           Which files a scope names (ScopeSpec), how they show (View), and which function of a file.
+    warnings.rs        What a diff warns about (Warning): a signature changed in several files, and the callers of each that changed.
+    conflicts.rs       The merge conflicts in a file of the working tree.
+    log.rs             A diff for each commit of a range.
     format.rs          print(): writes an Answer and reads nothing; a test in it fails if it, or fit.rs, names a read. Formatters: overview, file detail, function detail, log, conflicts.
     fit.rs             Cuts a printed diff to its budget: Doc (a head and sections), and the one order its items are kept in (warnings, commits, files, conflicts, changed symbols, lines, lines outside symbols), so more budget never shows less.
   grok/
@@ -115,10 +125,10 @@ src/
     views.rs           The signature and stripped views of a code file, read into their answers; its text where a view would show nothing.
     ends.rs            A text's first and last lines and line count, fed in pieces: the log, CSV and fallback views stream through it.
     outline/
-      mod.rs           FileOutline (a code file's cached Outline, or text) and generate() — dispatches to the right outline backend by file type, appends the truncation note when a cap is hit. shown(): the outline fit.
+      mod.rs           FileOutline (a code file's cached Outline, a data file's Rows, or text) and generate() — dispatches to the right outline backend by file type, appends the truncation note when a cap is hit. shown(): the outline fit.
       code.rs          Rows: a code file's tilth_core::Outline, its suites and tests among its entries, as rows up to a cap, formatted at a Detail.
       markdown.rs      Markdown heading-based outlines.
-      structured.rs    JSON/YAML/TOML structured outlines.
+      data.rs          Rows: a JSON, YAML or TOML file's DataOutline as rows, cut level by level to a budget, with how many keys or items each leaves out.
       tabular.rs       CSV/TSV outline: headers + row count + first 5 / last 3 rows via memchr.
       fallback.rs      head_tail() / log_view() — unknown files and logs with no outline support.
   search/
@@ -143,6 +153,7 @@ src/
   folders.rs           Holds: what a folder's name says of the files below it (docs, examples, tooling, generated, vendored), for the ranking of a search and the overview's `dirs` line. A folder of tests is the library's to tell (test_dir()).
   strip.rs             Which lines of a source text are noise (plain comments, debug logs, repeated blank lines), for read and search.
   blast.rs             Blast radius: the callers of definitions touched by edits, as data (Blast), and its text. Above diff and search, whose matching and wording it uses.
+  anchor.rs            Anchor: a line by its number and a short hash of its text (`42:a3f`), which an edit-mode read shows and a write takes back, and LineHash. anchored() writes lines under theirs.
   format.rs            Output formatting helpers, and the wording several tools print.
   fit.rs               What every fit to a budget shares: DEFAULT_BUDGET, fits, the left-out line, prefix (largest fitting count of steps), longest (the same, with the lines that count the rest), fair_share (what each of several parts may take).
   overview/
@@ -153,7 +164,7 @@ src/
   util.rs              atomic_write_bytes() — shared by write/ and install/.
   diag.rs              The one stderr sink: emit(). clippy.toml forbids std::io::stderr elsewhere.
   git.rs               The one git runner: Git (pinned config, caller revisions after --end-of-options, optional time limit) and GitError. clippy.toml forbids Command::new elsewhere but the pager in main.rs.
-  types.rs             Binary-only types (ViewMode, Hit, HitKind, SearchResult, FacetKind, FacetTotals) and estimate_tokens().
+  types.rs             Binary-only types (ViewMode, Capped, Hit, HitKind, SearchResult, FacetKind, FacetTotals) and estimate_tokens().
 npm/                   npm wrapper — postinstall downloads binary, run.js proxies to it.
 garden.json            What tilth is to the tools that install it beside others: how to install it, its CLI, skill and MCP faces, and what a session pays up front. tests/garden.rs holds it to the code; the release archives carry it and skills/SKILL.md.
 scripts/fixtures/      setup_repos.py clones four real-world repos at pinned commits (README examples, speed table, parity checks).
@@ -161,7 +172,7 @@ prompts/               MCP server instruction source (mcp-base.md + mcp-edit.md)
 AGENTS.md              User-facing copy of the MCP instructions. Generated from prompts/*.md via scripts/regen-agents-md.sh — do not edit directly.
 ```
 
-A module uses only the modules below it, in `src/`, in `crates/tilth-core/src/`, and in the library's `lang/` and `search/`. `tests/structure/layers.rs` holds each order as data and fails on a use that does not go down it, and on a module it does not name; `ARCHITECTURE.md` explains it.
+A module uses only the modules below it, in `src/`, in its `diff/`, in `crates/tilth-core/src/`, and in the library's `lang/` and `search/`. `tests/structure/layers.rs` holds each order as data and fails on a use that does not go down it, and on a module it does not name; `ARCHITECTURE.md` explains it.
 
 A range of lines is a `LineRange`, never a pair. A line is a `u32` from 1 and a tree's row a `usize` from 0; `tests/structure/lines.rs` fails on a row turned into a line in the production code of either crate outside `crates/tilth-core/src/lines.rs`. Nothing yet fails on a pair.
 
@@ -173,6 +184,7 @@ What is true of one language is written in that language's file under `crates/ti
 
 Rust, TypeScript, TSX, JavaScript, Python, Go, Java, Scala, C, C++, Ruby, PHP, C#, Swift, Kotlin, Elixir, Bash.
 Dockerfile, Make detected but have no tree-sitter grammar (outline returns None).
+JSON, YAML and TOML have grammars but are a `DataFormat`, not a `Lang`: an outline of keys and items, and nothing for symbol search.
 
 ## Build, test, install
 

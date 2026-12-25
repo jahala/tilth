@@ -12,8 +12,10 @@ use tilth_core::{
 
 use rayon::prelude::*;
 
-use crate::diff::matching::{build_diff_symbols, match_symbols};
-use crate::diff::{BLAST_STOP_AFTER, ChangeType, Edit};
+use crate::diff::change::{ChangeType, Edit};
+use crate::diff::matching::match_symbols;
+use crate::diff::symbols::build_diff_symbols;
+use crate::diff::warnings::BLAST_STOP_AFTER;
 use crate::format::{
     calls_by_name_note, elsewhere_note, names_phrase, noun, rel, skipped_files_note,
 };
@@ -365,7 +367,7 @@ struct SymbolCallers {
 
 impl fmt::Display for Blast {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("\n── blast radius ──\n")?;
+        f.write_str("── blast radius ──\n")?;
         match self {
             Self::Callers(callers) => f.write_str(&format_callers(callers)),
             Self::NotChecked { touched, why } => {

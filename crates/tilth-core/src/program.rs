@@ -14,7 +14,7 @@ pub mod callers {
     pub use crate::search::leads::{Lead, Sought, find_callers};
 }
 pub mod canonical {
-    pub use crate::canonical::path;
+    pub use crate::canonical::{normalize_path, path};
 }
 pub mod conflict {
     pub use crate::conflict::find;

@@ -33,7 +33,7 @@ impl<'a> Request<'a> {
                 .whole_number("depth", 1)?
                 .map(|d| usize::try_from(d).unwrap_or(usize::MAX)),
             scope: args.string("scope")?,
-            root: args.string("root")?.map(Path::new),
+            root: args.root()?,
             budget: args.whole_number("budget", 1)?,
             gitignore: args.boolean("gitignore")?,
         })

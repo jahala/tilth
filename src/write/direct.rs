@@ -32,6 +32,10 @@
 use std::path::Path;
 use std::{fs, io};
 
+#[cfg(unix)]
+use rustix::{fs::OFlags, io::Errno};
+use tilth_core::program::shown;
+
 use super::place::{Place, crossed};
 use super::{Asked, Call, Diff, Echo, Lines, Outcome, Said, Size, Tail, WriteError};
 
@@ -133,7 +137,7 @@ fn appended(before: Option<String>, content: &str, diff: bool) -> (Option<Tail>,
     // On to a last line with no break, the first appended line is that line.
     let open = !before.is_empty() && !before.ends_with('\n');
     let kept = (before.lines().count() - usize::from(open)).min(total);
-    let lines = Lines::numbered(kept + 1, after.lines().skip(kept));
+    let lines = Lines::numbered(kept as u32 + 1, after.lines().skip(kept));
     let tail = Tail {
         lines: lines.text.len(),
         total,
@@ -174,11 +178,7 @@ enum Overwrite {
 fn write_overwrite(path: &Path, content: &str, overwrite: bool) -> std::io::Result<Overwrite> {
     use std::io::Write as _;
 
-    if let Some(p) = path.parent()
-        && !p.as_os_str().is_empty()
-    {
-        fs::create_dir_all(p)?;
-    }
+    make_parent(path)?;
     match fs::File::create_new(path) {
         Ok(mut f) => f.write_all(content.as_bytes()).map(|()| Overwrite::Created),
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && overwrite => {
@@ -188,11 +188,30 @@ fn write_overwrite(path: &Path, content: &str, overwrite: bool) -> std::io::Resu
     }
 }
 
+/// Make the folder that holds `path`, with those above it. What is in its
+/// way is an error of another kind than `AlreadyExists`, which says that
+/// `path` itself is taken.
+fn make_parent(path: &Path) -> io::Result<()> {
+    let Some(dir) = path.parent() else {
+        return Ok(());
+    };
+    fs::create_dir_all(dir).map_err(|e| {
+        if e.kind() != io::ErrorKind::AlreadyExists {
+            return e;
+        }
+        let why = format!(
+            "cannot make the folder {}: its path holds a file, or a link that leads nowhere",
+            shown::path(dir)
+        );
+        io::Error::new(io::ErrorKind::NotADirectory, why)
+    })
+}
+
 /// Remap a `O_NOFOLLOW` open's `ELOOP` (the path's final component is a
 /// symlink) to a clear `InvalidInput` refusal; pass any other error through.
 #[cfg(unix)]
 fn refuse_symlink(e: std::io::Error, action: &str) -> std::io::Error {
-    if e.raw_os_error() == Some(libc::ELOOP) {
+    if Errno::from_io_error(&e) == Some(Errno::LOOP) {
         std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
             format!("refusing to {action} through symlink"),
@@ -232,7 +251,7 @@ fn refuse_symlink_target(path: &Path) -> std::io::Result<()> {
 
     fs::OpenOptions::new()
         .write(true)
-        .custom_flags(libc::O_NOFOLLOW)
+        .custom_flags(OFlags::NOFOLLOW.bits() as i32)
         .open(path)
         .map_err(|e| refuse_symlink(e, "overwrite"))
         .map(drop)
@@ -249,11 +268,7 @@ fn refuse_symlink_target(_path: &Path) -> std::io::Result<()> {
 /// `overwrite` path, so neither mode can write through an in-scope symlink.
 fn write_append(path: &Path, content: &str) -> std::io::Result<()> {
     use std::io::Write as _;
-    if let Some(p) = path.parent()
-        && !p.as_os_str().is_empty()
-    {
-        fs::create_dir_all(p)?;
-    }
+    make_parent(path)?;
     let mut f = open_append(path)?;
     f.write_all(content.as_bytes())
 }
@@ -268,7 +283,7 @@ fn open_append(path: &Path) -> std::io::Result<fs::File> {
     fs::OpenOptions::new()
         .create(true)
         .append(true)
-        .custom_flags(libc::O_NOFOLLOW)
+        .custom_flags(OFlags::NOFOLLOW.bits() as i32)
         .open(path)
         .map_err(|e| refuse_symlink(e, "append"))
 }
@@ -331,8 +346,9 @@ mod tests {
     }
 
     /// `tilth_read` runs while `tilth_write` replaces the same file, back and
-    /// forth between two versions. Every read must succeed and show one whole
-    /// version. The reader starts only after the writer's first replace and
+    /// forth between two versions. Every read must show one whole version, and
+    /// must succeed but on Windows, which may refuse to open a file while it
+    /// is replaced. The reader starts only after the writer's first replace and
     /// the writer keeps replacing until the reader is done, so every read
     /// overlaps a writer that is running.
     #[test]
@@ -379,6 +395,7 @@ mod tests {
                 }
                 std::thread::yield_now();
             }
+            let mut shown = 0;
             for _ in 0..200 {
                 let read = crate::read::tests::read_whole(
                     &p,
@@ -391,6 +408,7 @@ mod tests {
                 );
                 let out = match read {
                     Ok(out) => out,
+                    Err(_) if cfg!(windows) => continue,
                     Err(e) => {
                         reader_done.store(true, Ordering::SeqCst);
                         panic!("a read during a concurrent overwrite failed: {e}");
@@ -400,14 +418,18 @@ mod tests {
                     reader_done.store(true, Ordering::SeqCst);
                     panic!("a read showed neither whole version:\n{out}");
                 }
+                shown += 1;
             }
             reader_done.store(true, Ordering::SeqCst);
+            assert!(shown > 0, "no read succeeded");
         });
     }
 
     /// A concurrent reader must never observe a half-written file. The
     /// in-place `O_TRUNC` rewrite this replaced exposed a zero-length window
     /// on every overwrite.
+    /// Windows may refuse the reader the file while it is replaced, which
+    /// shows it nothing.
     /// Setup writes go through the atomic primitive so any partial read the
     /// assertion catches can only come from `write_overwrite` itself.
     #[test]
@@ -430,7 +452,11 @@ mod tests {
                 stop.store(true, Ordering::Relaxed);
             });
             while !stop.load(Ordering::Relaxed) {
-                let seen = std::fs::read_to_string(&p).expect("target file is always linked");
+                let seen = match std::fs::read_to_string(&p) {
+                    Ok(seen) => seen,
+                    Err(_) if cfg!(windows) => continue,
+                    Err(e) => panic!("the file is always there: {e}"),
+                };
                 assert!(
                     seen == before || seen == after,
                     "reader observed a partially written file ({} bytes)",

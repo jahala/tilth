@@ -39,10 +39,8 @@ const fn walk_for_call(gitignore: Option<bool>, walk: WalkConfig) -> WalkConfig 
     }
 }
 
-/// Resolve a relative read path under the absolute-path discipline
-/// (`anchor_path`). Absolute paths are used as-is; a relative path requires an
-/// absolute `root`, otherwise it is unresolvable (the server cannot see the
-/// caller's shell cwd).
+/// The file `path` names, placed under `root` when it is relative
+/// ([`anchor_path`]).
 pub(super) fn resolve_read_path(
     path: &std::path::Path,
     root: Option<&std::path::Path>,
@@ -113,20 +111,6 @@ mod tests {
         assert!(
             err.contains("src/foo.rs") && err.contains("root"),
             "refusal must name the path and the root option: {err}"
-        );
-    }
-
-    #[test]
-    fn resolve_read_path_relative_relative_root_errors() {
-        // A relative root reintroduces the cwd hazard, so it must be refused too.
-        let err = resolve_read_path(
-            std::path::Path::new("src/foo.rs"),
-            Some(std::path::Path::new("relative/root")),
-        )
-        .unwrap_err();
-        assert!(
-            err.contains("root") && err.contains("relative"),
-            "relative root must be refused: {err}"
         );
     }
 }

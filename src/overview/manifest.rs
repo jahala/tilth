@@ -344,8 +344,8 @@ mod tests {
             info.deps
         );
         assert!(
-            info.deps.iter().any(|d| d == "dashmap"),
-            "deps should include dashmap: {:?}",
+            info.deps.iter().any(|d| d == "memchr"),
+            "deps should include memchr: {:?}",
             info.deps
         );
     }

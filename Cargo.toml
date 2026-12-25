@@ -27,9 +27,9 @@ tree-sitter = "0.27"
 streaming-iterator = "0.1"
 ignore = "0.4"
 memchr = "2"
-dashmap = "6"
 globset = "0.4"
 toml = "1.1"
+rustix = { version = "1", features = ["fs"] }
 tempfile = "3"
 thiserror = "2"
 
@@ -136,9 +136,6 @@ rayon = "1"
 # ergonomics that std::sync::mpsc::recv_timeout cannot express on multiple arms).
 crossbeam-channel = "0.5"
 
-# Concurrent map for the editor's per-file locks
-dashmap = { workspace = true }
-
 # Structured data parsing
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -163,9 +160,9 @@ home = "0.5"
 # Terminal size detection (TIOCGWINSZ ioctl, falls back to env vars)
 terminal_size = "0.4"
 
-# O_NOFOLLOW open flag for tilth_write's overwrite path (refuse symlink follow)
+# O_NOFOLLOW, with which tilth_write refuses to write through a link
 [target.'cfg(unix)'.dependencies]
-libc = "0.2"
+rustix = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }
@@ -185,6 +182,12 @@ overflow-checks = false
 
 [profile.release.build-override]
 opt-level = 2
+
+# The tests run in this profile, checks for overflow and debug assertions
+# included. Unoptimized, the library's tests took four times as long (58 s
+# against 15 s on a Mac), and a rebuild after a change was no quicker.
+[profile.dev]
+opt-level = 1
 
 # Optimized but fast to compile, for timing runs during development
 [profile.fast]

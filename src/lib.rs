@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+pub(crate) mod anchor;
 pub(crate) mod blast;
 pub(crate) mod classify;
 pub mod config;
@@ -36,6 +37,7 @@ pub mod __fuzz {
     use std::sync::Arc;
     use std::time::Duration;
 
+    use crate::anchor::Anchor;
     use crate::fit::DEFAULT_BUDGET;
     use crate::timeout::{ThreadTracker, TimeLimit};
     use crate::write::edit::Edit;
@@ -44,8 +46,9 @@ pub mod __fuzz {
     use crate::write::{self, Call, Entry, Op};
     use tilth_core::{BloomFilterCache, FileType, WalkConfig};
 
+    use crate::read::outline::Outline;
     pub use crate::read::outline::code::outline;
-    pub use tilth_core::{Lang, LineRange};
+    pub use tilth_core::{DataFormat, Lang, LineRange};
 
     /// Wrapper: `strip_noise` is `pub(crate)`, so we re-export via a function
     /// rather than `pub use` (which Rust forbids for less-visible items).
@@ -62,6 +65,18 @@ pub mod __fuzz {
         crate::read::outline::generate(path, FileType::Code(lang), content, max_lines)
     }
 
+    /// The outline of `content` as a data file in `format`.
+    #[must_use]
+    pub fn data_outline(content: &str, format: DataFormat) -> Option<String> {
+        let rows = crate::read::outline::data::Rows::of(content, format)?;
+        Some(crate::read::outline::shown(
+            "",
+            &Outline::Data(&rows),
+            0,
+            u64::MAX,
+        ))
+    }
+
     /// Wrapper: same pattern for `parse_unified_diff`.
     /// Returns unit because the fuzz target doesn't introspect the result.
     pub fn parse_unified_diff(raw: &str) {
@@ -74,22 +89,20 @@ pub mod __fuzz {
     pub fn edit_lines(
         path: &Path,
         text: &str,
-        start: usize,
-        end: usize,
+        start: u32,
+        end: u32,
         content: &str,
     ) -> Result<(), String> {
-        let anchor = |line: usize| {
-            let shown = text.lines().nth(line.checked_sub(1)?)?;
-            Some(crate::format::line_hash(shown.as_bytes()))
+        let anchor = |line: u32| {
+            let shown = text.lines().nth(line.checked_sub(1)? as usize)?;
+            Some(Anchor::of(line, shown))
         };
-        let (Some(start_hash), Some(end_hash)) = (anchor(start), anchor(end)) else {
+        let (Some(start), Some(end)) = (anchor(start), anchor(end)) else {
             return Err(format!("lines {start}-{end} are not all lines of the text"));
         };
         let edit = Edit {
-            start_line: start,
-            start_hash,
-            end_line: end,
-            end_hash,
+            start,
+            end,
             content: content.to_owned(),
         };
         let entry = Entry {

@@ -1,13 +1,13 @@
 pub mod code;
+pub mod data;
 pub mod fallback;
 pub mod markdown;
-pub mod structured;
 pub mod tabular;
 
 use std::path::Path;
 use std::sync::Arc;
 
-use tilth_core::{FileType, Lang, LineRange, OutlineKind, Parsed};
+use tilth_core::{DataFormat, FileType, Lang, LineRange, OutlineKind, Parsed};
 
 use code::Detail;
 
@@ -23,10 +23,11 @@ pub(crate) fn max_lines(capped: bool) -> usize {
 }
 
 /// The outline of `content`, the file at `path`, by its file type, listing at
-/// most `max_lines` entries at full detail. A code file without a tree shows
-/// as a file of unknown type does.
+/// most `max_lines` entries at full detail. A data file's has a bound of its
+/// own (see [`data::Rows::of`]). A code file without a tree, and a data file
+/// without entries, show as a file of unknown type does.
 pub fn generate(path: &Path, file_type: FileType, content: &str, max_lines: usize) -> String {
-    let text = match View::of(file_type) {
+    let text = match View::of(path, file_type) {
         View::Code(lang) => match Parsed::new(content.to_owned(), lang) {
             Some(parsed) => {
                 let outline = tilth_core::Outline::of(&parsed, path);
@@ -36,7 +37,17 @@ pub fn generate(path: &Path, file_type: FileType, content: &str, max_lines: usiz
             None => EndsView::Other.outline_of_text(content),
         },
         View::Markdown => markdown::outline(content, max_lines),
-        View::Structured => structured::outline(path, content, max_lines),
+        View::Data(format) => {
+            return data::Rows::of(content, format).map_or_else(
+                || EndsView::Other.outline_of_text(content),
+                |rows| rows.full,
+            );
+        }
+        View::Lines => content
+            .lines()
+            .take(max_lines)
+            .collect::<Vec<_>>()
+            .join("\n"),
         View::Ends(view) => view.outline_of_text(content),
     };
     with_omission_note(text, max_lines)
@@ -66,16 +77,18 @@ pub(super) fn lists_entries(outline: &tilth_core::Outline) -> bool {
 pub(crate) enum View {
     Code(Lang),
     Markdown,
-    Structured,
+    Data(DataFormat),
+    /// A list of settings, a line each: XML, INI and `.env` files.
+    Lines,
     Ends(EndsView),
 }
 
 impl View {
-    pub(crate) fn of(file_type: FileType) -> Self {
+    pub(crate) fn of(path: &Path, file_type: FileType) -> Self {
         match file_type {
             FileType::Code(lang) => Self::Code(lang),
             FileType::Markdown => Self::Markdown,
-            FileType::StructuredData => Self::Structured,
+            FileType::StructuredData => DataFormat::of(path).map_or(Self::Lines, Self::Data),
             FileType::Log => Self::Ends(EndsView::Log),
             FileType::Tabular => Self::Ends(EndsView::Tabular),
             FileType::Other => Self::Ends(EndsView::Other),
@@ -128,17 +141,22 @@ pub enum FileOutline {
         outline: Arc<tilth_core::Outline>,
         max_lines: usize,
     },
+    /// What a data file holds, shown as rows.
+    Data(data::Rows),
     /// Any other outline, shared with the cache where it came from there.
     Text(Arc<str>),
 }
 
 impl FileOutline {
-    /// The outline of a file, listing at most `max_lines` entries: a code
-    /// file's from `code`, what it declares, and any other's as `written`.
-    /// `None` where it would show nothing of the file: a code file without a
-    /// tree or with imports alone, and any other whose outline is empty.
+    /// The outline of `text`, the file at `path`: a code file's from `code`,
+    /// what it declares, and any other's as `written`, each of at most
+    /// `max_lines` entries, or a data file's rows. `None` where it would show
+    /// nothing of the file: a code file without a tree or with imports alone,
+    /// and any other whose outline is empty.
     pub(crate) fn of(
+        path: &Path,
         file_type: FileType,
+        text: &str,
         max_lines: usize,
         code: Option<Arc<tilth_core::Outline>>,
         written: impl FnOnce() -> Arc<str>,
@@ -146,6 +164,9 @@ impl FileOutline {
         if let FileType::Code(_) = file_type {
             let outline = code.filter(|outline| lists_entries(outline))?;
             return Some(Self::Code { outline, max_lines });
+        }
+        if let View::Data(format) = View::of(path, file_type) {
+            return data::Rows::of(text, format).map(Self::Data);
         }
         let text = written();
         (!text.trim().is_empty()).then_some(Self::Text(text))
@@ -161,6 +182,7 @@ impl FileOutline {
     pub(super) fn unread_note(&self) -> String {
         match self {
             Self::Code { outline, .. } => unread_note(outline),
+            Self::Data(rows) => rows.unread_note(),
             Self::Text(_) => String::new(),
         }
     }
@@ -171,6 +193,7 @@ impl FileOutline {
             Self::Code { outline, max_lines } => {
                 Outline::Code(code::Rows::new(outline, *max_lines))
             }
+            Self::Data(rows) => Outline::Data(rows),
             Self::Text(text) => Outline::Text(text),
         }
     }
@@ -180,6 +203,8 @@ impl FileOutline {
 pub enum Outline<'a> {
     /// A code file's rows, which show at any [`Detail`].
     Code(code::Rows<'a>),
+    /// A data file's rows, which show from the top down.
+    Data(&'a data::Rows),
     /// Any other outline.
     Text(&'a str),
 }
@@ -189,6 +214,7 @@ impl Outline<'_> {
     pub fn text(&self) -> &str {
         match self {
             Self::Code(rows) => &rows.full,
+            Self::Data(rows) => &rows.full,
             Self::Text(text) => text,
         }
     }
@@ -201,12 +227,14 @@ const SHARE_PERCENT: u64 = 15;
 /// `outline`, of a file of `byte_len` bytes, under `head`, as a read shows
 /// it in `budget` tokens. A code outline keeps the most [`Detail`] that fits
 /// in [`SHARE_PERCENT`] of the file and in `budget`, down to names, which
-/// `budget` cuts by whole entries from the end. Any other outline is cut by
+/// `budget` cuts by whole entries from the end. A data outline keeps as many
+/// rows as fit both, from the top level down. Any other outline is cut by
 /// whole lines. A closing line says what was left out and how to read lines;
 /// it and `head` print under any budget.
 pub fn shown(head: &str, outline: &Outline, byte_len: u64, budget: u64) -> String {
     let rows = match outline {
         Outline::Code(rows) => rows,
+        Outline::Data(rows) => return rows.shown(head, budget),
         Outline::Text(text) => {
             let whole = format!("{head}\n\n{text}");
             if fits(&whole, budget) {

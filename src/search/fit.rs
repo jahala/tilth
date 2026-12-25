@@ -385,13 +385,16 @@ mod tests {
     use std::time::SystemTime;
 
     use grep_regex::RegexMatcher;
+    use rayon::prelude::*;
 
     use tilth_core::{BloomFilterCache, Walk, WalkConfig};
 
     use super::*;
-    use crate::search::answer::{Capped, Fence, FenceLine, Rows};
+    use crate::search::answer::{Fence, FenceLine, Rows};
     use crate::search::callers;
-    use crate::types::{FacetKind, FileMatches, Hit, HitKind, SearchResult, Skipped, UsagesAre};
+    use crate::types::{
+        Capped, FacetKind, FileMatches, Hit, HitKind, SearchResult, Skipped, UsagesAre,
+    };
 
     /// Numbers that vary from one answer to the next, the same on every run.
     struct Dice(u64);
@@ -886,9 +889,9 @@ mod tests {
     }
 
     /// Every generated answer of several parts, whole and as the fit returns
-    /// it, at every room.
-    fn each_several_fit(check: impl Fn(&[Part<'_>], usize, &[Part<'_>])) {
-        for (shapes, facts) in several() {
+    /// it, at every room. The answers are fitted side by side.
+    fn each_several_fit(check: impl Fn(&[Part<'_>], usize, &[Part<'_>]) + Sync) {
+        several().par_bridge().for_each(|(shapes, facts)| {
             let whole = parts_of(&shapes, &facts);
             for room in rooms() {
                 check(
@@ -897,7 +900,7 @@ mod tests {
                     &super::parts(parts_of(&shapes, &facts), room, 1500, len),
                 );
             }
-        }
+        });
     }
 
     #[test]
@@ -918,7 +921,7 @@ mod tests {
 
     #[test]
     fn a_larger_room_keeps_every_hit_and_body_of_every_part_a_smaller_one_kept() {
-        for (shapes, facts) in several() {
+        several().par_bridge().for_each(|(shapes, facts)| {
             let mut before: Vec<(HashSet<u32>, HashSet<u32>, usize)> = Vec::new();
             for room in rooms() {
                 let now: Vec<_> = super::parts(parts_of(&shapes, &facts), room, 1500, len)
@@ -941,7 +944,7 @@ mod tests {
                 }
                 before = now;
             }
-        }
+        });
     }
 
     #[test]

@@ -1,3 +1,5 @@
+//! Prints an [`Answer`] as text. It reads nothing.
+
 use std::collections::HashSet;
 use std::fmt::Write;
 use std::path::Path;
@@ -8,15 +10,14 @@ use crate::types::{Skip, estimate_tokens};
 use tilth_core::LineRange;
 use tilth_core::program::shown;
 
-use super::fit::{Doc, Item, Part, Section};
-use super::{
-    Answer, ChangeType, CommitSummary, DiffLineKind, Edit, FileOverlay, FileStatus, Function, Gap,
-    MatchConfidence, Nothing, OtherEnd, SymbolChange, ViewLine, Warning, qualified,
+use super::answer::{Answer, CommitSummary, Function, Nothing};
+use super::change::{
+    ChangeType, Edit, FileOverlay, MatchConfidence, OtherEnd, SymbolChange, qualified,
 };
-
-// ---------------------------------------------------------------------------
-// Public API
-// ---------------------------------------------------------------------------
+use super::fit::{Doc, Item, Part, Section};
+use super::gaps::{Gap, ViewLine};
+use super::parse::{DiffLineKind, FileStatus};
+use super::warnings::Warning;
 
 /// The text of `answer`, fitted to `budget`. It reads nothing: no file, no
 /// git, no clock.
@@ -79,8 +80,6 @@ fn format_overview(
     expanded: &[(usize, usize)],
     budget: Option<u64>,
 ) -> String {
-    let scope = Path::new(".");
-
     let counts = tally([overlays]);
     let header = |tokens: Option<u64>| {
         let mut header = format!("# Diff: {source_label} — {counts}");
@@ -97,7 +96,7 @@ fn format_overview(
         let overlay = &overlays[file];
         let change = &overlay.symbol_changes[symbol];
         // Named as a scope names it.
-        let name = format!("{}:{}", rel(&overlay.path, scope), change.qualified_name());
+        let name = format!("{}:{}", shown_path(&overlay.path), change.qualified_name());
         Section {
             names: None,
             ..change_section(&name, change)
@@ -191,8 +190,13 @@ fn title(file: &FileOverlay) -> String {
         0 => String::new(),
         n => format!(", {n} {}", noun(n, "symbol", "symbols")),
     };
-    let path = rel(&file.path, Path::new("."));
+    let path = shown_path(&file.path);
     format!("{path} ({}{symbols})", what_happened(file))
+}
+
+/// A changed path as an answer names it, from where the diff ran.
+fn shown_path(path: &Path) -> String {
+    rel(path, Path::new("."))
 }
 
 /// What happened to a file: its line counts, which a text file always has,
@@ -200,7 +204,7 @@ fn title(file: &FileOverlay) -> String {
 fn what_happened(file: &FileOverlay) -> String {
     let from = |how: &str| {
         let old = file.old_path.as_deref()?;
-        Some(format!("{how} from {}", rel(old, Path::new("."))))
+        Some(format!("{how} from {}", shown_path(old)))
     };
     let lines = file
         .lines
@@ -250,8 +254,7 @@ fn what_happened(file: &FileOverlay) -> String {
 ///
 /// Over `budget`, the lines outside symbols are left out first ([`Item`]).
 fn format_file_detail(overlay: &FileOverlay, warnings: &[Warning], budget: Option<u64>) -> String {
-    let scope = Path::new(".");
-    let rel_path = rel(&overlay.path, scope);
+    let rel_path = shown_path(&overlay.path);
 
     let mut sections: Vec<Section> = overlay
         .changed_symbols()
@@ -308,7 +311,7 @@ fn format_function_detail(
         }
         Function::Found(i) => {
             let change = &overlay.symbol_changes[*i];
-            let marker = format_marker(&change.change, &change.match_confidence);
+            let marker = format_marker(&change.change, change.match_confidence);
             let label = change_label(change);
             let span = format!("L{}-{}", change.span().first(), change.span().last());
             let name = change.qualified_name();
@@ -365,7 +368,7 @@ fn conflict_sections(file: &FileOverlay) -> impl Iterator<Item = Section> + '_ {
     file.conflicts.iter().enumerate().map(move |(i, conflict)| {
         let mut heading = String::new();
         if i == 0 {
-            let path = rel(&file.path, Path::new("."));
+            let path = shown_path(&file.path);
             let _ = writeln!(heading, "\n# Conflicts: {} in {path}", file.conflicts.len());
         }
         let name = conflict.enclosing_fn.as_deref().unwrap_or("<top level>");
@@ -435,12 +438,12 @@ fn log_line(overlay: &FileOverlay) -> String {
             let end = other_end(&c.change).map_or_else(String::new, |end| format!(" ({end})"));
             format!(
                 "{} {}{end}",
-                format_marker(&c.change, &c.match_confidence),
+                format_marker(&c.change, c.match_confidence),
                 c.qualified_name()
             )
         })
         .collect();
-    let path = rel(&overlay.path, Path::new("."));
+    let path = shown_path(&overlay.path);
     let file = format!("  {path} ({})", what_happened(overlay));
     if markers.is_empty() {
         file
@@ -449,14 +452,10 @@ fn log_line(overlay: &FileOverlay) -> String {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Internal helpers
-// ---------------------------------------------------------------------------
-
 /// Build the bracket marker for a symbol change.
 /// `Ambiguous` confidence overrides to `[?→]` regardless of change type.
-fn format_marker(change: &ChangeType, confidence: &MatchConfidence) -> String {
-    if matches!(confidence, MatchConfidence::Ambiguous(_)) {
+fn format_marker(change: &ChangeType, confidence: MatchConfidence) -> String {
+    if confidence == MatchConfidence::Ambiguous {
         return "[?→]".to_string();
     }
     match change {
@@ -472,7 +471,7 @@ fn format_marker(change: &ChangeType, confidence: &MatchConfidence) -> String {
 
 /// Format one symbol change as a single overview line (used inside file sections).
 fn format_symbol_line(change: &SymbolChange) -> String {
-    let marker = format_marker(&change.change, &change.match_confidence);
+    let marker = format_marker(&change.change, change.match_confidence);
     let line_no = change.span().first();
 
     let mut s = format!("{marker:<8} {}", change.qualified_name());
@@ -537,11 +536,10 @@ fn change_label(change: &SymbolChange) -> String {
 
 /// Where a moved symbol was or went, or what a renamed one was called.
 fn other_end(change: &ChangeType) -> Option<String> {
-    let shown = |path: &Path| rel(path, Path::new("."));
     match change {
         ChangeType::Moved { other, .. } => Some(match other {
-            OtherEnd::From(old) => format!("from {}", shown(old)),
-            OtherEnd::To(new) => format!("to {}", shown(new)),
+            OtherEnd::From(old) => format!("from {}", shown_path(old)),
+            OtherEnd::To(new) => format!("to {}", shown_path(new)),
         }),
         ChangeType::Renamed {
             old_name,
@@ -555,8 +553,8 @@ fn other_end(change: &ChangeType) -> Option<String> {
 /// renamed symbol whose text is not the same but for the name says only
 /// that.
 fn edited_part(change: &SymbolChange) -> Option<&'static str> {
-    match (&change.change, &change.match_confidence) {
-        (ChangeType::Renamed { .. }, MatchConfidence::Fuzzy(_)) => Some("text"),
+    match (&change.change, change.match_confidence) {
+        (ChangeType::Renamed { .. }, MatchConfidence::Fuzzy) => Some("text"),
         (other, _) => other.edit().map(|edit| match edit {
             Edit::Signature => "signature",
             Edit::Body => "body",
@@ -568,7 +566,7 @@ fn edited_part(change: &SymbolChange) -> Option<&'static str> {
 /// change, and its patch lines.
 fn change_section(name: &str, change: &SymbolChange) -> Section {
     let (first, last) = (change.span().first(), change.span().last());
-    let marker = format_marker(&change.change, &change.match_confidence);
+    let marker = format_marker(&change.change, change.match_confidence);
     let label = change_label(change);
     Section {
         heading: format!("\n## {marker} {name} — {label} (L{first}-{last})\n"),
@@ -690,17 +688,11 @@ fn format_age(secs: i64) -> String {
     format!("{days}d ago")
 }
 
-// ---------------------------------------------------------------------------
-// Tests
-// ---------------------------------------------------------------------------
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::diff::{
-        ChangeType, Conflict, DiffLine, DiffLineKind, FileOverlay, LineCounts, MatchConfidence,
-        SymbolChange, Versions,
-    };
+    use crate::diff::change::{Conflict, LineCounts, Versions};
+    use crate::diff::parse::DiffLine;
     use std::path::PathBuf;
     use tilth_core::OutlineKind;
 
@@ -760,7 +752,7 @@ mod tests {
         }
     }
 
-    // 1. All 6 change types produce correct markers
+    // All 6 change types produce correct markers
     #[test]
     fn test_overview_markers() {
         let changes = vec![
@@ -793,17 +785,17 @@ mod tests {
         assert!(out.contains("[↦]"), "missing [↦]:\n{out}");
     }
 
-    // 2. Ambiguous confidence → [?→]
+    // Ambiguous confidence → [?→]
     #[test]
     fn test_overview_ambiguous_marker() {
         let mut change = make_change("fn_ambig", ChangeType::Added);
-        change.match_confidence = MatchConfidence::Ambiguous(3);
+        change.match_confidence = MatchConfidence::Ambiguous;
         let overlay = make_overlay("src/lib.rs", vec![change]);
         let out = format_overview(&[overlay], &[], "HEAD", &[], None);
         assert!(out.contains("[?→]"), "expected [?→]:\n{out}");
     }
 
-    // 3. Warnings appended at bottom
+    // Warnings appended at bottom
     #[test]
     fn test_overview_warnings() {
         let overlay = make_overlay("src/lib.rs", vec![]);
@@ -821,7 +813,7 @@ mod tests {
         assert!(warn_pos > file_pos, "warning before file section:\n{out}");
     }
 
-    // 4. Generated files show one-line summary
+    // Generated files show one-line summary
     #[test]
     fn test_overview_generated() {
         let mut overlay = make_overlay("package-lock.json", vec![]);
@@ -831,7 +823,7 @@ mod tests {
         assert!(out.contains(heading), "{out}");
     }
 
-    // 5. A binary file has no line counts, so it says that it changed
+    // A binary file has no line counts, so it says that it changed
     #[test]
     fn test_overview_binary() {
         let mut overlay = make_overlay("image.png", vec![]);
@@ -841,7 +833,7 @@ mod tests {
         assert!(out.contains("## image.png (binary, changed)\n"), "{out}");
     }
 
-    // 6. Small budget truncates with "... truncated"
+    // Small budget truncates with "... truncated"
     #[test]
     fn test_overview_budget() {
         let changes = vec![
@@ -854,7 +846,7 @@ mod tests {
         assert!(out.contains("truncated"), "expected truncation:\n{out}");
     }
 
-    // 7. Unchanged symbols NOT shown in overview
+    // Unchanged symbols NOT shown in overview
     #[test]
     fn test_overview_unchanged_hidden() {
         let changes = vec![
@@ -870,7 +862,7 @@ mod tests {
         );
     }
 
-    // 8. Multiple files — correct file count, both paths present
+    // Multiple files — correct file count, both paths present
     #[test]
     fn test_overview_multiple_files() {
         let overlay_a = make_overlay("src/a.rs", vec![make_change("fn_a", ChangeType::Added)]);
@@ -884,7 +876,7 @@ mod tests {
         assert!(out.contains("src/b.rs"), "missing b.rs:\n{out}");
     }
 
-    // 9. Signature annotation shows old→new for [~:sig]
+    // Signature annotation shows old→new for [~:sig]
     #[test]
     fn test_overview_signature_annotation() {
         let change = make_sig_change("process", "fn process(x: i32)", "fn process(x: i64)");
@@ -915,7 +907,7 @@ mod tests {
         })
     }
 
-    // 10. File detail header — symbol count and the patch's +N/-N
+    // File detail header — symbol count and the patch's +N/-N
     #[test]
     fn test_file_detail_header() {
         let overlay = make_overlay(
@@ -929,7 +921,7 @@ mod tests {
         );
     }
 
-    // 11. File detail — +/-/space prefixes with each line's own number
+    // File detail — +/-/space prefixes with each line's own number
     #[test]
     fn test_file_detail_diff_lines() {
         let mut change = make_change("foo", ChangeType::Edited(Edit::Body));
@@ -947,7 +939,7 @@ mod tests {
         assert!(out.contains("## outside symbols\n  +   3| use x;"), "{out}");
     }
 
-    // 12. File detail — BEFORE/AFTER labels for sig change
+    // File detail — BEFORE/AFTER labels for sig change
     #[test]
     fn test_file_detail_before_after() {
         let overlay = make_overlay(
@@ -961,7 +953,7 @@ mod tests {
         assert!(out.contains("foo(x: i64)"), "missing new sig:\n{out}");
     }
 
-    // 13. File detail — an unchanged symbol is not shown
+    // File detail — an unchanged symbol is not shown
     #[test]
     fn test_file_detail_unchanged_hidden() {
         let changes = vec![
@@ -974,7 +966,7 @@ mod tests {
         assert!(!out.contains("unchanged"), "{out}");
     }
 
-    // 14. Function detail — correct name and content
+    // Function detail — correct name and content
     #[test]
     fn test_function_detail_found() {
         let mut change = make_change("my_fn", ChangeType::Edited(Edit::Body));
@@ -986,7 +978,7 @@ mod tests {
         assert!(!out.contains("not found"), "unexpected 'not found':\n{out}");
     }
 
-    // 14b. Function detail — a bare name two types share is ambiguous; the
+    // Function detail — a bare name two types share is ambiguous; the
     // qualified name, in either spelling, picks one.
     #[test]
     fn test_function_detail_qualified() {
@@ -1030,7 +1022,7 @@ mod tests {
         );
     }
 
-    // 15. Function detail — "not found" message
+    // Function detail — "not found" message
     #[test]
     fn test_function_detail_not_found() {
         let overlay = make_overlay("src/lib.rs", vec![]);
@@ -1039,7 +1031,7 @@ mod tests {
         assert!(out.contains("nonexistent"), "missing fn name:\n{out}");
     }
 
-    // 16. Conflict format — ours/theirs with enclosing function
+    // Conflict format — ours/theirs with enclosing function
     #[test]
     fn test_conflict_format() {
         let conflicts = vec![Conflict {
@@ -1063,10 +1055,10 @@ mod tests {
         assert!(out.contains("let x = 2;"), "missing theirs content:\n{out}");
     }
 
-    // 17. Log format — per-commit with function markers
+    // Log format — per-commit with function markers
     #[test]
     fn test_log_format() {
-        use crate::diff::CommitSummary;
+        use crate::diff::answer::CommitSummary;
         let overlay = make_overlay("src/lib.rs", vec![make_change("foo", ChangeType::Added)]);
         let summary = CommitSummary {
             hash: "abc1234def".to_string(),

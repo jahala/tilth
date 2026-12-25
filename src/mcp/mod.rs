@@ -119,7 +119,7 @@ mod tests {
     fn server_instructions_byte_lock() {
         assert_eq!(
             SERVER_INSTRUCTIONS.len(),
-            1295,
+            1291,
             "SERVER_INSTRUCTIONS byte count drifted from baseline"
         );
         assert!(

@@ -83,6 +83,12 @@ crates/tilth-core/src/
 ├── conflict.rs      Merge conflicts in a text: the one place their
 │                    markers are recognised, and the ranges a parse
 │                    reads without them
+├── data/            DataOutline: the keys and list items of a JSON, YAML
+│   │                or TOML text, each with its lines
+│   ├── mod.rs           The types, and what the formats share
+│   ├── json.rs          What each grammar's tree says of keys, items
+│   ├── yaml.rs          and documents; yaml.rs reads past the lines
+│   └── toml.rs          its grammar stops at
 ├── imports/         Imports as data. Never asks which language it reads:
 │   │                each language's ImportRules answers
 │   ├── mod.rs           extract_imports: the walk over a file's import
@@ -196,7 +202,7 @@ src/
 ├── list/            Which files are here: tilth_list's tree and the
 │   │                CLI's flat list of a glob query, from one walk
 │   ├── mod.rs           Request, Ask; list() walks once into an answer
-│   │                    (Tree or Files)
+│   │                    (Tree, Map or Files)
 │   ├── fit.rs           Cuts either answer to its budget
 │   └── print.rs         Writes the tree and the flat list; reads no
 │                        file (a test in it holds that)
@@ -205,8 +211,9 @@ src/
 ├── classify.rs      CLI query string → Classified (precedence ladder)
 ├── types.rs         Binary types: ViewMode, Hit, HitKind,
 │                    SearchResult, FacetKind, FacetTotals
-├── format.rs        Output headers, line numbering, hashlines, the
-│                    wording several tools print
+├── anchor.rs        Anchor: a line by its number and a hash of its text
+├── format.rs        Output headers, line numbering, the wording several
+│                    tools print
 ├── folders.rs       Holds: what a folder's name says of the files below
 │                    it, for a search's ranking and the overview
 ├── strip.rs         Which lines of a source text are noise: plain
@@ -293,7 +300,7 @@ src/
 │       ├── mod.rs       Dispatch by FileType
 │       ├── code.rs      Tree-sitter outline for code, tests included
 │       ├── markdown.rs  Tree-sitter-md outline: walks `section` nodes
-│       ├── structured.rs JSON/YAML/TOML "keys" view
+│       ├── data.rs      A DataOutline as rows, cut level by level
 │       ├── tabular.rs   CSV/TSV head/tail + column count
 │       └── fallback.rs  Last-resort head/tail
 │
@@ -313,17 +320,28 @@ src/
 │                        holds that)
 │
 └── diff/            Structural diff
-    ├── mod.rs           Request, Ask, Source; answer() reads into an Answer;
-    │                    diff() is answer() then format::print()
+    ├── mod.rs           Request, Ask; answer() reads into an Answer; diff() is
+    │                    answer() then format::print()
     ├── error.rs         DiffError: why a diff has no answer; Unread: why a
     │                    file of one shows no symbols
+    ├── sides.rs         Source, the two sides it compares, the patch git makes
+    │                    of them, and what each side holds of a file
     ├── parse.rs         Parse unified diff text → FileDiff structs
-    ├── overlay.rs       FileDiff + on-disk source → structural FileOverlay
-    │                    (changed symbols with confidence scores);
-    │                    cross-file move detection
-    ├── matching.rs      Symbol identity matching across before/after
     ├── gaps.rs          What a view leaves out between two of its lines:
     │                    shown if short, else counted
+    ├── change.rs        What changed, as data: FileOverlay, SymbolChange
+    ├── symbols.rs       The symbols of one side of a file, and the hashes that
+    │                    say when two are the same
+    ├── matching.rs      Which symbol of the old side became which of the new
+    ├── overlay.rs       FileDiff + its two sides → the FileOverlay of one file
+    ├── untracked.rs     The files git does not track, as added ones
+    ├── moves.rs         Symbols that went from one file to another
+    ├── scope.rs         Which files and which function a scope names
+    ├── warnings.rs      A signature changed in several files; the callers of
+    │                    each that changed
+    ├── conflicts.rs     The merge conflicts in a file
+    ├── log.rs           A diff for each commit of a range
+    ├── answer.rs        The answer as data
     ├── format.rs        Answer → human-readable output; reads nothing (a
     │                    test in it holds that)
     └── fit.rs           Cuts that output to a budget: the order its items
@@ -344,6 +362,13 @@ mind and nothing else. What two tools share goes below both: wording to
 `format`, a cut to `fit`. What needs two tools goes above both, as
 `blast` does with `diff` and `search`.
 
+One of its folders has an order of its own, `diff` (`DIFF`). The two sides,
+the patch and `change`, which says what became of a file and its symbols,
+come first. What tells of the changes (`warnings`, `answer`, `scope`,
+`format`) stands on `change` and below what finds them (`symbols`,
+`matching`, `overlay`, `moves`), so no wording can depend on how a change
+was found. `log`, a diff for each commit, is above them all.
+
 The library's is `LIBRARY`, from the bottom up:
 
 1. `lines`: a range of lines, and the step from a tree's rows to lines.
@@ -351,7 +376,8 @@ The library's is `LIBRARY`, from the bottom up:
    rules about a path or a text.
 3. `error`, `source`: what fails, and how a file is read.
 4. `parser`: a grammar and a text give a tree. It knows no language.
-5. `manifests`: what a project's manifests say, which import rules read.
+5. `manifests`: what a project's manifests say, which import rules read;
+   `data`: the keys and items of a data file. It knows no language either.
 6. `lang`: what is true of each language, and the table that finds it.
 7. `parsed`: a text with its language and its tree.
 8. `test_structure`, `imports`, `index`: one question each about one file.
@@ -480,10 +506,9 @@ over stdio. The body is a hand-rolled loop, not a framework.
 Startup (`Connection::new`) resolves a project root in priority order:
 explicit `--scope` argument > MCP `roots/list` response > nearest
 `package_root(cwd)` > `cwd`. The root is a value in `Services`: a call
-with no `root` argument resolves its relative paths against it, and one
-with no `scope` searches it. The process's working directory never
-changes. This was added specifically to handle MCP hosts (Codex was the
-documented case) that launch tilth with `cwd=/`.
+with no `scope` and no `root` searches it. The process's working directory
+never changes. This was added specifically to handle MCP hosts (Codex was
+the documented case) that launch tilth with `cwd=/`.
 
 The root of the file system and the user's home folder hold every
 project, so neither is one (`scope::Wide`, the one rule; #530). A server
@@ -504,12 +529,18 @@ directory cannot be read and no other root arrives, the server warns on
 stderr once it knows none is coming, and each call that needs the root
 fails with the words of `ScopeError::NoServerRoot` in its result.
 
+A call's `root` is an absolute path, judged once, where the arguments are
+read (`Args::root`). A relative path or scope is placed by it
+(`scope::anchor_path`) and refused without one, since the server cannot see
+the caller's working directory. `tilth_write` alone then places it in the
+server's root, and warns when that is another worktree.
+
 Both doors resolve a scope in `src/scope.rs`, each by its own rule:
 `scope::cli` and `scope::mcp`. Per call, a `scope` that does not exist
-falls back to the caller's `root`, when the call passes an absolute
-one, with a warning that carries the same hint (`scope::Fallback`,
+falls back to the caller's `root`, when the call passes one, with
+a warning that carries the same hint (`scope::Fallback`,
 which prints itself), so a typo still finds the answer and the next
-call can narrow. With no absolute `root` there is no safe directory to
+call can narrow. With no `root` there is no safe directory to
 fall back to, so the call fails with that hint. The CLI refuses a
 missing `--scope` with that hint instead of answering "0 matches".
 A `scope` that names a file resolves to `Scope::File`: search, list,
@@ -1529,7 +1560,7 @@ bytes):
    override; a file without one shows its first and last lines there. From this step on the file is read whole, up to the length
    its open handle reported.
 8. **Below the token threshold or `--full`** → return full content
-   (with `format::hashlines` when the request asks for anchors, the
+   (with `anchor::anchored` when the request asks for anchors, the
    text as it is otherwise). Without `--full`, a file over the caller's
    budget shows its outline instead, or its start when it has none.
 9. **Otherwise** → `outline::FileOutline::of`, the one choice of outline per
@@ -1585,8 +1616,13 @@ The `outline/` submodule dispatches on `FileType` through
 - `markdown.rs` — ATX headings outline via tree-sitter-md `section`
   walk (no manual fence pre-pass; the grammar handles fenced and
   indented code blocks).
-- `structured.rs` — JSON/YAML/TOML "keys" view (top-level keys + their
-  shapes).
+- `data.rs`: `Rows`, the keys, list items and documents of a JSON, YAML or
+  TOML file with their lines, from `tilth_core::DataOutline`. A budget keeps
+  them level by level, plain values after the lists and mappings beside
+  them, and of each list the first items; a row says how many of its keys
+  or items are left out. It takes the share of the file a code outline
+  does, but at least 1,000 tokens and at most what a file shown whole may.
+  The other `StructuredData` files (XML, INI, `.env`) show their first lines.
 - `tabular.rs`: CSV/TSV header + first/last few rows, rendered from
   the text's `Ends`.
 - `fallback.rs`: last-resort head/tail and the log view, rendered from
@@ -1606,6 +1642,27 @@ as it read them (`Related::AsRead`); the CLI names them relative to its
 scope (`Related::RelativeTo`), and gives a full read no hint, since its
 output may feed another program.
 Callee resolution asks the same rule for what each import gives.
+
+## Data files (`crates/tilth-core/src/data/`)
+
+`DataOutline::of` reads a JSON, YAML or TOML text with its grammar, through
+the same parser and bounds as code, and gives its entries: a key, a list
+item or a document, with its lines, a short form of its value, and the
+entries it holds. `by_path` names each from the top (`jobs.check.steps[2]`).
+
+A `DataFormat` is no `Lang`. A `Lang` has definitions, calls and imports, and
+every `Lang` is searched for them, so a YAML key named `run` would become a
+definition of `run` in symbol search.
+
+Two grammars need help. YAML's stops at the first line it cannot read and
+says nothing of the lines below, so `yaml.rs` takes the text apart at each
+`---` and reads a document again without the line that stopped it, up to a
+bound of bytes. The JSON grammar gives the pairs of a text whose brackets do
+not close without what holds them, so such a text has no entries. The lines
+nothing was read from are in `DataOutline::unread`, and a read names them.
+
+A TOML table can be written in several places. Its entry holds them all, and
+its lines run from the first part to the last.
 
 ## Language layer (`crates/tilth-core/src/lang/`)
 
@@ -2044,8 +2101,8 @@ again after deleting the repository it came from, and another fails if
    `--- `/`+++ ` pair that a hunk follows. A patch file with text but no
    file is an error, never "No changes."
 5. **`overlay::compute_overlay`** reads both sides of each `FileDiff`,
-   outlines them and matches their symbols (`matching::match_symbols`:
-   identity, then structural hash, then fuzzy similarity). Members are
+   outlines them (`symbols`) and matches their symbols (`matching`: by
+   identity, then by the same text, then by a similar one). Members are
    qualified by their type (`A::run`), so same-named methods stay apart.
    A function's signature is its whole header from the syntax tree, which
    ends where the outline's does (`outline::header_end`). It is compared by
@@ -2076,7 +2133,7 @@ again after deleting the repository it came from, and another fails if
    read limit (`MAX_FILE_SIZE`) is named and not read. A staged diff and a
    range of revisions have none: neither side holds a file git does not
    track.
-7. **`overlay::cross_file_matching`** detects symbols moved between
+7. **`moves::cross_file_matching`** detects symbols moved between
    files, untracked ones included. A deleted and an added symbol of one
    name and kind are a move when their bodies are the same (by structural
    hash), and a move with a change when they are alike by the rule and the
@@ -2086,25 +2143,25 @@ again after deleting the repository it came from, and another fails if
    well are ambiguous (`[?→]`). An import or an export never moves. Until
    this step a file is an `Unlinked`, which holds the bodies, so an answer
    cannot be made before moves are matched.
-8. **Scope** (`ScopeSpec`) — a `--scope` resolves against the base to a
+8. **Scope** (`scope::ScopeSpec`) — a `--scope` resolves against the base to a
    path from the repository top. A changed file at that path (or at its
    old side's path, as after a rename) gives the file detail; a
    directory gives the overview of the changed files under it; a
    trailing part of a path (`main.rs`) must name one changed file. An existing path with
    no changes says so; anything else is an error. A patch or a file pair
    has no repository top, so an absolute scope there is refused.
-9. **`overlay::signature_warnings`** flags a signature changed in several
+9. **`warnings::signature_warnings`** flags a signature changed in several
    files (`Warning::SignatureInMany`), where a symbol that moved counts in
    the file it moved to; untracked files past the cap are
    `Warning::UntrackedLeftOut`.
 10. **Search filter** (`keep_search_matches`) — narrows to symbols/files
     matching a substring, if `--search` was passed.
-11. **Blast radius** (`compute_blast`) — for each symbol whose signature
+11. **Blast radius** (`warnings::compute_blast`) — for each symbol whose signature
     changed, moved or not, count its callers, gated on `--blast`
     (`Warning::Blast`, and `Warning::BlastSkipped` for files too large to
     search).
 12. **Conflict detection** — only on `Source::Uncommitted`,
-    `overlay::detect_conflicts` reads each tracked file the answer keeps
+    `conflicts::detect_conflicts` reads each tracked file the answer keeps
     for merge conflicts (`tilth_core::program::conflict::find`), into its
     `FileOverlay.conflicts`. The base text of a `diff3` conflict is on
     neither side.
@@ -2138,10 +2195,10 @@ again after deleting the repository it came from, and another fails if
     own, chosen while answering. The conflicts print last
     (`format::conflict_sections`).
 
-Matching walks hash maps, so `match_symbols` sorts its result by file
+Matching walks hash maps, so `Matching::in_file_order` sorts its result by file
 position; the same diff prints the same bytes every run.
 
-`log` is a separate pipeline for `Ask::Log` (`--log
+`log::log` is a separate pipeline for `Ask::Log` (`--log
 HEAD~5..HEAD`) — runs `git log`, then diffs each commit against its first
 parent (a root commit against the empty tree) and emits a structural
 change list per commit into `Answer::Log`, whose `now` (seconds since
@@ -2202,8 +2259,9 @@ safety: if the file changed since `tilth_read`, the agent gets a hash
 mismatch back with hashlined context around each failing site, and is
 forced to re-read. The file is compared once more just before the
 rename, and one that changed since the check is left as it is
-(`atomic_write_bytes_if_unchanged`); a lock per file (`IN_FLIGHT`) keeps
-two calls of one server from editing it at once.
+(`atomic_write_bytes_if_unchanged`); an edit claims its file for as long
+as it runs (`InFlight`), which keeps two calls of one server from editing
+it at once.
 
 What becomes of a file is an `Outcome`. `Unchanged` is a write that
 leaves every byte as it was: nothing is written, no blast radius runs,
@@ -2372,8 +2430,8 @@ A handful of small files cut across every subsystem.
 
 - **`format.rs`** — `file_header` / `binary_header` / `search_header`
   produce the `# path (N lines, ~Mk tokens) [outline]`-style banners.
-  `number_lines(content, start)` and `hashlines(content, start)` are
-  the line-numbering / hash-anchored variants. `noun(n, one, many)`
+  `number_lines(content, start)` writes each line under its number.
+  `noun(n, one, many)`
   picks the noun after every count in tilth's output, so a count of
   one reads `1 line`. `and_more(total, limit)` ends a list cut to its
   first `limit` with `and N more`, and `capped_list` sets a comma list
@@ -2381,6 +2439,10 @@ A handful of small files cut across every subsystem.
   sentence for the files a walk did not search and why, `unread_sides_note`
   the one for the sides of merge conflicts a parse left out, and
   `names_phrase` the names looked for in them.
+- **`anchor.rs`** — `Anchor`, a line by its number and a 12-bit hash of
+  its text. `anchored(lines, start)` writes each line under its anchor
+  (`42:a3f|text`) for a read in edit mode, and `Anchor::parse` reads the
+  one a write sends back.
 - **`fit.rs`** — what every tool's fit to a budget shares.
   With no `budget`, both doors fit an answer to `DEFAULT_BUDGET` (24,000
   tokens, #422), as the longest prefix of the tool's own steps (see each
@@ -2500,8 +2562,12 @@ Concrete "if you wanted to change X, edit Y":
   `types.rs` → partition rule in `search/facets.rs::facet` (and
   `totals`) → its heading and nouns in `facet_names` in
   `search/print.rs`.
-- **Add a new outline strategy** (e.g. for a non-code structured
-  format). `FileType` arm in `tilth-core`'s `types.rs` → extension match in
+- **Add a data format** whose files hold keys and lists. `DataFormat`
+  variant and its ending in `tilth-core`'s `data/mod.rs` → a file beside
+  `data/toml.rs` that turns its grammar's tree into entries.
+  `lang::detect_file_type` asks `DataFormat::of`, and the read view needs no
+  change.
+- **Add a new outline strategy** for any other file. `FileType` arm in `tilth-core`'s `types.rs` → extension match in
   `lang::detect_file_type` → outline file in `read/outline/` →
   dispatch arm in `read/outline/mod.rs`.
 - **Add a new edit policy** (e.g. structured-edit instead of
