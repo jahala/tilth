@@ -22,7 +22,7 @@ Thanks for your interest. tilth is small and intentionally so — clean, focused
    ```
 3. Open a PR. Describe what changed and how to test it.
 
-CI runs the same three checks on every push, the tests on Linux, macOS and Windows, plus a publish dry-run of `tilth-core` and `tests/mcp_panic.rs` in the release profile (`cargo test --release --features panic-probe --test mcp_panic`). Another job lints `prompts/` and `AGENTS.md`, and fails if `scripts/regen-agents-md.sh` would change `AGENTS.md`: after editing `prompts/`, run the script and commit its output.
+CI runs the same three checks on every push, the tests on Linux, macOS and Windows, plus a publish dry-run of `tilth-core` and the server's panic and nesting tests in the release profile (`cargo test --release --features panic-probe --test mcp -- panic:: nesting::`). Another job lints `prompts/` and `AGENTS.md`, and fails if `scripts/regen-agents-md.sh` would change `AGENTS.md`: after editing `prompts/`, run the script and commit its output.
 
 ## What helps
 

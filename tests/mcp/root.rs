@@ -5,7 +5,7 @@
 //! directory it was launched in, and again when the client answers
 //! roots/list. Each test launches the binary in a directory of its own, so
 //! the launch directory is a child process's and never this process's. The
-//! cases without any root are in `dropped_errors.rs`.
+//! cases without any root are in `no_root.rs`.
 
 #![expect(
     clippy::disallowed_methods,

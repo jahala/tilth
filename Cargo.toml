@@ -85,13 +85,9 @@ path = "src/main.rs"
 [features]
 # Panics on purpose where the MCP server must survive one: a tool call
 # whose arguments hold panic_probe, and the start-up overview of a root
-# named tilth-panic-probe. Only tests/mcp_panic.rs enables it; a shipped
+# named tilth-panic-probe. Only tests/mcp/panic.rs enables it; a shipped
 # build has neither.
 panic-probe = []
-
-[[test]]
-name = "mcp_panic"
-required-features = ["panic-probe"]
 
 [lints]
 workspace = true
@@ -176,7 +172,7 @@ lto = "fat"
 codegen-units = 1
 strip = true
 # Panics unwind, the default: the MCP server turns a panic in a tool call
-# into an error result and goes on serving. tests/mcp_panic.rs holds that in
+# into an error result and goes on serving. tests/mcp/panic.rs holds that in
 # this profile.
 overflow-checks = false
 

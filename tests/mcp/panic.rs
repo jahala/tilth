@@ -186,7 +186,7 @@ fn an_overview_panic_leaves_initialize_answered() {
     );
     assert_eq!(
         run.result(0)["instructions"],
-        include_str!("../prompts/mcp-base.md")
+        include_str!("../../prompts/mcp-base.md")
     );
     assert_answered(&run, 1);
 }

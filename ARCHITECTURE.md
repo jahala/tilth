@@ -1756,7 +1756,7 @@ repos, tilth's own tree, and the Rust, JavaScript and Python packages
 on one machine) has 742 levels, a match on 733 alternatives; six files
 pass 200. A bound of 500 would cost that one file its tree, and one of
 2,000 would leave the walk that takes the most stack, about 800 bytes a
-level, no room on a thread's 2 MiB. `tests/deep_nesting.rs` runs every
+level, no room on a thread's 2 MiB. `tests/mcp/nesting.rs` runs every
 tool on files at the bound in the release profile, so a walk that comes
 to take more stack fails there. Checking costs about 2% of the parse.
 
@@ -2164,7 +2164,7 @@ rewritten and parsed, with no walk of the tree.
 A call that panics is caught, on its worker or around the write on the
 main loop, and gets the error result "tool panicked during execution";
 the server goes on. That needs panics to unwind, so the release profile
-keeps Rust's default, and `tests/mcp_panic.rs` checks both paths and the
+keeps Rust's default, and `tests/mcp/panic.rs` checks both paths and the
 start-up overview in that profile.
 
 **Tool definitions.** `tool_definitions(edit_mode)` returns the schemas

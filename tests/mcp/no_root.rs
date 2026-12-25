@@ -10,7 +10,6 @@
     clippy::disallowed_methods,
     reason = "by design: tests read the files they check, start the binary and read what it prints"
 )]
-#![cfg(unix)]
 
 use std::io::Write;
 use std::os::unix::fs::PermissionsExt;

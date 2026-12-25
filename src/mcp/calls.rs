@@ -106,7 +106,7 @@ fn run(tool: &str, args: &Value, services: &Services) -> Result<String, String> 
 }
 
 /// Panic when a call's arguments hold `panic_probe`, so
-/// `tests/mcp_panic.rs` can check that the server survives a panic on each
+/// `tests/mcp/panic.rs` can check that the server survives a panic on each
 /// path a call runs. Only that test enables the feature.
 #[cfg(feature = "panic-probe")]
 fn panic_probe(args: &Value) {

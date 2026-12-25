@@ -25,7 +25,7 @@ A Cargo workspace of two crates. `crates/tilth-core` is the parsing substrate as
 |---|---|
 | `prompts/` | The MCP server's instructions. `AGENTS.md` is generated from them. |
 | `npm/` | The npm wrapper: its postinstall downloads the binary, `run.js` starts it. |
-| `garden.json` | What tilth is to the tools that install it beside others. `tests/garden.rs` holds it to the code; the release archives carry it and `skills/SKILL.md`. |
+| `garden.json` | What tilth is to the tools that install it beside others. `tests/mcp/garden.rs` holds it to the code; the release archives carry it and `skills/SKILL.md`. |
 | `scripts/fixtures/` | `setup_repos.py` clones four real repositories at pinned commits, for the README's examples and the checks below. |
 
 Every module opens with a `//!` heading that says what it is for, and that is the one place it is said. To see them all:
@@ -82,7 +82,7 @@ cargo build --release        # release build of the tilth binary
 cargo test --workspace       # unit tests of both crates + tilth-core's tests/api.rs
 TILTH_PIN_ANSWERS=1 cargo test -p tilth --lib pinned  # pin the new text of answers a change means to change, in tests/answers/
 cargo clippy --workspace --all-targets --features tilth/panic-probe -- -D warnings  # lint (incl. tests and the panic probe)
-cargo test --release --features panic-probe --test mcp_panic --test deep_nesting  # the MCP server survives a panic and the deepest tree a file gets, in the profile that ships
+cargo test --release --features panic-probe --test mcp -- panic:: nesting::  # the MCP server survives a panic and the deepest tree a file gets, in the profile that ships
 cargo fmt --all --check      # format check
 cargo install --path .       # install to ~/.cargo/bin/tilth
 cargo publish --dry-run -p tilth-core  # the library packages on its own
