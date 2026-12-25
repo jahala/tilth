@@ -4,7 +4,7 @@
 use std::ops::ControlFlow;
 use std::path::Path;
 
-use super::file_metadata;
+use super::{file_metadata, match_cap};
 
 use crate::error::{Error, QueryFault};
 use crate::search::rank;
@@ -16,9 +16,6 @@ use grep_searcher::sinks::UTF8;
 use tilth_core::Walk;
 use tilth_core::program::source::{LineBlocks, MAX_LINE_LEN, OpenFile, STREAM_CHUNK, file_holds};
 
-const MAX_MATCHES: usize = 10;
-const FULL_MAX_MATCHES: usize = 100;
-
 /// Content search using ripgrep crates. Literal by default, regex if `is_regex`.
 pub fn search(
     pattern: &str,
@@ -27,7 +24,7 @@ pub fn search(
     context: Option<&Path>,
     full: bool,
 ) -> Result<SearchResult, Error> {
-    let max_matches = if full { FULL_MAX_MATCHES } else { MAX_MATCHES };
+    let max_matches = match_cap(full);
     search_capped(pattern, walk, is_regex, context, max_matches, max_matches)
 }
 
@@ -149,15 +146,7 @@ fn hits_in_file(
             UTF8(|line_num, line| {
                 let line_num = (lines_before as u64 + line_num) as u32;
                 lines.push(line_num);
-                let mut hit = Hit::new(
-                    path,
-                    line_num,
-                    line,
-                    false,
-                    file_lines,
-                    mtime,
-                    HitKind::Usage,
-                );
+                let mut hit = Hit::new(path, line_num, line, file_lines, mtime, HitKind::Usage);
                 hit.cut = line.trim_end_matches('\n').len() >= MAX_LINE_LEN;
                 best.push(hit);
                 Ok(true)

@@ -1,6 +1,7 @@
 //! The forms of a diff's text, and the files, hunks and lines read from them.
 
 use super::*;
+use crate::git::tests::{git, repo};
 use std::path::Path;
 
 #[test]
@@ -562,6 +563,113 @@ diff -ruN a/one.rs b/one.rs
             (Path::new("three.rs"), FileStatus::Deleted, 1),
         ]
     );
+}
+
+/// The paths, status and number of hunks of each file in `raw`.
+fn files_of(raw: &str) -> Vec<(String, Option<String>, FileStatus, usize)> {
+    parse_unified_diff(raw)
+        .iter()
+        .map(|d| {
+            let old = d.old_path.as_deref().map(bytes);
+            (bytes(&d.path), old, d.status, d.hunks.len())
+        })
+        .collect()
+}
+
+/// A patch is written under its author's settings, and `diff.noprefix` and
+/// `diff.mnemonicPrefix` change what stands before each path. Each file keeps
+/// its own path all the same, one in a folder named as a prefix too.
+#[test]
+fn a_patch_names_the_same_files_whatever_prefixes_git_wrote() {
+    let dir = repo();
+    let p = dir.path();
+    let write = |name: &str, text: &[u8]| std::fs::write(p.join(name), text).unwrap();
+    let long: Vec<String> = (0..30).map(|n| format!("line {n}\n")).collect();
+    let long = long.concat();
+    for folder in ["a", "b/c", "i"] {
+        std::fs::create_dir_all(p.join(folder)).unwrap();
+    }
+    write("a/changed.rs", b"fn a() {}\n");
+    write("b/c/a b.rs", b"fn a() {}\n");
+    write("b/gone.rs", b"fn a() {}\n");
+    write("i/caf\u{e9}.rs", b"fn a() {}\n");
+    write("i/logo.png", b"\0one");
+    write("i/moved.rs", long.as_bytes());
+    write("run.sh", b"true\n");
+    git(p, &["add", "a", "b", "i", "run.sh"]);
+    git(p, &["commit", "-qm", "files"]);
+    write("a/changed.rs", b"fn b() {}\n");
+    write("b/c/a b.rs", b"fn b() {}\n");
+    write("i/caf\u{e9}.rs", b"fn b() {}\n");
+    write("i/logo.png", b"\0two");
+    write("b/new.rs", b"fn b() {}\n");
+    write("b/none.rs", b"");
+    git(p, &["rm", "-q", "b/gone.rs"]);
+    git(p, &["mv", "i/moved.rs", "a/moved.rs"]);
+    write("a/moved.rs", long.replace("line 5\n", "").as_bytes());
+    git(p, &["add", "a", "b", "i"]);
+    git(p, &["update-index", "--chmod=+x", "run.sh"]);
+
+    let file = |path: &str, status, hunks| (escaped(path.as_bytes()), None, status, hunks);
+    let forwards = [
+        file("a/changed.rs", FileStatus::Modified, 1),
+        (
+            "a/moved.rs".to_owned(),
+            Some("i/moved.rs".to_owned()),
+            FileStatus::Renamed,
+            1,
+        ),
+        file("b/c/a b.rs", FileStatus::Modified, 1),
+        file("b/gone.rs", FileStatus::Deleted, 1),
+        file("b/new.rs", FileStatus::Added, 1),
+        file("b/none.rs", FileStatus::Added, 0),
+        file("i/caf\u{e9}.rs", FileStatus::Modified, 1),
+        file("i/logo.png", FileStatus::Modified, 0),
+        file("run.sh", FileStatus::Modified, 0),
+    ];
+    let mut backwards = forwards.clone();
+    backwards[1].0 = "i/moved.rs".to_owned();
+    backwards[1].1 = Some("a/moved.rs".to_owned());
+    backwards[3].2 = FileStatus::Added;
+    backwards[4].2 = FileStatus::Deleted;
+    backwards[5].2 = FileStatus::Deleted;
+    backwards.sort_by(|(one, ..), (other, ..)| one.cmp(other));
+    for setting in [
+        "core.pager=cat",
+        "diff.noprefix=true",
+        "diff.mnemonicPrefix=true",
+    ] {
+        let diff = ["-c", setting, "diff", "--cached", "-M"];
+        assert_eq!(files_of(&git(p, &diff)), forwards, "{setting}");
+        let mut reversed = files_of(&git(p, &[&diff[..], &["-R"]].concat()));
+        reversed.sort_by(|(one, ..), (other, ..)| one.cmp(other));
+        assert_eq!(reversed, backwards, "{setting} reversed");
+    }
+}
+
+/// The two files of a pair outside git differ in more than their prefix, so
+/// each side's own line names it.
+#[test]
+fn a_file_pair_names_both_files_whatever_prefixes_git_wrote() {
+    let header = "diff --git";
+    let hunk = "@@ -1 +1 @@\n-fn a() {}\n+fn b() {}\n";
+    for (old, new) in [("a/", "b/"), ("b/", "a/"), ("1/", "2/"), ("", "")] {
+        let (old, new) = (format!("{old}q/x y.rs"), format!("{new}r/x y.rs"));
+        for named in [
+            format!("--- {old}\t\n+++ {new}\t\n{hunk}"),
+            format!("Binary files {old} and {new} differ\n"),
+        ] {
+            let raw = format!("{header} {old} {new}\nindex 111..222 100644\n{named}");
+            let files = files_of(&raw);
+            assert_eq!(files.len(), 1, "{raw}");
+            let (path, old_path, ..) = &files[0];
+            assert_eq!(
+                (path.as_str(), old_path.as_deref()),
+                ("r/x y.rs", Some("q/x y.rs")),
+                "{raw}"
+            );
+        }
+    }
 }
 
 #[test]

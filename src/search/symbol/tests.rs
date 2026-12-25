@@ -504,7 +504,7 @@ fn symbol_cap_keeps_low_weight_code_before_markdown_headings() {
     .expect("search");
     assert_eq!(result.candidates, 1);
     assert_eq!(result.definitions, 13);
-    assert_eq!(result.matches.len(), MAX_MATCHES);
+    assert_eq!(result.matches.len(), match_cap(false));
     assert!(result.matches[0].path.ends_with("definitions.js"));
     assert!(result.matches[0].is_definition());
     assert!(result.matches[0].weight() < 60);

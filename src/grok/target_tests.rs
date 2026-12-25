@@ -131,7 +131,11 @@ fn grok_of_a_type_answers_with_the_type_and_not_its_constructor() {
         write_fixture(tmp.path(), class_in, class);
         write_fixture(tmp.path(), constructor_in, constructor);
         let target = grok_target(tmp.path(), "Bank").unwrap();
-        assert_eq!(target.kind, OutlineKind::Class, "{class_in}");
+        // The constructors stand in another file, or below the first line.
+        assert_eq!(
+            (target.path, target.lines.first()),
+            (tmp.path().join(class_in), 1),
+        );
     }
 }
 
@@ -594,7 +598,6 @@ fn resolve_by_path_line_finds_enclosing_function() {
         parsed,
     } = resolve_by_path_line(&path, 2, Config::default().full_size_cap).unwrap();
     assert_eq!(target.name, "alpha");
-    assert_eq!(target.kind, OutlineKind::Function);
     assert_eq!(target.lines.first(), 1);
     assert_eq!(target.other_def_count, 0);
     assert!(

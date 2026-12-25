@@ -124,7 +124,7 @@ impl Parser {
         if let Some(names) = line.strip_prefix("diff --git ") {
             self.start_file(Some(OpenFile::from_git_header(names)));
         } else if let Some(src) = line.strip_prefix("--- ") {
-            self.read_old_side(src, rest);
+            self.read_sides(src, rest);
         } else if let Some((src, dst)) = binary_names(line) {
             self.read_binary(src, dst);
         } else if let Some(ranges) = line.strip_prefix("@@ ") {
@@ -138,30 +138,29 @@ impl Parser {
         }
     }
 
-    /// Read a `--- src` line: the old side of the file a `diff --git` line
-    /// opened, or the start of a file without one, as `diff -u` writes it:
-    /// `--- old`, `+++ new`, then a hunk.
-    fn read_old_side(&mut self, src: &str, rest: &mut Lines) {
-        if !self.ends_git_header() {
-            let mut ahead = rest.clone();
-            let dst = ahead.next().and_then(|line| line.strip_prefix("+++ "));
-            let hunk_follows = ahead.next().is_some_and(|line| line.starts_with("@@ "));
-            if let Some(dst) = dst.filter(|_| hunk_follows) {
-                rest.next();
-                self.start_file(OpenFile::from_plain_header(src, dst));
-                return;
+    /// Read a `--- src` line with the `+++ dst` line after it: the sides of
+    /// the file a `diff --git` line opened, or, when a hunk follows, the start
+    /// of a file without one, as `diff -u` writes it.
+    fn read_sides(&mut self, src: &str, rest: &mut Lines) {
+        let mut ahead = rest.clone();
+        let Some(dst) = ahead.next().and_then(|line| line.strip_prefix("+++ ")) else {
+            return;
+        };
+        if self.ends_git_header() {
+            if let Some(file) = &mut self.file {
+                file.read_sides(src, dst);
             }
+        } else if ahead.next().is_some_and(|line| line.starts_with("@@ ")) {
+            self.start_file(OpenFile::from_plain_header(src, dst));
         }
-        if let Some(file) = &mut self.file {
-            file.read_old_side(src);
-        }
+        rest.next();
     }
 
     /// Whether the line being read names the file that a `diff --git` line
     /// opened. Only the first that could does.
     fn ends_git_header(&mut self) -> bool {
         let file = self.file.as_mut();
-        file.is_some_and(|f| std::mem::take(&mut f.awaits_old_side))
+        file.is_some_and(|f| std::mem::take(&mut f.awaits_sides))
     }
 
     /// Read the line that the binary files `src` and `dst` differ: it is of
@@ -169,6 +168,8 @@ impl Parser {
     fn read_binary(&mut self, src: &str, dst: &str) {
         if !self.ends_git_header() {
             self.start_file(OpenFile::from_plain_header(src, dst));
+        } else if let Some(file) = &mut self.file {
+            file.read_sides(src, dst);
         }
         if let Some(file) = &mut self.file {
             file.diff.is_binary = true;
@@ -197,13 +198,13 @@ struct OpenFile {
     diff: FileDiff,
     /// The mode an `old mode` line gave, until `new mode` completes it.
     old_mode: Option<u32>,
-    /// A `diff --git` line opened the file, and the `--- ` line, or the line
-    /// of a binary file, that names it again has not come yet.
-    awaits_old_side: bool,
+    /// A `diff --git` line opened the file, and the lines that name its two
+    /// sides again, or the one line of a binary file, have not come yet.
+    awaits_sides: bool,
 }
 
 impl OpenFile {
-    fn new(path: PathBuf, status: FileStatus, awaits_old_side: bool) -> Self {
+    fn new(path: PathBuf, status: FileStatus, awaits_sides: bool) -> Self {
         Self {
             diff: FileDiff {
                 is_generated: is_generated(&path),
@@ -215,7 +216,7 @@ impl OpenFile {
                 is_binary: false,
             },
             old_mode: None,
-            awaits_old_side,
+            awaits_sides,
         }
     }
 
@@ -231,20 +232,27 @@ impl OpenFile {
         Some(Self::new(path?, status, false))
     }
 
-    /// Read the `src` of the `--- ` line that a `diff --git` line announced.
-    fn read_old_side(&mut self, src: &str) {
-        if src == "/dev/null" {
-            self.diff.status = FileStatus::Added;
-        } else if let Some(old) =
-            header_path(src).and_then(|p| p.strip_prefix(b"a/").map(path_from_bytes))
-        {
-            // The old side's own path. It differs from the new one in a
-            // rename, and in a pair of files or directories outside
-            // git, where each side's path starts at its own root.
-            if self.diff.path != old {
-                self.diff.old_path.get_or_insert(old);
-            }
+    /// Read the sides `src` and `dst` that a `diff --git` line announced.
+    fn read_sides(&mut self, src: &str, dst: &str) {
+        let (old, new) = match (header_path(src), header_path(dst)) {
+            (Some(old), Some(new)) => (old, new),
+            (None, _) => return self.diff.status = FileStatus::Added,
+            (_, None) => return self.diff.status = FileStatus::Deleted,
+        };
+        // The lines of a rename or a copy named both sides without a prefix.
+        if matches!(self.diff.status, FileStatus::Renamed | FileStatus::Copied) {
+            return;
         }
+        // The two sides differ in a pair of files or directories outside
+        // git, where each side's path starts at its own root.
+        let (old, new) = without_prefixes(&old, &new);
+        self.diff.old_path = (old != new).then(|| path_from_bytes(old));
+        self.set_path(path_from_bytes(new));
+    }
+
+    fn set_path(&mut self, path: PathBuf) {
+        self.diff.is_generated = is_generated(&path);
+        self.diff.path = path;
     }
 
     /// Read `line` when it is one of a file's header lines; whether it was.
@@ -267,14 +275,14 @@ impl OpenFile {
         } else if let Some(from) = line.strip_prefix("copy from ") {
             diff.status = FileStatus::Copied;
             diff.old_path = Some(path_from_bytes(&name(from)));
+        } else if let Some(to) = line
+            .strip_prefix("rename to ")
+            .or_else(|| line.strip_prefix("copy to "))
+        {
+            self.set_path(path_from_bytes(&name(to)));
         } else if line == "GIT binary patch" {
             // `git diff --binary` writes the file's bytes instead of naming it.
             diff.is_binary = true;
-        } else if let Some(dst) = line.strip_prefix("+++ ") {
-            // The path itself came with the line that opened the file.
-            if dst == "/dev/null" {
-                diff.status = FileStatus::Deleted;
-            }
         } else {
             return false;
         }
@@ -390,43 +398,95 @@ fn binary_names(line: &str) -> Option<(&str, &str)> {
 }
 
 /// The path and status of a file that a header naming `src` and `dst`
-/// starts. When both sides carry the `a/` and `b/` prefixes, they are
-/// dropped, as git drops its own.
+/// starts, without a prefix. One side alone cannot show that its first folder
+/// is a prefix, so there only the common `a/` and `b/` are taken for one.
 fn plain_header_file(src: &str, dst: &str) -> (Option<PathBuf>, FileStatus) {
     let (old, new) = (header_path(src), header_path(dst));
-    let status = match (&old, &new) {
-        (None, _) => FileStatus::Added,
-        (_, None) => FileStatus::Deleted,
-        _ => FileStatus::Modified,
-    };
-    let prefixed = old.as_deref().is_none_or(|p| p.starts_with(b"a/"))
-        && new.as_deref().is_none_or(|p| p.starts_with(b"b/"));
-    let path = new
-        .or(old)
-        .map(|p| path_from_bytes(if prefixed { &p[2..] } else { &p }));
-    (path, status)
+    match (old.as_deref(), new.as_deref()) {
+        (Some(old), Some(new)) => {
+            let (_, path) = without_prefixes(old, new);
+            (Some(path_from_bytes(path)), FileStatus::Modified)
+        }
+        (Some(old), None) => {
+            let path = old.strip_prefix(b"a/").unwrap_or(old);
+            (Some(path_from_bytes(path)), FileStatus::Deleted)
+        }
+        (None, new) => {
+            let path = new.map(|new| new.strip_prefix(b"b/").unwrap_or(new));
+            (path.map(path_from_bytes), FileStatus::Added)
+        }
+    }
 }
 
-/// The new side's path in the rest of a `diff --git a/<old> b/<new>` line,
-/// without its `b/`. Either name may be quoted. A quoted name ends at its
-/// closing quote, and a plain one holds no `"`, so a ` "` after a plain old
-/// name starts a quoted new one. Two plain names are split at the last
-/// ` b/`: a space is no reason to quote, so a name may hold one, and this
-/// line alone cannot tell where such a name ends.
-fn git_header_path(rest: &str) -> PathBuf {
-    let quoted_new = match unquote(rest) {
-        Some((_, after)) => Some(after.strip_prefix(' ').unwrap_or(after)),
-        None => rest.find(" \"").map(|at| &rest[at + 1..]),
-    };
-    if let Some(new) = quoted_new {
-        let new = name(new);
-        return path_from_bytes(new.strip_prefix(b"b/").unwrap_or(&new));
+/// What git puts before the old and the new path: `a/` and `b/`, or with
+/// `diff.mnemonicPrefix` a letter for each thing compared: the (i)ndex, the
+/// (w)ork tree, a (c)ommit, an (o)bject, or the first and second file of a
+/// pair outside git. `git diff -R` swaps the two, and `diff.noprefix` leaves
+/// them out.
+const PREFIXES: [(&[u8], &[u8]); 6] = [
+    (b"a/", b"b/"),
+    (b"i/", b"w/"),
+    (b"c/", b"i/"),
+    (b"c/", b"w/"),
+    (b"o/", b"w/"),
+    (b"1/", b"2/"),
+];
+
+/// Whether `old` and `new` start with a pair of [`PREFIXES`].
+fn carry_prefixes(old: &[u8], new: &[u8]) -> bool {
+    let starts = |one, other| old.starts_with(one) && new.starts_with(other);
+    PREFIXES
+        .iter()
+        .any(|&(one, other)| starts(one, other) || starts(other, one))
+}
+
+/// The paths of two sides without their prefixes, when both carry one. A
+/// folder of the project may be named `a` or `i`: written without prefixes,
+/// both sides start with it alike, and it stays.
+fn without_prefixes<'a>(old: &'a [u8], new: &'a [u8]) -> (&'a [u8], &'a [u8]) {
+    if carry_prefixes(old, new) {
+        (&old[2..], &new[2..])
+    } else {
+        (old, new)
     }
-    let new = rest.rfind(" b/").map_or_else(
-        || rest.strip_prefix("a/").unwrap_or(rest),
-        |at| &rest[at + 3..],
-    );
-    path_from_bytes(new.as_bytes())
+}
+
+/// The new side's path in the rest of a `diff --git <old> <new>` line. When
+/// the two names differ in more than their prefixes, the lines after this one
+/// name both sides again, but for a file of a pair outside git that is empty
+/// or changed its mode alone.
+fn git_header_path(rest: &str) -> PathBuf {
+    let (old, new) = git_header_names(rest);
+    let (_, path) = without_prefixes(&old, &new);
+    path_from_bytes(path)
+}
+
+/// The two names in the rest of a `diff --git <old> <new>` line. Either may
+/// be quoted. A quoted name ends at its closing quote, and a plain one holds
+/// no `"`, so a ` "` after a plain old name starts a quoted new one. A space
+/// is no reason to quote, so two plain names are split where both halves name
+/// one file, else at the last space with a prefix on both sides of it.
+fn git_header_names(rest: &str) -> (Cow<'_, [u8]>, Cow<'_, [u8]>) {
+    if let Some((old, after)) = unquote(rest) {
+        return (
+            Cow::Owned(old),
+            name(after.strip_prefix(' ').unwrap_or(after)),
+        );
+    }
+    if let Some((old, _)) = rest.split_once(" \"") {
+        return (Cow::Borrowed(old.as_bytes()), name(&rest[old.len() + 1..]));
+    }
+    let mut splits = rest
+        .match_indices(' ')
+        .map(|(at, _)| (&rest.as_bytes()[..at], &rest.as_bytes()[at + 1..]));
+    let one_file = splits.clone().find(|(old, new)| {
+        let (old, new) = without_prefixes(old, new);
+        old == new
+    });
+    let (old, new) = one_file
+        .or_else(|| splits.rfind(|(old, new)| carry_prefixes(old, new)))
+        .unwrap_or((rest.as_bytes(), rest.as_bytes()));
+    (Cow::Borrowed(old), Cow::Borrowed(new))
 }
 
 /// The name a `--- ` or `+++ ` header gives: the text before the tab that

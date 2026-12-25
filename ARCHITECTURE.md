@@ -237,8 +237,9 @@ directory cannot be read and no other root arrives, the server warns on
 stderr once it knows none is coming, and each call that needs the root
 fails with the words of `ScopeError::NoServerRoot` in its result.
 
-A call's `root` is an absolute path, judged once, where the arguments are
-read (`Args::root`). A relative path or scope is placed by it
+A call's `root` is an absolute path to a folder that is there, judged once,
+where the arguments are read (`Args::root`), so every tool refuses any other
+in the same words. A relative path or scope is placed by it
 (`scope::anchor_path`) and refused without one, since the server cannot see
 the caller's working directory. `tilth_write` alone then places it in the
 server's root, and warns when that is another worktree.
@@ -268,7 +269,8 @@ search would skip.
 The request loop in `mcp::run` takes each line from a thread that reads
 stdin, and a `Connection` parses it as JSON and acts on it. It answers
 `initialize`, `tools/call`, `tools/list` and `ping`; anything else returns a
-JSON-RPC `method not found` error. The methods worth describing in detail:
+JSON-RPC `method not found` error, and a line that is not JSON or not UTF-8
+a `parse error`, so it costs one message and not the session. The methods worth describing in detail:
 
 - `initialize` — emits `protocolVersion`, capabilities, `serverInfo`,
   and an `instructions` string. The instructions are the
@@ -305,10 +307,10 @@ still has `tilth --map`; the MCP boundary was retired after testing
 showed that agents overused structural maps.
 
 Concurrency: each `tools/call` spawns a worker thread
-(`src/timeout.rs`), which sends its answer on a crossbeam `bounded(1)`
-channel, and the loop waits for it with `select!` and a deadline. The
-default per-tool
-timeout is `Config::request_timeout`, 90s unless `TILTH_TIMEOUT` sets it. On timeout, the response
+(`src/timeout.rs`), and the loop waits until it hands over its answer or
+the time limit runs out. One lock decides which came first, so an answer
+that is there is never dropped. The default per-tool timeout is
+`Config::request_timeout`, 90s unless `TILTH_TIMEOUT` sets it. On timeout, the response
 goes back immediately with an `isError: true` payload; the worker thread
 is **abandoned** (not joined, not killed) — this is the safest option in
 Rust since cancelling a thread mid-tree-sitter-parse is unsound. The
@@ -737,10 +739,10 @@ because the renderer suppresses facet headers on zero totals).
 `sort(matches, query, scope, context, now)` gives each match one
 integer score, and lists them by `Stratum`, then score. A hit starts at
 ten times its `Hit::weight` (a usage weighs 0, a heading 30, an impl
-80); an exact match adds 500, a file under 200 lines 50. A rule that
-reads a path reads the part below the scope (`below`), as `is_test_file`
-does: the folders above it say where the project is checked out. The
-named boosts and penalties add the rest:
+80), and a file under 200 lines adds 50. A rule that reads a path reads
+the part below the scope (`below`), as `is_test_file` does: the folders
+above it say where the project is checked out. The named boosts and
+penalties add the rest:
 
 - `basename_boost` — files whose basename matches the query rank
   higher.
@@ -890,7 +892,8 @@ machinery:
   left out of the functions affected. When one type defines it, its
   sites are counted, and the affected total ends in `(method calls by
   name)`. When the walk returns empty, a small
-  `target_seen_in_scope` helper in the binary does a literal scan so
+  `target_seen_in_scope` helper in the binary looks for the name as a
+  whole word (`file_mentions`), so
   `no_callers_message` can distinguish typo from "real symbol with no
   direct callers" (indirect dispatch, dead code, framework
   registration). Each target's part names only the skipped files that hold
@@ -1883,7 +1886,10 @@ again after deleting the repository it came from, and another fails if
    (`FileStatus`, and `ModeChange` for its mode) comes from git's own
    header lines, as an empty or binary file has no others. A file starts
    at a `diff --git` line, or, in a patch from `diff -u`, at a
-   `--- `/`+++ ` pair that a hunk follows. A patch file with text but no
+   `--- `/`+++ ` pair that a hunk follows. Its path comes from the lines
+   that name one side each, and loses the prefix git wrote (`PREFIXES`)
+   when both sides carry one, as a patch file is written under its
+   author's settings. A patch file with text but no
    file is an error, never "No changes."
 5. **`overlay::compute_overlay`** takes both sides of each `FileDiff`
    (`sides::Texts`, which asks one git for all that git holds of up to 256
@@ -2155,10 +2161,10 @@ serve many agents (#434), and the roots belong to the client, not to an
 agent, so every agent's calls wait for the same answer in the same order.
 
 **Per-request thread model.** Every `tools/call` is run on a fresh
-`std::thread::spawn`-ed worker. The main loop waits on a crossbeam
-`bounded(1)` channel with a `select!` deadline (90s default). On
-timeout, the response goes back; the worker is **abandoned**, not
-joined. `ThreadTracker` counts the abandoned workers still running,
+`std::thread::spawn`-ed worker. The main loop waits for its answer up to
+the time limit (90s default). On timeout, the response goes back; the
+worker is **abandoned**, not joined. `ThreadTracker` counts the abandoned
+workers still running,
 warns on stderr once at 3, and refuses new calls at 8. The reason this design is
 necessary: aborting a thread mid-tree-sitter-parse is unsafe, so
 "forget about it" is the only correct option short of a full async

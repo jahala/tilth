@@ -89,12 +89,15 @@ pub fn run(
 /// asks for the next, as when the server read stdin itself. A client that
 /// writes faster than the server answers waits in its pipe, and nothing
 /// queues in memory.
-fn stdin_lines() -> io::Result<Receiver<io::Result<String>>> {
+///
+/// A line is bytes here: one that is not UTF-8 is a message that cannot be
+/// read, not the end of the input.
+fn stdin_lines() -> io::Result<Receiver<io::Result<Vec<u8>>>> {
     let (send, lines) = crossbeam_channel::bounded(0);
     std::thread::Builder::new()
         .name("tilth-stdin".into())
         .spawn(move || {
-            for line in io::stdin().lock().lines() {
+            for line in io::stdin().lock().split(b'\n') {
                 let failed = line.is_err();
                 if send.send(line).is_err() || failed {
                     return;

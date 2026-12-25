@@ -172,10 +172,6 @@ fn score(
 
     s += i32::from(m.weight()) * 10;
     s += definition_name_boost(m, query);
-    if m.exact {
-        s += 500;
-    }
-
     s += query_intent_boost(m, query);
     s += multi_word_boost(m, path, query);
     s += scope_proximity(path) as i32;
@@ -516,7 +512,7 @@ mod tests {
             range: LineRange::one(1),
             weight: 80,
         });
-        Hit::new(Path::new(path), 1, text, true, 40, SystemTime::now(), kind)
+        Hit::new(Path::new(path), 1, text, 40, SystemTime::now(), kind)
     }
 
     #[test]
@@ -829,7 +825,7 @@ mod tests {
     fn every_definition_in_code_comes_before_the_others_a_heading_and_a_usage() {
         let hit = |path: &str, line, kind| {
             let now = SystemTime::now();
-            Hit::new(Path::new(path), line, "", false, 100, now, kind)
+            Hit::new(Path::new(path), line, "", 100, now, kind)
         };
         let definition = |weight| HitKind::Definition {
             name: String::new(),
@@ -1030,7 +1026,6 @@ mod tests {
                 .map(|i| {
                     let mut m = make_match("/repo/src/auth.rs", "// handleAuth mentioned", None);
                     m.line = i;
-                    m.exact = false;
                     m
                 })
                 .collect();

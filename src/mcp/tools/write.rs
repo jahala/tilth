@@ -18,6 +18,9 @@ use crate::write::{self, Call, Entry, Op, Refused};
 use tilth_core::program::shown;
 use tilth_core::{BloomFilterCache, WalkConfig};
 
+/// The most files one call writes.
+pub(super) const MAX_FILES: usize = 20;
+
 /// The arguments of a `tilth_write` call. Each entry of `files` is read
 /// after them, so a bad entry fails its own file alone.
 pub(super) struct Request<'a> {
@@ -42,8 +45,10 @@ impl<'a> Request<'a> {
     /// The writes the call asks for, or why it is refused whole.
     fn read(&self, server_root: Option<&ServerRoot>) -> Result<write::Request, String> {
         let count = self.files.len();
-        if count > 20 {
-            return Err(format!("batch write limited to 20 files (got {count})"));
+        if count > MAX_FILES {
+            return Err(format!(
+                "batch write limited to {MAX_FILES} files (got {count})"
+            ));
         }
         let server_dir = server_root.map(ServerRoot::dir);
         let base = self.root.map_or_else(|| default_dir(server_root), Ok);

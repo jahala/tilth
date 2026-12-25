@@ -60,7 +60,7 @@ pub(crate) enum Show {
     /// fit the budget.
     /// `anchors` prefixes each line with its hash anchor, for `tilth_write`.
     Section { range: String, anchors: bool },
-    /// Up to 20 line ranges or headings, sharing the budget in the order given.
+    /// Line ranges or headings, sharing the budget in the order given.
     Sections { ranges: Vec<String>, anchors: bool },
 }
 
@@ -85,8 +85,8 @@ pub(crate) fn read(request: &Request, cache: &OutlineCache) -> Result<String, Er
     answer(request, cache).map(|answer| print(&answer))
 }
 
-/// Answer `request`. Every read of the disk happens here, each file once;
-/// none happens in [`print`].
+/// Answer `request`. Every read of the disk happens here; none happens in
+/// [`print`].
 pub(crate) fn answer<'r>(request: &'r Request, cache: &OutlineCache) -> Result<Answer<'r>, Error> {
     match request {
         Request::One { path, show, budget } => answer_one(path, show, *budget, cache),

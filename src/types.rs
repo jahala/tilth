@@ -77,7 +77,6 @@ pub struct Hit {
     /// The line is longer than a text search reads, so `text` is only its
     /// start.
     pub cut: bool,
-    pub exact: bool,
     pub file_lines: u32,
     pub mtime: SystemTime,
     pub kind: HitKind,
@@ -113,7 +112,6 @@ impl Hit {
         path: &Path,
         line: u32,
         text: &str,
-        exact: bool,
         file_lines: u32,
         mtime: SystemTime,
         kind: HitKind,
@@ -123,7 +121,6 @@ impl Hit {
             line,
             text: text.trim_end().to_string(),
             cut: false,
-            exact,
             file_lines,
             mtime,
             kind,
@@ -250,7 +247,7 @@ pub struct SearchResult {
     pub usages_are: UsagesAre,
     /// Pre-cap subfacet counts. Computed in `symbol::search` by faceting the
     /// merged set before truncation; used by the renderer to print
-    /// `displayed/total` headings and the per-facet hidden-count tail line.
+    /// `displayed/total` headings.
     pub facet_totals: FacetTotals,
     /// The renderer names these, so a match that lives in one is never
     /// silently missing. A minified file is built from a source elsewhere,

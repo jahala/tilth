@@ -141,6 +141,18 @@ pub(crate) fn file_metadata(path: &Path) -> (u32, SystemTime) {
     })
 }
 
+/// How many matches a search of any kind lists.
+pub(crate) const MAX_MATCHES: usize = 10;
+
+/// How many it lists with `full`. Generous but bounded, so a `tilth foo
+/// --full` on a huge repo can't blow up output.
+pub(crate) const FULL_MAX_MATCHES: usize = 100;
+
+/// How many matches of each name or pattern a search lists.
+const fn match_cap(full: bool) -> usize {
+    if full { FULL_MAX_MATCHES } else { MAX_MATCHES }
+}
+
 /// One search, as either door asks for it.
 pub(crate) struct Query<'a> {
     pub find: Find<'a>,
@@ -148,7 +160,8 @@ pub(crate) struct Query<'a> {
     pub walk: Walk<'a>,
     /// The file the caller works in: hits near it rank first.
     pub context: Option<&'a Path>,
-    /// Raise the match cap from 10 to 100. The totals are exact either way.
+    /// Raise the match cap from [`MAX_MATCHES`] to [`FULL_MAX_MATCHES`]. The
+    /// totals are exact either way.
     pub full: bool,
     /// How many hits may show their source.
     pub expand: usize,

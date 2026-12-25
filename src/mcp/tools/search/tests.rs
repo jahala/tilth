@@ -312,6 +312,50 @@ fn a_relative_context_resolves_against_the_root() {
     assert_eq!(with, other, "the context's directory must rank first");
 }
 
+/// `context` boosts what is beside it whichever way the caller reached the
+/// project, by its own path or through a link, as `/tmp` is on macOS.
+#[cfg(unix)]
+#[test]
+fn a_context_reached_through_a_link_ranks_as_the_file_it_is() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (real, link) = (tmp.path().join("real"), tmp.path().join("link"));
+    for dir in ["a", "b"] {
+        std::fs::create_dir_all(real.join(dir)).unwrap();
+        std::fs::write(
+            real.join(dir).join("m.rs"),
+            "fn needle_zq() {}\nfn user() { needle_zq(); }\n",
+        )
+        .unwrap();
+    }
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    for kind in ["symbol", "callers", "content"] {
+        for project in [&real, &link] {
+            for searched in [
+                serde_json::json!({ "root": project }),
+                serde_json::json!({ "scope": project }),
+            ] {
+                for context in [real.join("b/m.rs"), link.join("b/m.rs")] {
+                    let mut args = searched.clone();
+                    args["query"] = "needle_zq".into();
+                    args["kind"] = kind.into();
+                    args["expand"] = 0.into();
+                    args["context"] = context.to_str().unwrap().into();
+                    let out = tool_search(
+                        &args,
+                        &OutlineCache::new(),
+                        &Arc::new(BloomFilterCache::new()),
+                        WalkConfig::default(),
+                        None,
+                    )
+                    .unwrap();
+                    let first = |name| out.find(name).unwrap();
+                    assert!(first("b/m.rs") < first("a/m.rs"), "{args}\n{out}");
+                }
+            }
+        }
+    }
+}
+
 #[test]
 fn a_relative_context_without_root_is_refused() {
     let args = serde_json::json!({ "query": "anything", "context": "a/m.rs" });

@@ -284,7 +284,7 @@ fn failure(error: &WriteError) -> String {
         }
         WriteError::Io(e) => format!("error: {e}"),
         WriteError::Overlap { first, next } => format!(
-            "invalid query \"lines {}-{} and {}-{}\": overlapping edit ranges in batch",
+            "error: the edits of lines {}-{} and {}-{} overlap; send them as one edit",
             first.0, first.1, next.0, next.1
         ),
         WriteError::Changed(path) => format!(
@@ -292,34 +292,38 @@ fn failure(error: &WriteError) -> String {
             shown::path(path)
         ),
         WriteError::Edit(e) => e.to_string(),
-        WriteError::Mismatch(mismatches) => {
-            let each: Vec<String> = mismatches.iter().map(mismatch).collect();
-            format!(
-                "hash mismatch — file changed since last read:\n\n{}",
-                joined(&each, "\n\n")
-            )
-        }
+        WriteError::Mismatch(mismatches) => mismatched(mismatches),
     }
 }
 
-fn mismatch(mismatch: &Mismatch) -> String {
-    match mismatch {
-        Mismatch::OutOfBounds { line, total } => format!(
-            "Line {line} out of bounds (file has {total} {})",
-            noun(*total, "line", "lines")
-        ),
-        Mismatch::Reversed { start, end } => {
-            format!("Invalid range: {start}-{end} (end < start)")
+/// The anchors that do not match, those that name no lines first. Only a
+/// [`Mismatch::Stale`] one shows that the file changed.
+fn mismatched(mismatches: &[Mismatch]) -> String {
+    let mut wrong = Vec::new();
+    let mut stale = Vec::new();
+    for mismatch in mismatches {
+        match mismatch {
+            Mismatch::OutOfBounds { line, total } => wrong.push(format!(
+                "error: line {line} is out of bounds: the file has {total} {}",
+                noun(*total, "line", "lines")
+            )),
+            Mismatch::Reversed { start, end } => wrong.push(format!(
+                "error: the range {start}-{end} ends before it starts"
+            )),
+            Mismatch::Stale {
+                expected: Anchor { line, hash },
+                got,
+                near,
+            } => stale.push(format!(
+                "Hash mismatch at line {line} (expected {hash}, got {got}):\n{}",
+                hashlines(std::slice::from_ref(near))
+            )),
         }
-        Mismatch::Stale {
-            expected: Anchor { line, hash },
-            got,
-            near,
-        } => format!(
-            "Hash mismatch at line {line} (expected {hash}, got {got}):\n{}",
-            hashlines(std::slice::from_ref(near))
-        ),
     }
+    let changed =
+        (!stale.is_empty()).then(|| "hash mismatch — file changed since last read:".to_owned());
+    let said: Vec<String> = wrong.into_iter().chain(changed).chain(stale).collect();
+    joined(&said, "\n\n")
 }
 
 /// Runs of lines with their anchors, apart from each other.
@@ -397,6 +401,7 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
+    use crate::anchor::LineHash;
     use crate::fit::fits;
     use crate::timeout::{ThreadTracker, TimeLimit};
     use crate::write::edit::Edit;
@@ -412,13 +417,44 @@ mod tests {
         };
         assert_eq!(
             failure(&overlap),
-            "invalid query \"lines 2-5 and 4-4\": overlapping edit ranges in batch"
+            "error: the edits of lines 2-5 and 4-4 overlap; send them as one edit"
         );
         assert_eq!(
             failure(&WriteError::Changed(PathBuf::from("/r/a"))),
             "/r/a changed on disk while the edit was being applied — re-read the file and \
              retry with the new hashes; nothing was written"
         );
+    }
+
+    /// Only a line that is there and reads otherwise has changed. Told so of a
+    /// number that is wrong, a caller reads the file again, finds it as it
+    /// was, and sends the same edit.
+    #[test]
+    fn a_wrong_line_number_is_not_a_changed_file() {
+        let out_of_bounds = || Mismatch::OutOfBounds { line: 9, total: 3 };
+        let reversed = || Mismatch::Reversed { start: 3, end: 1 };
+        let stale = || Mismatch::Stale {
+            expected: Anchor::parse("2:000").unwrap(),
+            got: LineHash::of("b"),
+            near: Lines::numbered(2, "b".lines()),
+        };
+        let wrong = "error: line 9 is out of bounds: the file has 3 lines\n\n\
+                     error: the range 3-1 ends before it starts";
+        let changed = format!(
+            "hash mismatch — file changed since last read:\n\n\
+             Hash mismatch at line 2 (expected 000, got {0}):\n2:{0}|b",
+            LineHash::of("b")
+        );
+        for (mismatches, said) in [
+            (vec![out_of_bounds(), reversed()], wrong.to_owned()),
+            (vec![stale()], changed.clone()),
+            (
+                vec![out_of_bounds(), stale(), reversed()],
+                format!("{wrong}\n\n{changed}"),
+            ),
+        ] {
+            assert_eq!(failure(&WriteError::Mismatch(mismatches)), said);
+        }
     }
 
     fn lines(text: &str) -> Vec<Lines> {

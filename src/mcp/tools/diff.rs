@@ -6,7 +6,6 @@ use std::time::SystemTime;
 
 use serde_json::Value;
 use tilth_core::WalkConfig;
-use tilth_core::program::shown;
 
 use crate::diff::{self, Ask, Source};
 
@@ -59,18 +58,8 @@ pub(in crate::mcp) fn tool_diff(
 ) -> Result<String, String> {
     let request = Request::parse(&Args::new(args)?)?;
     // `root` selects WHERE the diff happens: git-based sources run in it and
-    // relative file, patch and scope args anchor under it. Falling back to
-    // the server's root when there is no such folder would silently diff the
-    // wrong checkout, so it fails closed instead.
+    // relative file, patch and scope args anchor under it.
     let root = request.root;
-    if let Some(root) = root.filter(|root| !root.is_dir()) {
-        return Err(format!(
-            "root \"{}\" is not a valid directory. Set \"root\" to an absolute checkout \
-             directory.",
-            shown::path(root)
-        ));
-    }
-
     let mut ask = Ask::new(
         request.source,
         request.a.map(Path::new),
@@ -152,6 +141,7 @@ mod tests {
     use crate::git::tests::{git, repo};
     use std::fmt::Write as _;
     use std::path::Path;
+    use tilth_core::program::shown;
 
     /// A git repo whose working tree carries one uncommitted change: an added
     /// function named `marker`. The marker makes diff output attributable to
@@ -343,26 +333,5 @@ mod tests {
         super::super::assert_fitted(&capped, &full);
         let heading = format!("## {} (+3000/−3000, 3000 symbols)", shown::path(&b));
         assert!(capped.lines().any(|l| l == heading), "{capped:.400}");
-    }
-
-    #[test]
-    fn tool_diff_missing_root_dir_refused() {
-        // Fail closed: running git inside a nonexistent root would surface as
-        // a cryptic spawn error (or fall back to the wrong checkout). Refuse
-        // up front with the one-step recovery instead.
-        let tmp = tempfile::tempdir().unwrap();
-        let missing = tmp.path().join("zzz");
-        let missing = missing.to_str().unwrap();
-        let args = serde_json::json!({
-            "source": "uncommitted",
-            "root": missing,
-        });
-        let err =
-            tool_diff(&args, WalkConfig::default(), None, SystemTime::UNIX_EPOCH).unwrap_err();
-        assert!(
-            err.contains(&shown::path(missing).to_string())
-                && err.contains("not a valid directory"),
-            "refusal must name the bad root: {err}"
-        );
     }
 }

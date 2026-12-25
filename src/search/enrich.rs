@@ -701,7 +701,7 @@ mod tests {
 
     /// A usage on `line` of `path`.
     fn usage(path: &Path, line: u32) -> Hit {
-        Hit::new(path, line, "", false, 5, SystemTime::now(), HitKind::Usage)
+        Hit::new(path, line, "", 5, SystemTime::now(), HitKind::Usage)
     }
 
     /// The parse behind an answer is of what the file holds now, and is made
@@ -742,7 +742,6 @@ mod tests {
             path,
             section.first(),
             &format!("## {name}"),
-            true,
             section.last(),
             SystemTime::now(),
             kind,
@@ -788,7 +787,7 @@ mod tests {
             weight: 100,
         };
         let line = "    pub fn exit_code(&self) -> i32 {";
-        let hit = Hit::new(&p, 4, line, true, 7, SystemTime::now(), kind);
+        let hit = Hit::new(&p, 4, line, 7, SystemTime::now(), kind);
 
         let (entry, left) = read_one(&hit, 1);
         let Entry::Definition {
@@ -825,7 +824,7 @@ mod tests {
                 range: LineRange::new(line, last).unwrap(),
                 weight: 100,
             };
-            Hit::new(&path, line, "", true, 9, SystemTime::now(), kind)
+            Hit::new(&path, line, "", 9, SystemTime::now(), kind)
         };
         let hits = hits.iter().map(|&(line, last)| {
             last.map_or_else(|| usage(&path, line), |last| definition(line, last))
@@ -1043,7 +1042,7 @@ mod tests {
     fn boost_query_routes_impl_target_into_truncation() {
         use crate::types::{Hit, HitKind};
 
-        let hit = |kind| Hit::new(Path::new("x.rs"), 1, "", true, 200, SystemTime::now(), kind);
+        let hit = |kind| Hit::new(Path::new("x.rs"), 1, "", 200, SystemTime::now(), kind);
 
         // Plain definition: the searched token is the symbol name.
         let plain = hit(HitKind::Definition {

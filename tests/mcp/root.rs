@@ -60,20 +60,20 @@ fn the_clients_root_replaces_the_launch_directory() {
     assert!(!launch.path().join("new.txt").exists());
 }
 
-/// `--scope` outranks the client's roots.
+/// `--scope` outranks the client's roots, however it names the folder. `.`,
+/// the folder other commands take for no `--scope`, is one the user chose too.
 #[test]
 fn an_explicit_scope_outranks_the_clients_root() {
-    let launch = tempfile::tempdir().unwrap();
     let scope = defining("in_scope_zq");
     let client = defining("in_client_zq");
-    let run = Server::at(launch.path())
-        .args(&["--scope", scope.path().to_str().unwrap()])
-        .run(&[
+    for named in [scope.path().to_str().unwrap(), "."] {
+        let run = Server::at(scope.path()).args(&["--scope", named]).run(&[
             initialize(true),
             roots_answer(1, client.path()),
             call(1, "tilth_search", &json!({ "query": "in_scope_zq" })),
         ]);
-    assert!(run.text(1).contains("lib.rs:1"), "{}", run.text(1));
+        assert!(run.text(1).contains("lib.rs:1"), "{named}: {}", run.text(1));
+    }
 }
 
 /// Every root the client offers and the server cannot use is named on each

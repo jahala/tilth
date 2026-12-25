@@ -5,7 +5,7 @@
 use std::path::Path;
 
 use serde_json::{Value, json};
-use tilth_core::program::canonical;
+use tilth_core::program::{canonical, shown};
 
 use super::call_tests::call_tool;
 use super::calls::{Services, dispatch_tool};
@@ -252,6 +252,29 @@ fn null_and_empty_arguments_read_as_absent() {
                     "{tool} with {name}: {empty}"
                 );
             }
+        }
+    }
+}
+
+/// Every tool refuses a `root` that is no folder, in the same words. A path
+/// mistyped, or to a worktree since removed, would answer that the symbol or
+/// the file does not exist.
+#[test]
+fn every_tool_refuses_a_root_that_is_no_folder() {
+    let tmp = tree_with_an_ignored_caller();
+    let services = Services::new(Config::default(), true, Some(ServerRoot::named(tmp.path())));
+    for (tool, mut args) in valid_calls(tmp.path()) {
+        for root in [tmp.path().join("removed"), tmp.path().join("src/lib.rs")] {
+            args["root"] = json!(root);
+            assert_eq!(
+                dispatch_tool(tool, &args, &services),
+                Err(format!(
+                    "root \"{}\" is not a valid directory. Set \"root\" to an absolute \
+                     checkout directory.",
+                    shown::path(&root)
+                )),
+                "{tool}"
+            );
         }
     }
 }

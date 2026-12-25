@@ -12,6 +12,9 @@ use crate::fit::DEFAULT_BUDGET;
 use crate::list;
 use crate::scope::{self, ServerRoot};
 
+/// The most globs one call takes.
+pub(super) const MAX_PATTERNS: usize = 20;
+
 /// What a `tilth_list` call asks for, read from its arguments.
 pub(super) struct Request<'a> {
     patterns: Vec<&'a str>,
@@ -49,9 +52,9 @@ pub(in crate::mcp) fn tool_list(
     let walk = walk_for_call(request.gitignore, walk);
     let (scope, fallback) =
         scope::mcp(request.scope, request.root, server_root, walk).map_err(|e| e.to_string())?;
-    if request.patterns.len() > 20 {
+    if request.patterns.len() > MAX_PATTERNS {
         return Err(format!(
-            "patterns limited to 20 per call (got {})",
+            "patterns limited to {MAX_PATTERNS} per call (got {})",
             request.patterns.len()
         ));
     }
