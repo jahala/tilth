@@ -353,6 +353,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
         letters: &[],
         marks: &['?', '!'],
     },
+    line_comment: "#",
     strip_family: None,
     callee_filter: Some(callee_is_call),
     is_callee_keyword: is_keyword,

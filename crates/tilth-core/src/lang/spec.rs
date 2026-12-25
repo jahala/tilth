@@ -89,7 +89,9 @@ pub struct LangSpec {
     /// splits names elsewhere never holds names such as Ruby's `save!` or
     /// Python's `größe`.
     pub(crate) names: NameRule,
-    /// Coarse comment-syntax family for cognitive-load stripping.
+    /// What opens a comment that runs to the end of its line.
+    pub line_comment: &'static str,
+    /// What stripping reads as noise besides (`strip::strip_noise`).
     pub strip_family: Option<StripFamily>,
     /// Rust, Ruby, Elixir, C++ and Swift: reject a `@callee` capture that
     /// `callee_query` matched too loosely, given the captured node and the
@@ -218,7 +220,7 @@ pub fn words(text: &str) -> impl Iterator<Item = &str> {
     })
 }
 
-/// Coarse 6-way grouping of comment / log syntax for `strip::strip_noise`.
+/// Coarse grouping of doc comment and log syntax for `strip::strip_noise`.
 /// Deliberately *not* a 1:1 sibling of `Lang` (many languages share a family).
 #[expect(
     missing_docs,

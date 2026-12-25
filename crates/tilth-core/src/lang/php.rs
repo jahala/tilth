@@ -69,6 +69,8 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     },
     imports: IMPORTS,
     names: NameRule::PLAIN,
+    // `#` opens one too, and an attribute: `#[Route]`.
+    line_comment: "//",
     strip_family: None,
     callee_filter: None,
     is_callee_keyword: |_| false,

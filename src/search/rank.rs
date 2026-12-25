@@ -5,8 +5,9 @@ use std::time::SystemTime;
 
 use crate::folders::Holds;
 use crate::types::{Hit, HitKind};
-use tilth_core::is_test_file;
 use tilth_core::program::spec::words;
+use tilth_core::program::table::spec;
+use tilth_core::{FileType, detect_file_type, is_test_file};
 
 /// What a file is by its path below a search's scope. The order is the one a
 /// search lists the definitions of a name in: the tests come last.
@@ -377,25 +378,18 @@ fn incidental_text_penalty(m: &Hit, query: &str) -> i32 {
 
     let text = m.text.trim();
     let q_lower = query.to_ascii_lowercase();
+    let opener = line_comment(&m.path);
 
-    // Only use unambiguous comment prefixes — avoid '#' (Python/C preprocessor/Rust attrs)
-    // and '*' (could be pointer deref, multiplication, glob, etc.)
     // Exempt /// doc comments — they're often the most useful context for a symbol.
-    let is_comment = (text.starts_with("//") && !text.starts_with("///"))
+    let is_comment = (text.starts_with(opener) && !text.starts_with("///"))
         || text.starts_with("/*")
         || text.starts_with("<!--");
-
-    // For '#' lines: only treat as comment in languages where # is always a comment
-    let is_hash_comment = text.starts_with('#') && {
-        let ext = m.path.extension().and_then(|e| e.to_str()).unwrap_or("");
-        matches!(
-            ext,
-            "py" | "rb" | "sh" | "bash" | "zsh" | "yaml" | "yml" | "toml" | "pl" | "r" | "R"
-        )
-    };
-
-    if is_comment || is_hash_comment {
+    if is_comment {
         return 150;
+    }
+    // After code, a `#` is as often part of it: a shell's `$#`, Ruby's `"#{name}"`.
+    if opener != "//" {
+        return 0;
     }
 
     // Check if query only appears in a trailing comment (after //)
@@ -414,6 +408,19 @@ fn incidental_text_penalty(m: &Hit, query: &str) -> i32 {
     }
 
     0
+}
+
+/// What opens a comment to the end of its line in the file at `path`: what its
+/// language says, and in a file of no language what its ending does.
+fn line_comment(path: &Path) -> &'static str {
+    if let FileType::Code(lang) = detect_file_type(path) {
+        return spec(lang).line_comment;
+    }
+    let ending = path.extension().and_then(|ending| ending.to_str());
+    match ending {
+        Some("yaml" | "yml" | "toml" | "zsh" | "pl" | "r" | "R") => "#",
+        _ => "//",
+    }
 }
 
 fn multi_word_boost(m: &Hit, path: &Path, query: &str) -> i32 {
@@ -933,6 +940,27 @@ mod tests {
         // # in .py files IS a comment — should be penalized
         let m = make_match("/repo/src/main.py", "# handle_auth is deprecated", None);
         assert_eq!(super::incidental_text_penalty(&m, "handle_auth"), 150);
+    }
+
+    #[test]
+    fn a_comment_is_what_the_file_s_language_says_it_is() {
+        for (file, line, penalty) in [
+            ("shop.ex", "# handle_auth is deprecated", 150),
+            ("cli.bats", "# handle_auth is deprecated", 150),
+            ("Dockerfile", "# handle_auth is deprecated", 150),
+            ("Makefile", "# handle_auth is deprecated", 150),
+            ("app.gemspec", "# handle_auth is deprecated", 150),
+            ("ci.yml", "# handle_auth is deprecated", 150),
+            ("shop.php", "// handle_auth is deprecated", 150),
+            ("shop.php", "#[handle_auth]", 0),
+            // A floor division.
+            ("shop.py", "half = total // handle_auth", 0),
+            ("shop.proto", "// handle_auth is deprecated", 150),
+        ] {
+            let hit = make_match(file, line, None);
+            let found = super::incidental_text_penalty(&hit, "handle_auth");
+            assert_eq!(found, penalty, "{file}: {line}");
+        }
     }
 
     #[test]

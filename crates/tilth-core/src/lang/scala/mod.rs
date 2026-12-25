@@ -444,6 +444,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
         letters: &['$'],
         marks: &[],
     },
+    line_comment: "//",
     strip_family: Some(StripFamily::JavaKotlinCSharp),
     callee_filter: Some(callee_is_call),
     is_callee_keyword: |_| false,

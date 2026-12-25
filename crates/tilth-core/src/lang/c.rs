@@ -72,6 +72,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     entries: ENTRIES,
     imports: IMPORTS,
     names: NameRule::PLAIN,
+    line_comment: "//",
     strip_family: Some(StripFamily::CppC),
     callee_filter: None,
     is_callee_keyword: |_| false,

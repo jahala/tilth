@@ -1049,9 +1049,10 @@ display behaviors worth knowing:
 `src/strip.rs` ("cognitive load stripping") prunes line-level noise from
 expanded source bodies — logging statements, redundant comments,
 consecutive blank lines — to fit more useful content in the same
-budget. Per-language rules follow each language's `StripFamily` in
-`tilth-core`'s `lang/spec.rs` (Rust, Python, Go, JS/TS,
-Java/Kotlin/C#, C/C++, Bash).
+budget. What opens a comment is the language's `line_comment`, which the
+ranking asks too. The logging calls and the doc comments it keeps follow each
+language's `StripFamily` in `tilth-core`'s `lang/spec.rs` (Rust, Python, Go,
+JS/TS, Java/Kotlin/C#, C/C++, Bash).
 
 `truncate.rs` is a separate step: an expanded body over 80 lines keeps
 at most 40 of them, chosen for variety and for holding the query
@@ -1632,7 +1633,8 @@ So a new language is its own file and the lines that point at it:
   (or `None` to skip outlines), what its nodes define (`Definitions`),
   the callee query with its filter and the keywords that parse as calls,
   what the form of a call says of what it calls (`CallForms`),
-  how a member names its own object (`SiblingRules`), its `StripFamily`,
+  how a member names its own object (`SiblingRules`), what opens a comment
+  to the end of a line, its `StripFamily`,
   where its tests are (`TestRules`: the names of test files and of
   folders that hold tests in this language alone, tests inside
   application files, the cases of a test file), how its
