@@ -41,9 +41,8 @@ const PROGRAM: Order = &[
     &[ROOT],
 ];
 
-/// From the text git prints up to an answer. What a scope names and how an
-/// answer prints use what a file's changes are, and nothing of how they were
-/// found.
+/// What changed, then how it is told, then how it is found, so the telling
+/// cannot depend on the finding.
 const DIFF: Order = &[
     // Each uses nothing of the diff.
     &["error", "parse", "fit"],
@@ -51,11 +50,13 @@ const DIFF: Order = &[
     &["sides", "gaps"],
     // What is said of a file and of its symbols.
     &["change"],
-    &["symbols", "conflicts", "warnings"],
-    // Which symbol became which. An answer holds changes and warnings.
-    &["matching", "answer"],
-    &["overlay", "scope", "format"],
-    // They build on the overlay of one file.
+    &["conflicts", "warnings"],
+    &["answer"],
+    &["scope", "format"],
+    // Which symbol became which, in a file and then between files.
+    &["symbols"],
+    &["matching"],
+    &["overlay"],
     &["untracked", "moves"],
     // A whole diff for each commit.
     &["log"],

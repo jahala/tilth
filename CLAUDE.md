@@ -93,13 +93,22 @@ src/
     fit.rs             Cuts either answer to its budget: the longest prefix of its steps that fits. The tree's steps go level by level, folders before files; the flat list's in path order.
     print.rs           Writes the tree with rollups (tilth_list) and the flat list (the CLI's glob query), as far as the fit keeps them, with the counts of the rest; reads nothing, and a test in it fails if it names a read.
   diff/
-    mod.rs             Structural diff types, the request both doors build (Request, Ask, Source), answer(): every read, into an Answer (Nothing, Overview, File, Function, Log) with Warning values and each file's conflicts. diff() is answer() then format::print().
+    mod.rs             The request both doors build (Request, Ask), answer(): every read, into an Answer. diff() is answer() then format::print().
+    answer.rs          The answer as data: Answer (Nothing, Overview, File, Function, Log).
+    change.rs          What changed, as data: FileOverlay (a file) and SymbolChange (a symbol in it), with the Versions, ChangeType and Edit that say how.
     error.rs           DiffError: why a diff has no answer, with GitError and Error whole in it. Unread: why one file of an answer shows no symbols.
-    parse.rs           Unified diff parser: git diff output → Vec<FileDiff>.
-    matching.rs        Three-phase symbol matching: identity → structural hash → fuzzy similarity. The one home of when two bodies are the same or alike.
-    overlay.rs         Per-file structural overlay: outline old/new, match symbols, attribute hunks. Matches moves between files by the rule in matching.rs.
+    sides.rs           Source and the two versions it compares (Sides), the patch git makes of them, and what each holds of a file. The one place that knows what a range means.
+    parse.rs           Unified diff parser: git diff output → Vec<FileDiff>, with the types a patch is told in.
+    symbols.rs         The symbols of one side of a file (DiffSymbol): name, whole declaration header, and the hashes that say when two are the same.
+    matching.rs        Which symbol became which (Matching): by identity, then by the same text, then by a similar one. The one home of when two bodies are the same or alike.
+    overlay.rs         One file: reads both sides, matches their symbols, and gives each patch line to the symbol that holds it.
+    moves.rs           Symbols that went from one file to another, by the rule in matching.rs.
     gaps.rs            Joins a view's patch lines: a few unchanged lines left out between two of them are shown, more are counted with their range.
     untracked.rs       Files git neither tracks nor ignores, as added files of a diff against the working tree, capped at 100.
+    scope.rs           Which files a scope names (ScopeSpec), how they show (View), and which function of a file.
+    warnings.rs        What a diff warns about (Warning): a signature changed in several files, and the callers of each that changed.
+    conflicts.rs       The merge conflicts in a file of the working tree.
+    log.rs             A diff for each commit of a range.
     format.rs          print(): writes an Answer and reads nothing; a test in it fails if it, or fit.rs, names a read. Formatters: overview, file detail, function detail, log, conflicts.
     fit.rs             Cuts a printed diff to its budget: Doc (a head and sections), and the one order its items are kept in (warnings, commits, files, conflicts, changed symbols, lines, lines outside symbols), so more budget never shows less.
   grok/
@@ -160,7 +169,7 @@ prompts/               MCP server instruction source (mcp-base.md + mcp-edit.md)
 AGENTS.md              User-facing copy of the MCP instructions. Generated from prompts/*.md via scripts/regen-agents-md.sh — do not edit directly.
 ```
 
-A module uses only the modules below it, in `src/`, in `crates/tilth-core/src/`, and in the library's `lang/` and `search/`. `tests/structure/layers.rs` holds each order as data and fails on a use that does not go down it, and on a module it does not name; `ARCHITECTURE.md` explains it.
+A module uses only the modules below it, in `src/`, in its `diff/`, in `crates/tilth-core/src/`, and in the library's `lang/` and `search/`. `tests/structure/layers.rs` holds each order as data and fails on a use that does not go down it, and on a module it does not name; `ARCHITECTURE.md` explains it.
 
 A range of lines is a `LineRange`, never a pair. A line is a `u32` from 1 and a tree's row a `usize` from 0; `tests/structure/lines.rs` fails on a row turned into a line in the production code of either crate outside `crates/tilth-core/src/lines.rs`. Nothing yet fails on a pair.
 
