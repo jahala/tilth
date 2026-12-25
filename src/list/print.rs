@@ -216,6 +216,14 @@ pub(super) fn files(files: &Files<'_>, kept: usize, budget: u64) -> String {
             format::capped_list(files.extensions.iter(), EXTENSIONS_SHOWN)
         );
     }
+    if files.as_regex > 0 {
+        let _ = write!(
+            out,
+            "\n\n> Read as a glob. `--kind regex` reads it as a pattern: {} {}.",
+            files.as_regex,
+            noun(files.as_regex, "match", "matches")
+        );
+    }
     out
 }
 

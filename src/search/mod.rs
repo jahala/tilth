@@ -202,9 +202,24 @@ impl Kind {
             Self::Symbol => Find::Symbol(Names::parse(query)?),
             Self::Content => Find::Text(query),
             Self::Regex => Find::Regex(query.into()),
-            Self::Callers => Find::Callers(Names::parse(query)?),
+            Self::Callers => Find::Callers(Names::parse(called(query)?)?),
         })
     }
+}
+
+/// `query`, unless it is names joined as a regex joins them: no call is made
+/// by such a name, and an answer of no callers would read as a real one.
+fn called(query: &str) -> Result<&str, Error> {
+    let names: Vec<_> = query.split('|').map(str::trim).collect();
+    if names.len() > 1 && names.iter().copied().all(shape::is_symbol_name) {
+        return Err(Error::InvalidQuery {
+            query: query.to_owned(),
+            reason: QueryFault::NamesAsPattern {
+                names: names.join(","),
+            },
+        });
+    }
+    Ok(query)
 }
 
 /// What a search looks for.
@@ -336,18 +351,24 @@ fn guessed(
             let (pattern, is_regex) = parse_pattern(path);
             let text = content::search(pattern, walk, is_regex, context, full)?;
             let other = other_reading(&text, query);
-            let as_regex = matches!(other, Some(OtherReading::Regex { .. }));
-            if text.total_found > 0 || !text.past_line_bound.is_empty() || as_regex {
+            let is_search = matches!(other, Some(OtherReading::Search { .. }));
+            if text.total_found > 0 || !text.past_line_bound.is_empty() || is_search {
                 return Ok(fitted(&text, other.as_ref(), query, cache, bloom));
             }
             let missing = walk.scope.join(path);
-            Err(if is_denied(&missing) {
-                Error::PermissionDenied { path: missing }
-            } else {
-                Error::NotFound {
-                    suggestion: meant(&missing),
-                    path: missing,
+            if is_denied(&missing) {
+                return Err(Error::PermissionDenied { path: missing });
+            }
+            let suggestion = match other {
+                Some(OtherReading::File { named, .. }) if !named.is_empty() => {
+                    let named = named.iter().map(|file| rel(file, walk.scope));
+                    Some(format::capped_list(named, FILES_SHOWN))
                 }
+                _ => meant(&missing),
+            };
+            Err(Error::NotFound {
+                path: missing,
+                suggestion,
             })
         }
         Guess::Phrase(phrase) => {
@@ -386,13 +407,13 @@ fn guessed(
     }
 }
 
-/// Another way to read a query that `found` nothing: as a regex that finds
+/// Another way to read a query that `found` nothing: as a search that finds
 /// something, else as the path of a file that is not there.
 fn other_reading(found: &SearchResult, query: &Query<'_>) -> Option<OtherReading> {
     if found.total_found > 0 {
         return None;
     }
-    as_regex(found, query).or_else(|| match query.find {
+    other_search(found, query).or_else(|| match query.find {
         Find::Guess(Guess::Path(path) | Guess::File(path)) => {
             let missing = query.walk.scope.join(path);
             let named = files_named_as(&missing, query.walk);
@@ -424,15 +445,19 @@ fn files_named_as(path: &Path, walk: Walk<'_>) -> Vec<PathBuf> {
     files
 }
 
-/// The regex a query that found nothing may have meant, when a search for it
-/// over the same walk finds something: a text or name with a sign of a pattern
-/// as that pattern, and a text that lists names as any of them.
-fn as_regex(found: &SearchResult, query: &Query<'_>) -> Option<OtherReading> {
-    if let Find::Regex(_) = query.find {
-        return None;
-    }
+/// The text search a query that found nothing may have meant, when it finds
+/// something over the same walk: a pattern as the literal text it is written
+/// with, a text or name with a sign of a pattern as that pattern, and a text
+/// that lists names as any of them.
+fn other_search(found: &SearchResult, query: &Query<'_>) -> Option<OtherReading> {
     let text = found.query.as_str();
-    let (reading, pattern) = if shape::has_pattern_sign(text) {
+    let (reading, other) = if let Find::Regex(_) = query.find {
+        // A pattern without syntax is the literal text it was searched for.
+        if regex_syntax::escape(text) == text {
+            return None;
+        }
+        (Reading::Literal, text.to_owned())
+    } else if shape::has_pattern_sign(text) {
         (Reading::Pattern, text.to_owned())
     } else if shape::lists_names(text) {
         let names: Vec<_> = Names::split(text).map(regex_syntax::escape).collect();
@@ -441,12 +466,13 @@ fn as_regex(found: &SearchResult, query: &Query<'_>) -> Option<OtherReading> {
         return None;
     };
     // A text that is no valid pattern cannot be read as one.
-    let matches = content::search(&pattern, query.walk, true, None, false)
+    let is_regex = !matches!(reading, Reading::Literal);
+    let matches = content::search(&other, query.walk, is_regex, None, false)
         .ok()?
         .total_found;
-    (matches > 0).then_some(OtherReading::Regex {
+    (matches > 0).then_some(OtherReading::Search {
         reading,
-        pattern,
+        query: other,
         matches,
         door: query.door,
     })

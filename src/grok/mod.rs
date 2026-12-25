@@ -113,18 +113,14 @@ enum TargetSpec {
 
 /// Parse a target spec string. `foo` → `Symbol`, `src/foo.rs:7` → `PathLine`.
 ///
-/// Disambiguates `path:line` from `Box::new` by requiring:
-///   1. The right side after the last `:` is purely digits, and
-///   2. The left side contains `/` or `.` (path indicators).
-///
-/// `Type::method` survives because `::method` won't parse as a digit.
+/// Digits after the last `:` are a line, since no name starts with one, and
+/// what stands before it is a path, with an ending or without (`Makefile:3`).
 fn parse_target_spec(s: &str) -> TargetSpec {
     if let Some(idx) = s.rfind(':') {
         let (left, right) = s.split_at(idx);
         let right = &right[1..];
         if !right.is_empty()
             && right.bytes().all(|b| b.is_ascii_digit())
-            && (left.contains('/') || left.contains('.'))
             && let Ok(line) = right.parse::<u32>()
         {
             return TargetSpec::PathLine {
@@ -1076,12 +1072,13 @@ mod tests {
     }
 
     #[test]
-    fn parse_spec_numeric_suffix_without_path_separator_is_symbol() {
-        // `Foo:42` with no slash or dot in the left side is treated as a symbol —
-        // it's almost certainly a method call or unusual name, not a path.
+    fn parse_spec_path_without_an_ending_and_line() {
         assert_eq!(
-            parse_target_spec("Foo:42"),
-            TargetSpec::Symbol("Foo:42".to_string())
+            parse_target_spec("Makefile:42"),
+            TargetSpec::PathLine {
+                path: PathBuf::from("Makefile"),
+                line: 42,
+            }
         );
     }
 

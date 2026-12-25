@@ -293,13 +293,13 @@ fn git_context(root: &Path, deadline: Deadline) -> Result<Option<String>, OutOfT
         .filter(|line| !line.starts_with("# "))
         .count();
 
-    let branch = if head == "(detached)" {
+    let at = if head == "(detached)" {
         let Some(commit) = answer(Git::new(root, "rev-parse").args(&["--short", "HEAD"]))? else {
             return Ok(None);
         };
-        commit.trim().to_string()
+        format!("detached at {}", commit.trim())
     } else {
-        head.to_string()
+        format!("branch {head}")
     };
 
     let dirty_str = if changes == 0 {
@@ -308,7 +308,7 @@ fn git_context(root: &Path, deadline: Deadline) -> Result<Option<String>, OutOfT
         format!("{changes} uncommitted {}", noun(changes, "file", "files"))
     };
 
-    Ok(Some(format!("branch {branch}, {dirty_str}")))
+    Ok(Some(format!("{at}, {dirty_str}")))
 }
 
 /// The test conventions the sample shows, `None` when there are none.

@@ -30,13 +30,13 @@ const MAP_DEPTH: usize = 4;
 /// One call to list files, from either door.
 pub(crate) struct Request<'a> {
     /// What to list, and how to show it.
-    pub ask: Ask,
+    pub ask: Ask<'a>,
     /// The scope to list, as the door resolved it.
     pub walk: Walk<'a>,
 }
 
 /// What a request lists, and how it is shown.
-pub(crate) enum Ask {
+pub(crate) enum Ask<'a> {
     /// `tilth_list`: every file that matches one of `patterns`, at most
     /// `depth` levels down, as a tree with rollups, fitted to `budget` tokens.
     Tree {
@@ -52,7 +52,13 @@ pub(crate) enum Ask {
     Map { budget: u64 },
     /// The CLI's glob query: the first [`MAX_FILES`] files that match
     /// `pattern`, flat, with previews, fitted to `budget` tokens.
-    Files { pattern: GlobMatcher, budget: u64 },
+    Files {
+        pattern: GlobMatcher,
+        budget: u64,
+        /// How many matches the same text has as a regex, asked only when no
+        /// file matches it as a glob.
+        as_regex: &'a dyn Fn() -> usize,
+    },
 }
 
 /// The tree's answer: every matched file, and every folder on the way to
@@ -103,6 +109,8 @@ struct Files<'a> {
     found: usize,
     /// Every file extension the walk saw, sorted.
     extensions: Vec<String>,
+    /// How many matches `pattern` has as a regex, where it matched no file.
+    as_regex: usize,
 }
 
 /// What the flat list shows beside a file.
@@ -128,7 +136,17 @@ pub(crate) fn list(request: Request<'_>) -> Result<String, Error> {
             &tree(request.walk, Some(MAP_DEPTH), None, names::read)?,
             budget,
         )),
-        Ask::Files { pattern, budget } => Ok(fit::files(&files(request.walk, &pattern)?, budget)),
+        Ask::Files {
+            pattern,
+            budget,
+            as_regex,
+        } => {
+            let mut files = files(request.walk, &pattern)?;
+            if files.found == 0 {
+                files.as_regex = as_regex();
+            }
+            Ok(fit::files(&files, budget))
+        }
     }
 }
 
@@ -245,6 +263,7 @@ fn files<'a>(walk: Walk<'a>, pattern: &'a GlobMatcher) -> Result<Files<'a>, Erro
         listed,
         found,
         extensions,
+        as_regex: 0,
     })
 }
 
@@ -335,6 +354,7 @@ pub(super) mod tests {
             ask: Ask::Files {
                 pattern: matcher(pattern),
                 budget: DEFAULT_BUDGET,
+                as_regex: &|| 0,
             },
             walk: Walk::new(scope, WalkConfig::default()),
         };
@@ -399,6 +419,7 @@ pub(super) mod tests {
             ask: Ask::Files {
                 pattern: matcher("*.rs"),
                 budget: 120,
+                as_regex: &|| 0,
             },
             walk: Walk::new(tmp.path(), WalkConfig::default()),
         };

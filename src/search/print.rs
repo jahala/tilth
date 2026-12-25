@@ -96,7 +96,7 @@ pub(super) fn part(out: &mut String, part: &Part<'_>) {
 /// was read, how to ask for the other in the words of the caller's door, and
 /// what that finds.
 fn other_reading(out: &mut String, other: &OtherReading, scope: &Path) {
-    let (reading, pattern, matches, door) = match other {
+    let (reading, query, matches, door) = match other {
         OtherReading::File {
             path,
             named,
@@ -115,24 +115,25 @@ fn other_reading(out: &mut String, other: &OtherReading, scope: &Path) {
             }
             return;
         }
-        OtherReading::Regex {
+        OtherReading::Search {
             reading,
-            pattern,
+            query,
             matches,
             door,
-        } => (reading, pattern, *matches, door),
+        } => (reading, query, *matches, door),
     };
-    let (read, meant) = match reading {
-        Reading::Pattern => ("literal text", "a pattern"),
-        Reading::List => ("one text, comma included", "a list"),
+    let (read, kind, meant) = match reading {
+        Reading::Pattern => ("literal text", "regex", "a pattern"),
+        Reading::List => ("one text, comma included", "regex", "a list"),
+        Reading::Literal => ("a pattern", "content", "literal text"),
     };
     let mut ask = match door {
-        Door::Cli => "`--kind regex`",
-        Door::Mcp => "`kind: \"regex\"`",
-    }
-    .to_owned();
-    if let Reading::List = reading {
-        let _ = write!(ask, " with query `{pattern}`");
+        Door::Cli => format!("`--kind {kind}`"),
+        Door::Mcp => format!("`kind: \"{kind}\"`"),
+    };
+    // The command line may hold a pattern between slashes, or its flags.
+    if !matches!(reading, Reading::Pattern) {
+        let _ = write!(ask, " with query `{query}`");
     }
     let (one, many) = MATCHES;
     let _ = write!(

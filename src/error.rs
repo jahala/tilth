@@ -4,6 +4,8 @@
 //! ([`NotFound`](Error::NotFound)), get permission, ask in a form tilth
 //! takes, or look at the system's own error.
 
+use std::ffi::OsStr;
+use std::iter::once;
 use std::path::{Path, PathBuf};
 use std::{fs, io};
 
@@ -81,6 +83,9 @@ pub enum QueryFault {
     NoName,
     #[error("a search takes at most {most} names, got {given}")]
     TooManyNames { most: usize, given: usize },
+    /// Names joined as a regex joins them, where a list of names is taken.
+    #[error("callers are found by name, and commas list several: `{names}`")]
+    NamesAsPattern { names: String },
     #[error(
         "read as /pattern/flags, `{unknown}` is no flag: the flags are {}",
         known.chars().map(String::from).collect::<Vec<_>>().join(", ")
@@ -188,6 +193,7 @@ impl QueryFault {
             Self::Syntax(_)
             | Self::NoName
             | Self::TooManyNames { .. }
+            | Self::NamesAsPattern { .. }
             | Self::UnknownFlag { .. }
             | Self::PatternForName
             | Self::NotCode
@@ -229,31 +235,34 @@ fn lines_of_a_file(path: &Path) -> Option<String> {
     is_file.then(|| format!("{} with section \"{lines}\"", shown::path(file)))
 }
 
-/// Suggest a similar file name from the parent directory (edit distance),
-/// as [`shown::path`] prints it.
+/// The name beside `path` most like its own, as [`shown::path`] prints it: at
+/// most one edit away for every three characters, and three in all, so a short
+/// name is not like every other. One written without an ending is also like
+/// the names that have one.
 pub(crate) fn suggest_similar(path: &Path) -> Option<String> {
     let parent = path.parent()?;
     let name = path.file_name()?.to_str()?;
     let entries = fs::read_dir(parent).ok()?;
 
-    let mut best: Option<(usize, String)> = None;
-    for entry in entries.flatten() {
+    let letters = name.chars().count();
+    // An edit for each letter would make any name of any other.
+    let most = (letters / 3).clamp(1, 3).min(letters - 1);
+    let has_ending = path.extension().is_some();
+    let alike = entries.flatten().filter_map(|entry| {
         let candidate = entry.file_name();
         #[expect(
             clippy::disallowed_methods,
             reason = "by design: an edit distance needs text; the name prints through `shown::path`"
         )]
-        let candidate = candidate.to_string_lossy();
-        let dist = edit_distance(name, &candidate);
-        if dist <= 3 {
-            match &best {
-                Some((d, _)) if dist < *d => best = Some((dist, candidate.into_owned())),
-                None => best = Some((dist, candidate.into_owned())),
-                _ => {}
-            }
-        }
-    }
-    best.map(|(_, name)| shown::path(&name).to_string())
+        let candidate = candidate.to_string_lossy().into_owned();
+        let stem = Path::new(&candidate).file_stem().and_then(OsStr::to_str);
+        let stem = stem.filter(|_| !has_ending);
+        let distances = once(candidate.as_str()).chain(stem);
+        let distance = distances.map(|like| edit_distance(name, like)).min()?;
+        (distance <= most).then_some((distance, candidate))
+    });
+    let (_, name) = alike.min()?;
+    Some(shown::path(&name).to_string())
 }
 
 /// Levenshtein distance over Unicode scalar values.
@@ -495,6 +504,30 @@ mod tests {
             ),
         ];
         assert_says(Exit::Missing, absent.map(says));
+    }
+
+    /// A name is like another when few of its letters differ, or only its
+    /// missing ending; the first by name of two as like.
+    #[test]
+    fn a_similar_name_differs_in_few_of_its_letters() {
+        let dir = tempfile::tempdir().unwrap();
+        for file in ["b.md", "go.mod", "reader.rs", "render.py", "render.rs"] {
+            fs::write(dir.path().join(file), "").unwrap();
+        }
+        for (name, similar) in [
+            ("raeder.rs", Some("reader.rs")),
+            ("reader", Some("reader.rs")),
+            ("rendr", Some("render.py")),
+            ("go.mdo", Some("go.mod")),
+            ("a.md", Some("b.md")),
+            // Three edits from `b.md`, and nothing like it.
+            ("a.rs", None),
+            ("x", None),
+            ("writer.rs", None),
+        ] {
+            let found = suggest_similar(&dir.path().join(name));
+            assert_eq!(found.as_deref(), similar, "{name}");
+        }
     }
 
     /// A missing path, or one that runs through a file, is `NotFound` with

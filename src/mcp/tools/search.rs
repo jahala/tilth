@@ -809,10 +809,15 @@ mod tests {
             "\n\n> Read as one text, comma included. `kind: \"regex\"` with query \
              `parse_cargo|parse_go` reads it as a list: 2 matches."
         );
+        assert_eq!(
+            notes("regex", "parse_go(a: u8, b: u8)", "*.rs"),
+            "\n\n> Read as a pattern. `kind: \"content\"` with query `parse_go(a: u8, b: u8)` \
+             reads it as literal text: 1 match."
+        );
     }
 
     /// No line where the other reading finds nothing in the files searched,
-    /// where there is none, and where the search was for a pattern.
+    /// and where there is none.
     #[test]
     fn an_empty_answer_offers_no_reading_that_finds_nothing() {
         for (kind, query, glob) in [
@@ -825,6 +830,7 @@ mod tests {
             ("content", "absent", "*.rs"),
             ("symbol", "absent", "*.rs"),
             ("regex", "^absent ", "*.rs"),
+            ("regex", "absent", "*.rs"),
         ] {
             assert_eq!(notes(kind, query, glob), "", "{kind} {query} in {glob}");
         }

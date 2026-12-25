@@ -30,12 +30,12 @@ pub(super) struct Part<'a> {
 
 /// Another way to read a query that found nothing.
 pub(super) enum OtherReading {
-    /// A pattern, which does find something in the same files.
-    Regex {
+    /// Another text search, which does find something in the same files.
+    Search {
         reading: Reading,
-        /// The pattern that asks for it.
-        pattern: String,
-        /// How many matches the pattern has.
+        /// The query that asks for it.
+        query: String,
+        /// How many matches it has.
         matches: usize,
         door: Door,
     },
@@ -49,13 +49,15 @@ pub(super) enum OtherReading {
     },
 }
 
-/// What a query read as literal text may have meant.
+/// What a query may have meant.
 #[derive(Clone, Copy)]
 pub(super) enum Reading {
-    /// Itself, as a pattern.
+    /// Itself, as a pattern and not as literal text.
     Pattern,
-    /// Any of the names between its commas.
+    /// Any of the names between its commas, and not the text with them.
     List,
+    /// Itself, as literal text and not as a pattern.
+    Literal,
 }
 
 /// What a fit left out of an answer to keep it within `budget` tokens.

@@ -150,7 +150,7 @@ pub struct Flags<'a> {
     /// `--kind`, or `--callers`: what to search for. `None` leaves it to the
     /// query's shape.
     pub kind: Option<Kind>,
-    /// `--section`: the part of a file to read.
+    /// `--section`: the part of a file to read, which makes the query a path.
     pub section: Option<&'a str>,
     /// Read a file whole, up to this many bytes, instead of its smart view:
     /// with `--full`, or when the output is piped.
@@ -164,17 +164,19 @@ pub struct Flags<'a> {
     pub budget: Option<u64>,
 }
 
-/// Answer one CLI query: search for the declared kind, or classify the query,
-/// then read the file, list the glob's files, or search.
+/// Answer one CLI query: search for the declared kind, read the file a section
+/// is asked of, or classify the query, then read the file, list the glob's
+/// files, or search.
 pub fn run(
     query: &str,
     walk: Walk<'_>,
     flags: Flags<'_>,
     cache: &OutlineCache,
 ) -> Result<String, Error> {
-    let classified = match flags.kind {
-        Some(kind) => Classified::Search(declared(query, kind)?),
-        None => classify(query, walk.scope)?,
+    let classified = match (flags.kind, flags.section) {
+        (Some(kind), _) => Classified::Search(declared(query, kind)?),
+        (None, Some(_)) => Classified::Read(walk.scope.join(query)),
+        (None, None) => classify(query, walk.scope)?,
     };
     match classified {
         Classified::Read(path) => {
@@ -210,12 +212,23 @@ pub fn run(
                 })?
                 .compile_matcher();
             // The query is the pattern, so the walk's own glob is not applied.
+            let walk = Walk { glob: None, ..walk };
+            // A text that is no regex cannot be meant as one, and one with a
+            // slash is a path.
+            let as_regex = || {
+                if query.contains('/') {
+                    return 0;
+                }
+                let found = search::content::search(query, walk, true, None, false);
+                found.map_or(0, |found| found.total_found)
+            };
             list::list(list::Request {
                 ask: list::Ask::Files {
                     pattern,
                     budget: flags.budget.unwrap_or(fit::DEFAULT_BUDGET),
+                    as_regex: &as_regex,
                 },
-                walk: Walk { glob: None, ..walk },
+                walk,
             })
         }
         Classified::Search(find) => {
