@@ -405,8 +405,7 @@ fn read_directive(node: tree_sitter::Node, src: &str, out: &mut Vec<Reference>) 
     if target.kind() != "identifier" || !DIRECTIVES.contains(&directive) {
         return;
     }
-    let mut cursor = node.walk();
-    let Some(arguments) = node.children(&mut cursor).find(|c| c.kind() == "arguments") else {
+    let Some(arguments) = arguments(node) else {
         return;
     };
     let mut args = arguments.walk();
