@@ -220,7 +220,7 @@ pub(super) struct Section {
 /// What shows under a definition.
 #[derive(Clone)]
 pub(super) struct Body {
-    pub source: Source,
+    pub code: Source,
     pub uses: Uses,
 }
 

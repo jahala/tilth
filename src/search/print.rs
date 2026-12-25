@@ -282,7 +282,7 @@ fn entries(out: &mut String, entries: &[Entry<'_>], facts: &SearchResult) {
                 heading(out, &path, &ends(*range), noun, owner.as_deref());
                 let code = match body {
                     Some(Body {
-                        source: Source::Here(fence),
+                        code: Source::Here(fence),
                         ..
                     }) => Some(fence),
                     _ => None,
@@ -365,7 +365,7 @@ fn section_lines(out: &mut String, section: &Section, path: &str, hits: &RegexMa
 /// The source under the definition on the lines of `range`, or the pointer to
 /// where it is shown above, and what the definition uses.
 fn body_lines(out: &mut String, body: &Body, range: LineRange, path: &str, facts: &SearchResult) {
-    match &body.source {
+    match &body.code {
         Source::Above { .. } => {
             let _ = write!(out, "\n\n{}", shown_above(path, range));
         }
