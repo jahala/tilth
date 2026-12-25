@@ -85,12 +85,12 @@ impl Made {
 /// replaced.
 ///
 /// The MCP server keeps one cache for its whole life. Reads fill it with the
-/// outline of every file they outline, and search with every file whose
-/// matches it shows, so a long session over a large tree would otherwise
-/// hold a tree for every file it ever showed. The entries stay within a memory budget instead.
-/// When an entry takes them over it, the cache drops them all, that one
-/// too, and starts again: a dropped file is outlined or parsed again on its
-/// next use, as on its first.
+/// outline of every file they outline, and search with the tree of every
+/// file whose matches it shows, so a long session over a large tree would
+/// hold a tree for every file it ever showed. The entries stay within a
+/// memory budget instead. When an entry takes them over it, the cache drops
+/// them all, that one too, and starts again: a dropped file is outlined or
+/// parsed again on its next use, as on its first.
 pub struct OutlineCache {
     files: DashMap<PathBuf, Made>,
     /// The sum of the entries' `counted`. Both change under the lock of the
@@ -551,6 +551,18 @@ mod tests {
         assert!(Arc::ptr_eq(&first, &parsed("pub fn greet() {}\n")));
         // As long as the first text, so only its hash tells them apart.
         assert_eq!(parsed("pub fn leave() {}\n").text(), "pub fn leave() {}\n");
+    }
+
+    #[test]
+    fn a_tree_of_a_text_over_the_size_limit_is_not_kept() {
+        let cache = OutlineCache::new();
+        let text = "// padding\n".repeat(MAX_FILE_SIZE as usize / 11 + 1);
+        assert!(
+            cache
+                .parsed(Path::new("big.rs"), &text, Lang::Rust)
+                .is_some()
+        );
+        assert_eq!(cache.held(), (0, 0));
     }
 
     #[test]

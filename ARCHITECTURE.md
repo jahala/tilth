@@ -52,10 +52,12 @@ crates/tilth-core/src/
 │                    OutlineKind, TestEntry, TestKind
 ├── error.rs         TilthError, what the library itself raises: a query
 │                    it cannot use, a file it cannot read
-├── cache.rs         OutlineCache: text outlines keyed by (path,
-│                    line cap) + parses (Parsed) keyed by path, both
-│                    checked by mtime, + code outlines (Outline) keyed
-│                    by path, checked by the text they were made from
+├── cache.rs         OutlineCache: per file, the parse (Parsed), the
+│                    outline (Outline) and the text outlines made of
+│                    one text, kept until the file holds another
+├── fingerprint.rs   Fingerprint: a text's length and hash, by which a
+│                    cache tells whether an entry is of the text asked
+│                    about
 ├── canonical.rs     canonical::path, the one way a path is resolved on
 │                    disk: on Windows it spells `\\?\C:\…` as `C:\…`
 │                    wherever that names the same file, so git can open
@@ -121,8 +123,8 @@ crates/tilth-core/src/
 │   │                    callees too
 │   ├── leads.rs         find_callers: call sites of N symbols, each with
 │   │                    where the imports of its file lead it
-│   ├── bloom_walk.rs    Shared walker preamble (size gating, mtime,
-│   │                    bloom filter) factored out of callers/callees
+│   ├── bloom_walk.rs    Shared walker preamble (size gating, bloom
+│   │                    filter) factored out of callers/callees
 │   ├── siblings.rs      resolve_siblings: the parent's members a
 │   │                    definition reaches through self, this or its
 │   │                    Go receiver
@@ -332,8 +334,8 @@ mind and nothing else. What two tools share goes below both: wording to
 The library's is `LIBRARY`, from the bottom up:
 
 1. `lines`: a range of lines, and the step from a tree's rows to lines.
-2. `types`, `canonical`, `shown`, `conflict`: plain data, and rules about a
-   path or a text.
+2. `types`, `canonical`, `shown`, `conflict`, `fingerprint`: plain data, and
+   rules about a path or a text.
 3. `error`, `source`: what fails, and how a file is read.
 4. `parser`: a grammar and a text give a tree. It knows no language.
 5. `manifests`: what a project's manifests say, which import rules read.
@@ -779,7 +781,7 @@ content search, ranking, faceting and every formatter live in the
 binary's `src/search/`. The cross-file queries that return data live in
 `tilth-core`'s `search/`: the walker, call sites, callees, sibling
 members, enclosing scopes and dependency analysis. The walker preamble
-(size gating + mtime + bloom filter) is factored into `bloom_walk.rs` so
+(size gating + bloom filter) is factored into `bloom_walk.rs` so
 all relational paths share it; AST-scope walking is in `scope.rs`; the
 call-expression queries live in `callee_query.rs`.
 
@@ -1749,31 +1751,39 @@ neither holds anything about who called or what a call showed.
 
 ### `OutlineCache` (`tilth-core` `cache.rs`)
 
-Three `DashMap` tables:
+One `DashMap`, keyed by path. An entry holds the fingerprint of one text
+of the file, and what was made of that text, each part when it was first
+asked for:
 
-- `texts`: rendered outline strings (`Arc<str>`) with the file's `mtime`, keyed by path and
-  the most lines the outline lists. `text_outline` hands the key's cap
-  to the function that renders the outline, so an outline is found only
-  under the cap that shaped it.
-- `trees`: parses with the file's `mtime`, keyed by path (`Arc<Parsed>`: the file's text, its
-  `Lang` and its `tree_sitter::Tree`, which only `Parsed::new` makes, so
-  a tree is always of the text beside it).
-- `outlines`: what a code file declares, keyed by path
-  (`Arc<Outline>`: its language, entries, imports, and test entries
-  for a test file), uncapped: each view applies its own cap and detail.
-  The caller hands in the text it holds and its language; the entry
-  keeps the length and a 64-bit hash (`RandomState`, keyed per cache)
-  of the text it was made from, and is used only for an equal text, so
-  a read's outline is always of the text it prints, whatever the file
-  holds by then. On any other text, `outline` parses that text.
+- `parsed`: the parse (`Arc<Parsed>`: the text, its `Lang` and its
+  `tree_sitter::Tree`, which only `Parsed::new` makes, so a tree is
+  always of the text beside it).
+- `outline`: what a code file declares (`Arc<Outline>`: its language,
+  entries, imports, and test entries for a test file), uncapped: each
+  view applies its own cap and detail.
+- `text_outlines`: rendered outline strings (`Arc<str>`), by the most
+  lines each lists. `text_outline` hands that cap to the function that
+  renders the outline, so an outline is found only under the cap that
+  shaped it.
 
-Entries are computed lazily via `text_outline`, `parsed` and `outline`.
-All three use the entry-API to avoid TOCTOU races, and none calls back
-into the cache while it holds an entry. A changed `mtime`, or for a
-code outline a changed text, replaces the file's entry in place.
+**An entry answers only for the text it was made from.** Every method
+takes the text its caller holds and compares fingerprints
+(`fingerprint.rs`: the length, and a 64-bit hash whose keys are drawn
+afresh for each cache). Another text replaces the entry, so nothing made
+of two texts is ever held for one file. A file's modification time is no
+part of it: `cp -p`, `rsync -t` and `tar -x` change a file and set its
+time back. `src/mcp/session_tests.rs` rewrites a project that way and
+holds every tool that reads to the answer of a fresh server.
 
-Reads fill the cache with the outlines of code, Markdown and data
-files; only search fills the tree table. The
+The cache reads no file. A read holds its text already; search reads the
+file of each hit it shows, which costs about 2 ms for 100 hits.
+
+An entry stays locked while a part of it is made, so callers that ask for
+one cold file at once share one parse, and what makes the part must not
+call back into the cache.
+
+Reads fill the cache with the outlines of code, Markdown and data files,
+and with the tree of a code file whose imports they hint at. The
 first-and-last-lines view of a log, CSV or unknown file is not cached:
 a read streams the whole file to count its lines either way, and
 collects the view in the same pass. `tilth_search` fills it with the tree
@@ -1790,13 +1800,14 @@ does; a dropped file is parsed again on its next use. The doc comments
 on the two constants give the measurements behind them.
 
 The ceiling on `parsed` (`tilth_core::program::source::MAX_FILE_SIZE`,
-500 KB) keeps tree-sitter parses from blowing up memory on generated
-TypeScript bundles or vendored single-file libraries. Above the cap,
-`parsed` returns `None` and callers fall back to text-based
-heuristics. The walkers of symbol search, callers, grok and deps skip
-files over the same limit; a skipped file that contains what the walk
-looked for is named with the result (``> 1 file over 500 KB contains
-`run` and was not searched: …``). An answer that found nothing (no
+500 KB) keeps the trees of generated TypeScript bundles or vendored
+single-file libraries out of memory: `parsed` parses a larger text and
+does not keep the tree. Search asks for no parse of a file above the cap,
+and shows only the line of a hit in one. The walkers of symbol search,
+callers, grok and deps skip files over the same limit; a skipped file
+that contains what the walk looked for is named with the result
+(``> 1 file over 500 KB contains `run` and was not searched: …``). An
+answer that found nothing (no
 match, no call site, no dependent, no caller of a grok) puts that note
 right under its header, and a grok whose target only such files hold
 fails with `Error::NotSearched`, which carries them. The check (`file_mentions`) looks for
@@ -1888,6 +1899,11 @@ hid every name after it, and with them real call sites (#467).
 This is actively used in the relational-query paths (it's why
 `tilth_search kind:callers` doesn't take O(N files) tree-sitter parses
 on every query).
+
+A filter answers only for the text it was built from, by the same
+fingerprint as `OutlineCache`. The walk has read the file by then, so a
+warm check costs one hash of its text, whatever the number of names asked
+about.
 
 The filters stay within a memory budget, `CACHE_BUDGET_BYTES`, sized
 to hold a callers walk over the cargo registry source (its doc gives the
