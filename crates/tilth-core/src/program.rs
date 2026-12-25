@@ -41,7 +41,7 @@ pub mod lines {
     pub use crate::lines::{line_of, lines_between, lines_of, lines_through};
 }
 pub mod manifests {
-    pub use crate::manifests::{cargo_members, npm_members};
+    pub use crate::manifests::{cargo_members, go_module_path, npm_members};
 }
 pub mod outline {
     pub use crate::outline::{
