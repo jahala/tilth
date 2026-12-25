@@ -252,7 +252,7 @@ fn is_assigned(node: Node) -> bool {
 /// [`find_callers_batch`](crate::find_callers_batch) does, each with where the
 /// imports of its file lead it. What that rules out is known when the walk
 /// ends, so `per_file` keeps the sites of each lead apart until it can ask
-/// [`Leads::lead_away`].
+/// `Leads::lead_away`.
 ///
 /// `per_file` also receives, from the same parse, the types that define each
 /// of `sought.owners_of` in the file, as (name, owner) pairs: the owners a
@@ -390,6 +390,10 @@ fn is_in(inner: &Range<usize>, outer: &Range<usize>) -> bool {
     outer.start <= inner.start && inner.end <= outer.end
 }
 
+/// A path of names in a file: where the scope starts whose import binds the
+/// first, whether `::` parts them, and the names.
+type Written<'t> = (usize, bool, Vec<&'t str>);
+
 /// A file that names what is sought, read for where its imports lead.
 struct CallingFile<'a, 't> {
     path: &'t Path,
@@ -397,9 +401,7 @@ struct CallingFile<'a, 't> {
     project: &'a Project<'a>,
     imports: OnceCell<Vec<Statement>>,
     user: OnceCell<User<'t>>,
-    /// Where each path of names leads, parted by `::` or not, by where the
-    /// scope starts whose import binds its first.
-    leads: RefCell<HashMap<(usize, bool, Vec<&'t str>), Option<Lead>>>,
+    leads: RefCell<HashMap<Written<'t>, Option<Lead>>>,
     /// The answers of `is_bound_again`.
     bound_again: RefCell<HashMap<(String, bool), bool>>,
 }
