@@ -892,12 +892,13 @@ mod tests {
     #[test]
     fn a_folder_that_cannot_be_made_is_named() {
         let (_tmp, root) = checkout();
-        let mut blocked = vec!["c.txt"];
         #[cfg(unix)]
-        {
-            std::os::unix::fs::symlink("nowhere", root.join("link")).unwrap();
-            blocked.push("link");
-        }
+        std::os::unix::fs::symlink("nowhere", root.join("link")).unwrap();
+        let blocked: &[&str] = if cfg!(unix) {
+            &["c.txt", "link"]
+        } else {
+            &["c.txt"]
+        };
         for folder in blocked {
             let [_, overwrite, append] = each_mode(Path::new(""), format!("{folder}/x.txt"));
             let why = format!(

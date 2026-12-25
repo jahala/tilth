@@ -259,8 +259,8 @@ mod tests {
     }
 
     /// A relative scope is placed by an absolute `root` or refused, as in
-    /// every tool that only reads. With a patch or a file pair it names a path the diff
-    /// holds, and no folder has to place it.
+    /// every tool that only reads. With a patch or a file pair it names a
+    /// path the diff holds, and no folder has to place it.
     #[test]
     fn tool_diff_relative_scope_without_root_is_refused() {
         let repo = repo_with_uncommitted_fn("marker");
