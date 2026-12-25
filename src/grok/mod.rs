@@ -2648,6 +2648,25 @@ pub fn multi(x: u32) -> u32 {
         );
     }
 
+    /// Beside its one callee in the project it calls another, so it does more
+    /// than hand its work on.
+    #[test]
+    fn thinwrap_external_callee_does_not_expand() {
+        let tmp = tempfile::tempdir().unwrap();
+        let lib = "fn a() -> u32 { 1 }\n\nfn b() -> u32 {\n    elsewhere();\n    a()\n}\n";
+        write_fixture(tmp.path(), "src/lib.rs", lib);
+        let result = gather(
+            "b",
+            Walk::new(tmp.path(), WalkConfig::default()),
+            &BloomFilterCache::default(),
+            GrokCaps::default(),
+            &Config::default(),
+        )
+        .unwrap();
+        assert_eq!(result.callees_external, ["elsewhere"]);
+        assert!(result.delegate_body.is_none());
+    }
+
     /// No recursion: a wrapper whose single callee is itself a thin wrapper
     /// must only expand ONE level — the immediate callee, not its callee too.
     #[test]

@@ -2812,6 +2812,43 @@ impl Runner {
         }
     }
 
+    #[test]
+    fn an_export_on_a_line_of_its_own_is_in_the_range() {
+        let code = "export default\nfunction load() {}\n";
+        let grammar = outline_language(Lang::TypeScript).expect("a grammar");
+        let defs = ts_defs(
+            Path::new("a.ts"),
+            "load",
+            &grammar,
+            Lang::TypeScript,
+            code,
+            2,
+            SystemTime::now(),
+        );
+        assert_eq!((defs[0].line, defs[0].range()), (2, Some((1, 2))));
+    }
+
+    /// `a::Store` asks for the trait that `a` holds; the types that implement
+    /// a trait are an answer to its bare name.
+    #[test]
+    fn only_a_bare_query_finds_implementations() {
+        let code = "mod a {\n    pub trait Store {}\n}\nuse a::Store;\nimpl Store for u8 {}\n";
+        let grammar = outline_language(Lang::Rust).expect("a grammar");
+        for (query, lines) in [("Store", &[2, 5][..]), ("a::Store", &[2])] {
+            let hits = ts_defs(
+                Path::new("a.rs"),
+                query,
+                &grammar,
+                Lang::Rust,
+                code,
+                5,
+                SystemTime::now(),
+            );
+            let found: Vec<u32> = hits.iter().map(|hit| hit.line).collect();
+            assert_eq!(found, lines, "{query}");
+        }
+    }
+
     /// Python's file root is a `module`, which is also a type kind. The root
     /// is not a type: a function inside a method is a local, as it is in
     /// TypeScript, and a function inside a top-level function is found.
