@@ -11,20 +11,20 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
-use tilth_core::program::callees::{resolve_callees, ResolvedCallee};
-use tilth_core::program::callers::{find_callers, Lead, Sought};
+use tilth_core::program::callees::{ResolvedCallee, resolve_callees};
+use tilth_core::program::callers::{Lead, Sought, find_callers};
 use tilth_core::program::lang::outline_language;
 use tilth_core::program::scope::decorated_definition_line;
 use tilth_core::program::spec::OutlineWords;
 use tilth_core::program::table::spec;
 use tilth_core::program::{canonical, scope, shown};
 use tilth_core::{
-    detect_file_type, is_test_file, outline_entries, BloomFilterCache, Caller, CallerMatch,
-    FileType, Lang, OutlineEntry, OutlineKind, Parsed, Walk, WalkConfig,
+    BloomFilterCache, Caller, CallerMatch, FileType, Lang, OutlineEntry, OutlineKind, Parsed, Walk,
+    WalkConfig, detect_file_type, is_test_file, outline_entries,
 };
 
 use crate::config::Config;
-use crate::error::{path_error, Error, QueryFault};
+use crate::error::{Error, QueryFault, path_error};
 use crate::scope::{Fallback, Scope};
 use crate::types::UnreadSide;
 
@@ -116,13 +116,12 @@ fn parse_target_spec(s: &str) -> TargetSpec {
         if !right.is_empty()
             && right.bytes().all(|b| b.is_ascii_digit())
             && (left.contains('/') || left.contains('.'))
+            && let Ok(line) = right.parse::<u32>()
         {
-            if let Ok(line) = right.parse::<u32>() {
-                return TargetSpec::PathLine {
-                    path: PathBuf::from(left),
-                    line,
-                };
-            }
+            return TargetSpec::PathLine {
+                path: PathBuf::from(left),
+                line,
+            };
         }
     }
     TargetSpec::Symbol(s.to_string())
@@ -930,8 +929,8 @@ mod tests {
     use crate::format::{calls_by_name_note, elsewhere_note};
     use std::fmt::Write as _;
     use std::io::Write;
-    use tilth_core::program::fixtures::UNREAD_THEIRS_FIXTURE;
     use tilth_core::WalkConfig;
+    use tilth_core::program::fixtures::UNREAD_THEIRS_FIXTURE;
 
     /// `answer`, found in `dir`, printed whole.
     fn whole(answer: &Answer, dir: &Path) -> String {
@@ -2528,7 +2527,9 @@ fn h() {}
             })
         };
         let body = lines("        int ", ";");
-        let java = format!("class Svc {{\n    @Override\n    public String run() {{\n{body}        return \"x\";\n    }}\n}}\n");
+        let java = format!(
+            "class Svc {{\n    @Override\n    public String run() {{\n{body}        return \"x\";\n    }}\n}}\n"
+        );
         let py_body = lines("    ", "");
         let py = format!("@app.get(\"/r\")\ndef route():\n{py_body}    return 1\n");
         let c_body = lines("  int ", ";");

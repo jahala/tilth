@@ -279,10 +279,8 @@ fn member_named<'t>(member: Node<'t>, name: &[u8], source: &[u8]) -> Option<(Nod
             let body = member.child_by_field_name("body")?;
             member_named(body, name, source).or_else(|| {
                 let mut cursor = body.walk();
-                let found = body
-                    .named_children(&mut cursor)
-                    .find_map(|m| member_named(m, name, source));
-                found
+                body.named_children(&mut cursor)
+                    .find_map(|m| member_named(m, name, source))
             })
         }
         _ => None,
@@ -294,8 +292,7 @@ fn member_named<'t>(member: Node<'t>, name: &[u8], source: &[u8]) -> Option<(Nod
 /// `implicit`), or a list of type parameters.
 fn takes_no_arguments(def: Node) -> bool {
     let mut cursor = def.walk();
-    let no_arguments = def
-        .children_by_field_name("parameters", &mut cursor)
+    def.children_by_field_name("parameters", &mut cursor)
         .all(|list| {
             let mut tokens = list.walk();
             list.kind() == "type_parameters"
@@ -303,8 +300,7 @@ fn takes_no_arguments(def: Node) -> bool {
                 || list
                     .children(&mut tokens)
                     .any(|t| matches!(t.kind(), "using" | "implicit"))
-        });
-    no_arguments
+        })
 }
 
 /// The identifier in a parameter list that names a parameter `name`: a
@@ -316,14 +312,13 @@ fn parameter_named<'t>(list: Node<'t>, name: &[u8], source: &[u8]) -> Option<Nod
         return Some(list).filter(is_name);
     }
     let mut cursor = list.walk();
-    let found = list.named_children(&mut cursor).find_map(|param| {
+    list.named_children(&mut cursor).find_map(|param| {
         if param.kind() == "identifier" {
             Some(param).filter(is_name)
         } else {
             param.child_by_field_name("name").filter(is_name)
         }
-    });
-    found
+    })
 }
 
 /// The variable a pattern binds as `name`, if it binds one: a plain
@@ -338,10 +333,9 @@ fn pattern_binding<'t>(pattern: Node<'t>, name: &[u8], source: &[u8]) -> Option<
         }),
         kind if kind.ends_with("_pattern") => {
             let mut cursor = pattern.walk();
-            let found = pattern
+            pattern
                 .named_children(&mut cursor)
-                .find_map(|part| pattern_binding(part, name, source));
-            found
+                .find_map(|part| pattern_binding(part, name, source))
         }
         _ => None,
     }
@@ -351,7 +345,7 @@ fn pattern_binding<'t>(pattern: Node<'t>, name: &[u8], source: &[u8]) -> Option<
 /// generator's `<-` or a definition's `=`. A guard (`if ...`) binds nothing.
 fn generator_binding<'t>(enumerators: Node<'t>, name: &[u8], source: &[u8]) -> Option<Node<'t>> {
     let mut cursor = enumerators.walk();
-    let found = enumerators
+    enumerators
         .named_children(&mut cursor)
         .filter(|e| e.kind() == "enumerator")
         .find_map(|enumerator| {
@@ -363,8 +357,7 @@ fn generator_binding<'t>(enumerators: Node<'t>, name: &[u8], source: &[u8]) -> O
                 .then(|| enumerator.named_child(0))
                 .flatten()
                 .and_then(|pattern| pattern_binding(pattern, name, source))
-        });
-    found
+        })
 }
 
 const SIBLING_QUERY: &str = concat!(

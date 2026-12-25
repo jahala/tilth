@@ -12,20 +12,20 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 
-use crate::error::{edit_distance, path_error, Error, SectionFault};
+use crate::error::{Error, SectionFault, edit_distance, path_error};
 use crate::format;
-use crate::types::{estimate_tokens, ViewMode};
+use crate::types::{ViewMode, estimate_tokens};
 use ends::EndsCollector;
 use outline::FileOutline;
 use tilth_core::program::cache::OutlineCache;
 use tilth_core::program::lang::refine_lang;
 use tilth_core::program::outline::{heading_level, heading_text, parse_markdown};
 use tilth_core::program::source::{
-    is_binary, read_chunks, strip_bom, strip_bom_bytes, OpenFile, STREAM_CHUNK,
+    OpenFile, STREAM_CHUNK, is_binary, read_chunks, strip_bom, strip_bom_bytes,
 };
 use tilth_core::program::{detection, shown};
 use tilth_core::{
-    detect_file_type, detect_file_type_with_content, resolve_units, FileType, Parsed, Unit,
+    FileType, Parsed, Unit, detect_file_type, detect_file_type_with_content, resolve_units,
 };
 
 pub(crate) const TOKEN_THRESHOLD: u64 = 6_000;
@@ -1219,9 +1219,9 @@ pub(crate) mod tests {
     use super::*;
     use print::empty_view;
     use std::fmt::Write as _;
+    use tilth_core::Lang;
     use tilth_core::program::fixtures::UNREAD_THEIRS_FIXTURE;
     use tilth_core::program::table::spec;
-    use tilth_core::Lang;
 
     /// `path` read whole in `view` within `budget`, through the request
     /// both doors build, with no hint.

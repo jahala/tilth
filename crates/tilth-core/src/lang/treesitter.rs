@@ -1,7 +1,7 @@
 //! Shared tree-sitter utilities used by symbol search and caller search.
 
-use std::collections::hash_map::Entry;
 use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 use std::sync::{LazyLock, Mutex};
 
 /// Nodes that wrap a declaration to add a modifier: `export`, Python
@@ -194,15 +194,16 @@ pub fn declared_name(mut node: tree_sitter::Node) -> tree_sitter::Node {
 /// (`operator bool() const`) carries its parameter list as a declarator of its
 /// own; its name is the text before that declarator.
 fn name_text(node: tree_sitter::Node, lines: &[&str]) -> String {
-    if node.kind() == "operator_cast" {
-        if let Some(params) = node.child_by_field_name("declarator") {
-            let start = node.start_position();
-            let end = params.start_position();
-            if start.row == end.row && start.row < lines.len() {
-                if let Some(text) = lines[start.row].get(start.column..end.column) {
-                    return text.trim_end().to_string();
-                }
-            }
+    if node.kind() == "operator_cast"
+        && let Some(params) = node.child_by_field_name("declarator")
+    {
+        let start = node.start_position();
+        let end = params.start_position();
+        if start.row == end.row
+            && start.row < lines.len()
+            && let Some(text) = lines[start.row].get(start.column..end.column)
+        {
+            return text.trim_end().to_string();
         }
     }
     node_text_simple(node, lines, NodeTextMode::Full)
@@ -308,16 +309,14 @@ fn imports(node: tree_sitter::Node, lines: &[&str], name: &str) -> bool {
         _ => return false,
     };
     let mut cursor = node.walk();
-    let bound = node
-        .children_by_field_name("name", &mut cursor)
+    node.children_by_field_name("name", &mut cursor)
         .filter_map(|imported| match imported.kind() {
             "aliased_import" => imported.child_by_field_name("alias"),
             "dotted_name" if from => Some(imported),
             "dotted_name" => imported.named_child(0),
             _ => None,
         })
-        .any(|n| node_text_simple(n, lines, NodeTextMode::Full) == name);
-    bound
+        .any(|n| node_text_simple(n, lines, NodeTextMode::Full) == name)
 }
 
 /// Extract the name defined by a tree-sitter definition node.
@@ -350,12 +349,12 @@ pub fn extract_definition_name(node: tree_sitter::Node, lines: &[&str]) -> Optio
     if node.kind() == "lexical_declaration" || node.kind() == "variable_declaration" {
         let mut cursor = node.walk();
         for child in node.children(&mut cursor) {
-            if child.kind() == "variable_declarator" {
-                if let Some(name_node) = child.child_by_field_name("name") {
-                    let text = node_text_simple(name_node, lines, NodeTextMode::Full);
-                    if !text.is_empty() {
-                        return Some(text);
-                    }
+            if child.kind() == "variable_declarator"
+                && let Some(name_node) = child.child_by_field_name("name")
+            {
+                let text = node_text_simple(name_node, lines, NodeTextMode::Full);
+                if !text.is_empty() {
+                    return Some(text);
                 }
             }
         }
@@ -363,10 +362,10 @@ pub fn extract_definition_name(node: tree_sitter::Node, lines: &[&str]) -> Optio
 
     // A Scala `val x = 1` binds a pattern; only a plain identifier names one
     // symbol (`val (a, b) = ...` binds a tuple).
-    if let Some(pattern) = node.child_by_field_name("pattern") {
-        if pattern.kind() == "identifier" {
-            return Some(node_text_simple(pattern, lines, NodeTextMode::Full));
-        }
+    if let Some(pattern) = node.child_by_field_name("pattern")
+        && pattern.kind() == "identifier"
+    {
+        return Some(node_text_simple(pattern, lines, NodeTextMode::Full));
     }
 
     // A Kotlin `property_declaration` and a PHP `const_declaration` or
@@ -401,8 +400,7 @@ pub(crate) fn is_bodiless(node: tree_sitter::Node) -> bool {
 /// Whether `node` holds a node or a token of `kind`.
 pub(crate) fn has_child(node: tree_sitter::Node, kind: &str) -> bool {
     let mut cursor = node.walk();
-    let found = node.children(&mut cursor).any(|c| c.kind() == kind);
-    found
+    node.children(&mut cursor).any(|c| c.kind() == kind)
 }
 
 /// Controls how [`node_text_simple`] renders a node that spans multiple lines.
@@ -531,8 +529,7 @@ mod tests {
 
     #[test]
     fn node_text_mode_controls_multiline_truncation() {
-        let first_line =
-            "pub fn very_long_function_name_with_enough_characters_to_force_truncation_for_outline_test() {";
+        let first_line = "pub fn very_long_function_name_with_enough_characters_to_force_truncation_for_outline_test() {";
         let source = format!("{first_line}\n}}\n");
         let lines: Vec<&str> = source.lines().collect();
         let parsed = Parsed::new(source.clone(), Lang::Rust).expect("rust source should parse");
@@ -551,7 +548,7 @@ mod tests {
         );
     }
     use crate::lang::outline_language;
-    use crate::parsed::{parse, Parsed};
+    use crate::parsed::{Parsed, parse};
     use crate::types::Lang;
 
     /// Depth-first search for the first descendant node of the given kind.

@@ -4,8 +4,8 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::answer::{
     CallSites, CallerBody, CallerPart, Callers, Capped, Fence, FenceLine, Impact, Reached, Site,
@@ -14,9 +14,9 @@ use super::answer::{
 use crate::error::Error;
 use crate::search::locations::{self, Found};
 use crate::search::symbol::word_matcher;
-use crate::search::{print, Query, ShownBody};
+use crate::search::{Query, ShownBody, print};
 use crate::types::FileMatches;
-use tilth_core::program::callers::{find_callers, Lead, Sought};
+use tilth_core::program::callers::{Lead, Sought, find_callers};
 use tilth_core::program::scope;
 use tilth_core::{BloomFilterCache, Caller, CallerMatch, SymbolPath, Walk};
 
@@ -559,10 +559,10 @@ mod tests {
     use super::*;
     use crate::budget::DEFAULT_BUDGET;
     use crate::format::{calls_by_name_note, elsewhere_note};
-    use crate::search::{window, Door, Find, Names};
+    use crate::search::{Door, Find, Names, window};
     use std::fmt::Write as _;
-    use tilth_core::program::cache::OutlineCache;
     use tilth_core::WalkConfig;
+    use tilth_core::program::cache::OutlineCache;
 
     /// The callers answer for the targets `query` lists, over `walk`, the
     /// first `expand` sites with their source.
@@ -602,18 +602,22 @@ mod tests {
         let targets = ["target", "top", "absent"];
         let answer = answer(&targets, &query, &BloomFilterCache::new()).unwrap();
 
-        let [CallerPart::Sites(CallSites {
-            total,
-            sites,
-            impact: Some(impact),
-            ..
-        }), CallerPart::NoSites {
-            name: Uncalled::Seen,
-            ..
-        }, CallerPart::NoSites {
-            name: Uncalled::Absent,
-            ..
-        }] = &answer.parts[..]
+        let [
+            CallerPart::Sites(CallSites {
+                total,
+                sites,
+                impact: Some(impact),
+                ..
+            }),
+            CallerPart::NoSites {
+                name: Uncalled::Seen,
+                ..
+            },
+            CallerPart::NoSites {
+                name: Uncalled::Absent,
+                ..
+            },
+        ] = &answer.parts[..]
         else {
             panic!("parts: target with sites, top seen, absent unseen");
         };

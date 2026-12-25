@@ -3,7 +3,7 @@
 use std::fmt::Write as _;
 use std::path::Path;
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use tilth_core::program::canonical;
 use tilth_core::{BloomFilterCache, WalkConfig};
 
@@ -80,7 +80,9 @@ fn checkout(root: &Path) {
     let limit = usize::try_from(tilth_core::program::source::MAX_FILE_SIZE).unwrap();
     let big = "flush(buffer)\n".repeat(limit / 14 + 1);
     write_files(root, &[("store/big.py", big.as_bytes())]);
-    let mut settle = String::from("def opened(book):\n    return book\n\n\ndef closed(book):\n    return book\n\n\ndef settle(book):\n    total = opened(book)\n");
+    let mut settle = String::from(
+        "def opened(book):\n    return book\n\n\ndef closed(book):\n    return book\n\n\ndef settle(book):\n    total = opened(book)\n",
+    );
     for i in 0..67 {
         writeln!(settle, "    total += book[{i}]").unwrap();
     }

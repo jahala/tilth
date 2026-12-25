@@ -7,7 +7,7 @@ use crate::lang::spec::{
     CallForms, EntryRules, LangSpec, NameRule, OutlineWords, StdlibRule, StripFamily, TestRules,
 };
 use crate::lang::treesitter::{
-    declared_name, declares_function, extract_definition_name, first_line, PASS_THROUGH_KINDS,
+    PASS_THROUGH_KINDS, declared_name, declares_function, extract_definition_name, first_line,
 };
 
 /// Every plain and member name; `callee_is_call` keeps the ones a call calls.

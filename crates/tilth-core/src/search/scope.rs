@@ -11,7 +11,7 @@ use crate::cache::OutlineCache;
 use crate::lang::definitions::{Definition, Reader, Thing};
 use crate::lang::table::spec;
 use crate::lang::treesitter::{
-    node_text_simple, NodeTextMode, DECORATOR_KINDS, PASS_THROUGH_KINDS, WRAPPER_KINDS,
+    DECORATOR_KINDS, NodeTextMode, PASS_THROUGH_KINDS, WRAPPER_KINDS, node_text_simple,
 };
 use crate::parsed::Parsed;
 use crate::types::Lang;
@@ -401,12 +401,11 @@ fn definition_at<'t>(
     let mut cursor = root.walk();
     loop {
         let node = cursor.node();
-        if node.start_position().row == row {
-            if let Some((definition, _, path)) = walk_to_enclosing_definition(node, lines, lang) {
-                if path.name == name {
-                    return Some(definition);
-                }
-            }
+        if node.start_position().row == row
+            && let Some((definition, _, path)) = walk_to_enclosing_definition(node, lines, lang)
+            && path.name == name
+        {
+            return Some(definition);
         }
         // Enter a node that reaches the line; otherwise move past it.
         let reaches = node.start_position().row <= row && row <= node.end_position().row;
@@ -517,10 +516,9 @@ fn receiver_parameter(method: tree_sitter::Node) -> Option<tree_sitter::Node> {
     }
     let receiver = method.child_by_field_name("receiver")?;
     let mut cursor = receiver.walk();
-    let parameter = receiver
+    receiver
         .named_children(&mut cursor)
-        .find(|c| c.kind() == "parameter_declaration");
-    parameter
+        .find(|c| c.kind() == "parameter_declaration")
 }
 
 /// The class a C or C++ function definition names in its declarator, as
@@ -548,10 +546,8 @@ fn declarator_scope(node: tree_sitter::Node, lines: &[&str]) -> Option<String> {
         // declarator as an unnamed child, not in a `declarator` field.
         declarator = d.child_by_field_name("declarator").or_else(|| {
             let mut cursor = d.walk();
-            let inner = d
-                .named_children(&mut cursor)
-                .find(|c| c.kind().ends_with("declarator") || c.kind() == "qualified_identifier");
-            inner
+            d.named_children(&mut cursor)
+                .find(|c| c.kind().ends_with("declarator") || c.kind() == "qualified_identifier")
         });
     }
     None

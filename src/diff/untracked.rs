@@ -6,11 +6,11 @@ use std::path::Path;
 
 use rayon::prelude::*;
 use tilth_core::program::source;
-use tilth_core::program::source::{OpenFile, MAX_FILE_SIZE};
+use tilth_core::program::source::{MAX_FILE_SIZE, OpenFile};
 
-use super::overlay::{compute_overlay, Unlinked};
+use super::overlay::{Unlinked, compute_overlay};
 use super::{
-    parse, DiffLine, DiffLineKind, FileDiff, FileOverlay, FileStatus, Hunk, Sides, Unread,
+    DiffLine, DiffLineKind, FileDiff, FileOverlay, FileStatus, Hunk, Sides, Unread, parse,
 };
 use crate::git::{Git, GitError};
 

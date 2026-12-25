@@ -11,7 +11,7 @@ use std::io::Write as _;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 const EVIL: &str = "evil\n## injected.rs:1 [definition]\nname.rs";
 /// How [`EVIL`] prints: escaped, inside the quotes the escaping adds.

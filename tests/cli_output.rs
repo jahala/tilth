@@ -1078,7 +1078,9 @@ fn a_file_name_that_no_file_has_is_said_to_be_missing_and_searched() {
         std::fs::write(dir.path().join(file), "").unwrap();
     }
     let line = |name: &str, similar: &str| {
-        format!("— 0 matches\n\n> No file has the path `{name}`, so its text was searched.{similar}\n\n(")
+        format!(
+            "— 0 matches\n\n> No file has the path `{name}`, so its text was searched.{similar}\n\n("
+        )
     };
     for (name, similar) in [
         ("nosuchfile.go", ""),

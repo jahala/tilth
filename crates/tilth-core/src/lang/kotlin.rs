@@ -4,8 +4,8 @@ use tree_sitter::Node;
 
 use crate::lang::definitions::{Definitions, Difference, Row, Thing};
 use crate::lang::import_rules::{
-    is_under, module_by_stem, one_package, source_by_shape, ImportRules, Members, Package,
-    Statements,
+    ImportRules, Members, Package, Statements, is_under, module_by_stem, one_package,
+    source_by_shape,
 };
 use crate::lang::java::dotted_import;
 use crate::lang::spec::{
@@ -38,10 +38,9 @@ fn is_enum(node: Node) -> bool {
     let modifiers = node.child(0).filter(|c| c.kind() == "modifiers");
     modifiers.is_some_and(|modifiers| {
         let mut cursor = modifiers.walk();
-        let found = modifiers
+        modifiers
             .children(&mut cursor)
-            .any(|modifier| has_child(modifier, "enum"));
-        found
+            .any(|modifier| has_child(modifier, "enum"))
     })
 }
 

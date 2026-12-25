@@ -7,7 +7,7 @@ use std::fmt::Write as _;
 use std::ops::Range;
 
 use super::fit::{Count, LeftOut};
-use super::{Files, Folder, Level, Tree, MAX_FILES};
+use super::{Files, Folder, Level, MAX_FILES, Tree};
 use crate::fit::{counted, left_out};
 use crate::format::{self, fmt_tokens, noun, rel};
 use crate::types::estimate_tokens;
@@ -199,7 +199,7 @@ mod tests {
         reason = "by design: the test reads the source it checks"
     )]
     fn the_printers_read_nothing() {
-        use crate::search::print::tests::{identifiers, READS};
+        use crate::search::print::tests::{READS, identifiers};
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/list/print.rs");
         let source = std::fs::read_to_string(path).unwrap();
         let names = identifiers(&source[..source.find("#[cfg(test)]").unwrap()]);

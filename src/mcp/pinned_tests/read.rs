@@ -9,9 +9,9 @@ use tilth_core::program::cache::OutlineCache;
 use tilth_core::program::{canonical, shown};
 use tilth_core::{Walk, WalkConfig};
 
-use super::{assert_pinned, tool, tool_answer, write_files, Pin};
-use crate::search::spec_tests::{cli, Query, Tree};
+use super::{Pin, assert_pinned, tool, tool_answer, write_files};
 use crate::search::Kind;
+use crate::search::spec_tests::{Query, Tree, cli};
 
 /// Every pinned `tilth_read` call.
 fn pins() -> Vec<Pin> {

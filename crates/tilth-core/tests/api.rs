@@ -9,12 +9,12 @@ use std::fs;
 use std::path::Path;
 
 use tilth_core::{
+    Binding, BloomFilterCache, Call, Caller, CallerMatch, CallerWalk, Cancel, Dependent,
+    DepsResult, FileType, Import, Lang, Link, LocalDep, ModDecl, Outline, OutlineEntry,
+    OutlineKind, Parsed, SymbolPath, TestEntry, TestKind, TilthError, Unit, Walk, WalkConfig,
     analyze_deps, detect_file_type, detect_file_type_with_content, extract_imports,
     find_callers_batch, is_external, is_test_file, outline_entries, resolve_related_files,
-    resolve_units, rust_mod_declarations, test_entries, Binding, BloomFilterCache, Call, Caller,
-    CallerMatch, CallerWalk, Cancel, Dependent, DepsResult, FileType, Import, Lang, Link, LocalDep,
-    ModDecl, Outline, OutlineEntry, OutlineKind, Parsed, SymbolPath, TestEntry, TestKind,
-    TilthError, Unit, Walk, WalkConfig,
+    resolve_units, rust_mod_declarations, test_entries,
 };
 
 struct Sample {

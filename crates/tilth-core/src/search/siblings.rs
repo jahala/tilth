@@ -82,10 +82,10 @@ fn references(parsed: &Parsed, (start, end): (u32, u32)) -> Vec<String> {
         }
         for cap in m.captures().iter().filter(|c| c.index == ref_idx) {
             let line = cap.node.start_position().row as u32 + 1;
-            if (start..=end).contains(&line) {
-                if let Ok(text) = cap.node.utf8_text(bytes) {
-                    names.push(text.to_owned());
-                }
+            if (start..=end).contains(&line)
+                && let Ok(text) = cap.node.utf8_text(bytes)
+            {
+                names.push(text.to_owned());
             }
         }
     }

@@ -15,7 +15,7 @@ use tilth_core::program::manifests::{cargo_members, npm_members};
 use tilth_core::program::shown;
 use tilth_core::program::table::spec;
 use tilth_core::program::walk::{base_walk_builder, narrow};
-use tilth_core::{detect_file_type, FileType, Lang, WalkConfig};
+use tilth_core::{FileType, Lang, WalkConfig, detect_file_type};
 
 /// How many directories the `dirs:` line lists before it counts the rest.
 const DIRS_SHOWN: usize = 10;
@@ -255,11 +255,11 @@ fn fingerprint_inner(root: &Path, walk: WalkConfig, cap: usize, deadline: Deadli
 
     // The manifest: the file found, and what it holds when it can be read.
     let manifest = kept(&mut cut, Part::Manifest, manifest);
-    if let Some((_, Ok(info))) = &manifest {
-        if !info.deps.is_empty() {
-            let dep_str = format::capped_list(info.deps.iter(), DEPS_SHOWN);
-            lines.push(format!("  deps: {dep_str}"));
-        }
+    if let Some((_, Ok(info))) = &manifest
+        && !info.deps.is_empty()
+    {
+        let dep_str = format::capped_list(info.deps.iter(), DEPS_SHOWN);
+        lines.push(format!("  deps: {dep_str}"));
     }
 
     // Git context and test style, in that order.
@@ -775,12 +775,12 @@ fn parse_go_mod(content: &str) -> ManifestInfo {
         }
         if in_require {
             // e.g. "github.com/gin-gonic/gin v1.9.0"
-            if let Some(dep) = trimmed.split_whitespace().next() {
-                if !dep.starts_with("//") {
-                    // Use short name (last segment of module path)
-                    let short = dep.rsplit('/').next().unwrap_or(dep);
-                    deps.push(short.to_string());
-                }
+            if let Some(dep) = trimmed.split_whitespace().next()
+                && !dep.starts_with("//")
+            {
+                // Use short name (last segment of module path)
+                let short = dep.rsplit('/').next().unwrap_or(dep);
+                deps.push(short.to_string());
             }
         }
     }

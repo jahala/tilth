@@ -5,11 +5,11 @@
 use std::path::Path;
 
 use super::outline::lists_entries;
-use super::{answered, default_view, read_text, Body, FileAnswer, Whole};
+use super::{Body, FileAnswer, Whole, answered, default_view, read_text};
 use crate::error::Error;
 use tilth_core::program::cache::OutlineCache;
 use tilth_core::program::source::strip_bom;
-use tilth_core::{detect_file_type, FileType};
+use tilth_core::{FileType, detect_file_type};
 
 /// A code file's text and what it declares, for its signature view; its text
 /// alone where that is nothing but imports.
@@ -69,8 +69,8 @@ pub(super) fn stripped(path: &Path, cache: &OutlineCache) -> Result<FileAnswer, 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::read::tests::read_whole;
     use crate::read::View;
+    use crate::read::tests::read_whole;
 
     /// A view as a read with no budget prints it.
     fn read_signature_file(path: &Path, cache: &OutlineCache) -> Result<String, Error> {

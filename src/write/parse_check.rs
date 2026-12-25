@@ -14,7 +14,7 @@ use std::collections::HashMap;
 use std::path::Path;
 
 use tilth_core::program::lang::outline_language;
-use tilth_core::{detect_file_type_with_content, FileType};
+use tilth_core::{FileType, detect_file_type_with_content};
 
 /// Maximum number of new errors listed before truncating to a count summary.
 const MAX_LISTED: usize = 10;
@@ -156,11 +156,11 @@ fn multiset_subtract(pre: &[ParseError], post: Vec<ParseError>) -> Vec<ParseErro
     let mut new_errors = Vec::new();
     for e in post {
         let key = (e.kind, e.detail.clone());
-        if let Some(count) = remaining.get_mut(&key) {
-            if *count > 0 {
-                *count -= 1;
-                continue;
-            }
+        if let Some(count) = remaining.get_mut(&key)
+            && *count > 0
+        {
+            *count -= 1;
+            continue;
         }
         new_errors.push(e);
     }
@@ -200,10 +200,11 @@ mod tests {
         let after = "fn a() { 1 \n"; // missing closing brace
         let r = check(&rust("brace"), before, after).expect("should report");
         assert!(!r.new_errors.is_empty(), "expected new errors");
-        assert!(r
-            .new_errors
-            .iter()
-            .any(|e| matches!(e.kind, ErrorKind::Error | ErrorKind::Missing)),);
+        assert!(
+            r.new_errors
+                .iter()
+                .any(|e| matches!(e.kind, ErrorKind::Error | ErrorKind::Missing)),
+        );
     }
 
     #[test]

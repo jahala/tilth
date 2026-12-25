@@ -496,10 +496,12 @@ new file mode 100644
         assert_eq!(diffs.len(), 1);
         let f = &diffs[0];
         assert_eq!(f.status, FileStatus::Added);
-        assert!(f.hunks[0]
-            .lines
-            .iter()
-            .all(|l| l.kind == DiffLineKind::Added));
+        assert!(
+            f.hunks[0]
+                .lines
+                .iter()
+                .all(|l| l.kind == DiffLineKind::Added)
+        );
     }
 
     // ── 3. Deleted file ───────────────────────────────────────────────────────
@@ -518,10 +520,12 @@ deleted file mode 100644
         assert_eq!(diffs.len(), 1);
         let f = &diffs[0];
         assert_eq!(f.status, FileStatus::Deleted);
-        assert!(f.hunks[0]
-            .lines
-            .iter()
-            .all(|l| l.kind == DiffLineKind::Removed));
+        assert!(
+            f.hunks[0]
+                .lines
+                .iter()
+                .all(|l| l.kind == DiffLineKind::Removed)
+        );
     }
 
     // ── 4. Renamed file ───────────────────────────────────────────────────────
@@ -557,22 +561,42 @@ rename to new_name.rs
             new: 0o100_755,
         };
         for (headers, status, mode, is_binary) in [
-            ("new file mode 100644\nindex 0000000..e69de29\n", Added, None, false),
-            ("deleted file mode 100644\nindex e69de29..0000000\n", Deleted, None, false),
+            (
+                "new file mode 100644\nindex 0000000..e69de29\n",
+                Added,
+                None,
+                false,
+            ),
+            (
+                "deleted file mode 100644\nindex e69de29..0000000\n",
+                Deleted,
+                None,
+                false,
+            ),
             (
                 "new file mode 100644\nindex 0000000..1b\nBinary files /dev/null and b/f differ\n",
                 Added,
                 None,
                 true,
             ),
-            ("old mode 100644\nnew mode 100755\n", Modified, Some(runs), false),
+            (
+                "old mode 100644\nnew mode 100755\n",
+                Modified,
+                Some(runs),
+                false,
+            ),
             (
                 "old mode 100644\nnew mode 100755\nsimilarity index 100%\nrename from e\nrename to f\n",
                 Renamed,
                 Some(runs),
                 false,
             ),
-            ("similarity index 100%\ncopy from e\ncopy to f\n", Copied, None, false),
+            (
+                "similarity index 100%\ncopy from e\ncopy to f\n",
+                Copied,
+                None,
+                false,
+            ),
             (
                 "index 1b..2c 100644\nGIT binary patch\nliteral 4\nLcmZQzWMT#Y01f~L\n\nliteral 0\nHcmV?d00001\n\n",
                 Modified,
@@ -1041,43 +1065,57 @@ diff --git a/k.rs b/k.rs
             let in_dir = |dir: &str| [dir.as_bytes(), name].concat();
             let forms = [
                 (
-                    format!("diff --git \"a/{quoted}\" \"b/{quoted}\"\n--- \"a/{quoted}\"\n+++ \"b/{quoted}\"\n{hunk}"),
+                    format!(
+                        "diff --git \"a/{quoted}\" \"b/{quoted}\"\n--- \"a/{quoted}\"\n+++ \"b/{quoted}\"\n{hunk}"
+                    ),
                     name.to_vec(),
                     None,
                     FileStatus::Modified,
                 ),
                 (
-                    format!("diff --git \"a/{quoted}\" \"b/{quoted}\"\nnew file mode 100644\n--- /dev/null\n+++ \"b/{quoted}\"\n@@ -0,0 +1 @@\n+fn b() {{}}\n"),
+                    format!(
+                        "diff --git \"a/{quoted}\" \"b/{quoted}\"\nnew file mode 100644\n--- /dev/null\n+++ \"b/{quoted}\"\n@@ -0,0 +1 @@\n+fn b() {{}}\n"
+                    ),
                     name.to_vec(),
                     None,
                     FileStatus::Added,
                 ),
                 (
-                    format!("diff --git a/old.rs \"b/{quoted}\"\nsimilarity index 100%\nrename from old.rs\nrename to \"{quoted}\"\n"),
+                    format!(
+                        "diff --git a/old.rs \"b/{quoted}\"\nsimilarity index 100%\nrename from old.rs\nrename to \"{quoted}\"\n"
+                    ),
                     name.to_vec(),
                     Some(b"old.rs".to_vec()),
                     FileStatus::Renamed,
                 ),
                 (
-                    format!("diff --git \"a/{quoted}\" b/new.rs\nsimilarity index 100%\nrename from \"{quoted}\"\nrename to new.rs\n"),
+                    format!(
+                        "diff --git \"a/{quoted}\" b/new.rs\nsimilarity index 100%\nrename from \"{quoted}\"\nrename to new.rs\n"
+                    ),
                     b"new.rs".to_vec(),
                     Some(name.to_vec()),
                     FileStatus::Renamed,
                 ),
                 (
-                    format!("diff --git \"a/d1/{quoted}\" \"b/d2/{quoted}\"\n--- \"a/d1/{quoted}\"\n+++ \"b/d2/{quoted}\"\n{hunk}"),
+                    format!(
+                        "diff --git \"a/d1/{quoted}\" \"b/d2/{quoted}\"\n--- \"a/d1/{quoted}\"\n+++ \"b/d2/{quoted}\"\n{hunk}"
+                    ),
                     in_dir("d2/"),
                     Some(in_dir("d1/")),
                     FileStatus::Modified,
                 ),
                 (
-                    format!("diff --git \"a/{quoted}\" \"b/{quoted}\"\nindex abc..def 100644\nBinary files \"a/{quoted}\" and \"b/{quoted}\" differ\n"),
+                    format!(
+                        "diff --git \"a/{quoted}\" \"b/{quoted}\"\nindex abc..def 100644\nBinary files \"a/{quoted}\" and \"b/{quoted}\" differ\n"
+                    ),
                     name.to_vec(),
                     None,
                     FileStatus::Modified,
                 ),
                 (
-                    format!("--- \"o/{quoted}\"\t2026-11-11 21:48:12\n+++ \"n/{quoted}\"\t2026-11-11 21:48:12\n{hunk}"),
+                    format!(
+                        "--- \"o/{quoted}\"\t2026-11-11 21:48:12\n+++ \"n/{quoted}\"\t2026-11-11 21:48:12\n{hunk}"
+                    ),
                     in_dir("n/"),
                     None,
                     FileStatus::Modified,

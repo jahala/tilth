@@ -210,10 +210,10 @@ fn include_entry(entry: &ignore::DirEntry, cancel: &Cancel) -> bool {
     if cancel.is_set() {
         return false;
     }
-    if entry.file_type().is_some_and(|ft| ft.is_dir()) {
-        if let Some(name) = entry.file_name().to_str() {
-            return !SKIP_DIRS.contains(&name);
-        }
+    if entry.file_type().is_some_and(|ft| ft.is_dir())
+        && let Some(name) = entry.file_name().to_str()
+    {
+        return !SKIP_DIRS.contains(&name);
     }
     true
 }
@@ -277,26 +277,26 @@ impl ParallelWalk {
 /// narrowed by `walk.glob`.
 pub fn walk_builder(walk: Walk<'_>) -> Result<WalkBuilder, TilthError> {
     let mut builder = base_walk_builder(walk.searched(), walk.config);
-    if let Some(pattern) = walk.glob {
-        if !pattern.is_empty() {
-            let mut overrides = ignore::overrides::OverrideBuilder::new(walk.scope);
-            overrides
-                .add(pattern)
-                .map_err(|e| TilthError::InvalidQuery {
-                    query: pattern.to_string(),
-                    reason: format!("invalid glob: {e}"),
-                })?;
-            let overrides = overrides.build().map_err(|e| TilthError::InvalidQuery {
+    if let Some(pattern) = walk.glob
+        && !pattern.is_empty()
+    {
+        let mut overrides = ignore::overrides::OverrideBuilder::new(walk.scope);
+        overrides
+            .add(pattern)
+            .map_err(|e| TilthError::InvalidQuery {
                 query: pattern.to_string(),
                 reason: format!("invalid glob: {e}"),
             })?;
-            // A filter, not the builder's overrides: an override whitelist
-            // outranks every ignore file and would bring ignored entries back.
-            narrow(&mut builder, walk.config, move |entry| {
-                let is_dir = entry.file_type().is_some_and(|ft| ft.is_dir());
-                !overrides.matched(entry.path(), is_dir).is_ignore()
-            });
-        }
+        let overrides = overrides.build().map_err(|e| TilthError::InvalidQuery {
+            query: pattern.to_string(),
+            reason: format!("invalid glob: {e}"),
+        })?;
+        // A filter, not the builder's overrides: an override whitelist
+        // outranks every ignore file and would bring ignored entries back.
+        narrow(&mut builder, walk.config, move |entry| {
+            let is_dir = entry.file_type().is_some_and(|ft| ft.is_dir());
+            !overrides.matched(entry.path(), is_dir).is_ignore()
+        });
     }
     Ok(builder)
 }
@@ -330,10 +330,10 @@ mod tests {
         w.run(|| {
             let paths = &paths;
             Box::new(move |entry| {
-                if let Ok(e) = entry {
-                    if e.file_type().is_some_and(|ft| ft.is_file()) {
-                        paths.lock().unwrap().push(e.into_path());
-                    }
+                if let Ok(e) = entry
+                    && e.file_type().is_some_and(|ft| ft.is_file())
+                {
+                    paths.lock().unwrap().push(e.into_path());
                 }
                 ignore::WalkState::Continue
             })

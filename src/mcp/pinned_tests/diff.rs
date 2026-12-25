@@ -4,12 +4,12 @@
 use std::path::Path;
 use std::time::{Duration, UNIX_EPOCH};
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use tilth_core::program::{canonical, shown};
 
 use super::{assert_pinned, pinned_text, write_files};
 use crate::config::Config;
-use crate::diff::{self, format, Ask, Source};
+use crate::diff::{self, Ask, Source, format};
 use crate::git::tests::{git, git_stderr, repo};
 use crate::mcp::tool_diff;
 use crate::scope::ServerRoot;

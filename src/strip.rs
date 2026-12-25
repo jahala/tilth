@@ -8,7 +8,7 @@ use std::path::Path;
 
 use tilth_core::program::spec::StripFamily;
 use tilth_core::program::table::spec;
-use tilth_core::{detect_file_type, FileType};
+use tilth_core::{FileType, detect_file_type};
 
 /// The comment syntax of the language `path`'s ending names, where stripping
 /// knows it. A file without an ending, such as `.bashrc`, is not stripped.

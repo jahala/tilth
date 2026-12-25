@@ -2,9 +2,9 @@ use std::fmt::{Display, Write};
 use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 
-use crate::types::{estimate_tokens, Skip, Skipped, UnreadSide, ViewMode};
-use tilth_core::program::shown;
+use crate::types::{Skip, Skipped, UnreadSide, ViewMode, estimate_tokens};
 use tilth_core::Unit;
+use tilth_core::program::shown;
 
 /// The noun that follows a count of `n`: `one` when `n` is exactly 1 and
 /// `many` otherwise, as in "0 lines", "1 line", "2 lines". In "3 of 5 lines"
@@ -14,11 +14,7 @@ pub(crate) fn noun<'a, N: Copy + PartialEq + From<u8>>(
     one: &'a str,
     many: &'a str,
 ) -> &'a str {
-    if n == N::from(1) {
-        one
-    } else {
-        many
-    }
+    if n == N::from(1) { one } else { many }
 }
 
 /// What a list of `total` items cut to its first `limit` leaves out:

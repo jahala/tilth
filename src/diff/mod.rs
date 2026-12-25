@@ -17,9 +17,9 @@ use tilth_core::{OutlineKind, Walk, WalkConfig};
 
 use rayon::prelude::*;
 
-use crate::error::{path_error, Error};
+use crate::error::{Error, path_error};
 use crate::git::{self, Git, GitError};
-use crate::scope::{is_denied, ScopeError};
+use crate::scope::{ScopeError, is_denied};
 
 pub use self::error::{DiffError, Unread};
 use self::overlay::Unlinked;
@@ -494,11 +494,11 @@ fn expand_parent_shorthand(rev: &str) -> Result<String, DiffError> {
     if let Some(commit) = rev.strip_suffix("^!") {
         return Ok(format!("{commit}^..{commit}"));
     }
-    if let Some((commit, n)) = rev.rsplit_once("^-") {
-        if n.bytes().all(|b| b.is_ascii_digit()) {
-            let n = if n.is_empty() { "1" } else { n };
-            return Ok(format!("{commit}^{n}..{commit}"));
-        }
+    if let Some((commit, n)) = rev.rsplit_once("^-")
+        && n.bytes().all(|b| b.is_ascii_digit())
+    {
+        let n = if n.is_empty() { "1" } else { n };
+        return Ok(format!("{commit}^{n}..{commit}"));
     }
     Ok(rev.to_string())
 }
@@ -692,12 +692,13 @@ fn changes(source: &Source, repo: &Path, scope: Option<&ScopeSpec>) -> Result<Ch
     let raw = run_git_diff(source, &sides, repo)?;
     let mut files = patch_overlays(&raw, &sides, repo);
     // A patch with text in it but no file header is not a clean result.
-    if let Source::Patch(path) = source {
-        if files.is_empty() && !raw.trim().is_empty() {
-            return Err(DiffError::NoFileInPatch {
-                patch: path.clone(),
-            });
-        }
+    if let Source::Patch(path) = source
+        && files.is_empty()
+        && !raw.trim().is_empty()
+    {
+        return Err(DiffError::NoFileInPatch {
+            patch: path.clone(),
+        });
     }
     let mut untracked_left_out = 0;
     if sides.new == Side::WorkingTree {
@@ -849,10 +850,10 @@ fn checkout(base: &Path, scope: Option<&str>) -> Result<(PathBuf, PathBuf), Diff
         return Ok((base.to_path_buf(), top?));
     };
     let full = lexical_normalize(&base.join(path));
-    if let Ok(t) = top {
-        if relative_to(&full, &t).is_some() {
-            return Ok((base.to_path_buf(), t));
-        }
+    if let Ok(t) = top
+        && relative_to(&full, &t).is_some()
+    {
+        return Ok((base.to_path_buf(), t));
     }
     // A scope may name a file or directory the diff removed, so its
     // repository is found from the nearest directory that still exists.
@@ -1236,12 +1237,11 @@ fn log(
     let scope = scope.as_ref();
     // A directory known before any commit is read is refused once, here,
     // whether or not the range touched it.
-    if let Some(spec) = scope {
-        if let Some(f) = &spec.function {
-            if spec.is_dir || spec.is_dir_on_disk {
-                return Err(spec.function_needs_a_file(f));
-            }
-        }
+    if let Some(spec) = scope
+        && let Some(f) = &spec.function
+        && (spec.is_dir || spec.is_dir_on_disk)
+    {
+        return Err(spec.function_needs_a_file(f));
     }
 
     // Fields end in NUL so a subject may hold any other character; the
@@ -2893,7 +2893,9 @@ diff --git a/src/main.rs b/src/main.rs
     #[test]
     fn a_type_counts_the_lines_of_its_changed_members() {
         let of = |n: u8| {
-            format!("class A {{\n  first = {n};\n  run() {{\n    return {n};\n  }}\n  last = {n};\n}}\n")
+            format!(
+                "class A {{\n  first = {n};\n  run() {{\n    return {n};\n  }}\n  last = {n};\n}}\n"
+            )
         };
         let dir = repo_with(&[("a.ts", &of(1))]);
         write_files(dir.path(), &[("a.ts", &of(2))]);
@@ -2921,12 +2923,22 @@ diff --git a/src/main.rs b/src/main.rs
     fn module() -> [Vec<String>; 6] {
         let lines = |text: &str| text.lines().map(str::to_owned).collect::<Vec<_>>();
         [
-            lines("use std::fmt;\nuse std::io;\n\nstruct Table {\n    rows: u8,\n    cells: u8,\n}\n"),
+            lines(
+                "use std::fmt;\nuse std::io;\n\nstruct Table {\n    rows: u8,\n    cells: u8,\n}\n",
+            ),
             lines("\nimpl Table {\n    // Rows.\n"),
-            lines("    fn row(&self) -> u8 {\n        let a = 0;\n        let b = 0;\n        a + b\n    }"),
+            lines(
+                "    fn row(&self) -> u8 {\n        let a = 0;\n        let b = 0;\n        a + b\n    }",
+            ),
             lines("    // Cells.\n    fn cell(&self) -> u8 {\n        1\n    }\n}\n"),
-            [stepped("run", &steps("step", 14)), stepped("last", &steps("end", 3))].concat(),
-            lines("mod tests {\n    fn checks() {\n        let c = 0;\n        let d = 0;\n    }\n}\n"),
+            [
+                stepped("run", &steps("step", 14)),
+                stepped("last", &steps("end", 3)),
+            ]
+            .concat(),
+            lines(
+                "mod tests {\n    fn checks() {\n        let c = 0;\n        let d = 0;\n    }\n}\n",
+            ),
         ]
     }
 
@@ -3598,7 +3610,10 @@ diff --git a/src/main.rs b/src/main.rs
     #[test]
     fn a_move_across_files_keeps_the_symbol_s_owner() {
         let dir = repo_with(&[
-            ("a.ts", "class A {\n  run() {\n    return 1;\n  }\n}\n\nfunction helper() {\n  return 2;\n}\n"),
+            (
+                "a.ts",
+                "class A {\n  run() {\n    return 1;\n  }\n}\n\nfunction helper() {\n  return 2;\n}\n",
+            ),
             ("b.ts", "class B {\n  stop() {\n    return 3;\n  }\n}\n"),
         ]);
         write_files(
@@ -3749,7 +3764,9 @@ diff --git a/src/main.rs b/src/main.rs
     #[test]
     fn expand_adds_the_first_changed_symbols_below_the_overview() {
         let three = |n: u8| {
-            format!("fn alpha() {{\n    {n}\n}}\n\nfn beta() {{\n    {n}\n}}\n\nfn gamma() {{\n    {n}\n}}\n")
+            format!(
+                "fn alpha() {{\n    {n}\n}}\n\nfn beta() {{\n    {n}\n}}\n\nfn gamma() {{\n    {n}\n}}\n"
+            )
         };
         let dir = repo_with(&[("src/lib.rs", &three(1))]);
         write_files(dir.path(), &[("src/lib.rs", &three(2))]);
@@ -3791,7 +3808,9 @@ diff --git a/src/main.rs b/src/main.rs
     #[test]
     fn expand_skips_a_changed_symbol_with_no_lines_of_its_own() {
         let two = |n: u8| {
-            format!("struct S;\n\nimpl S {{\n    fn a() {{\n        {n}\n    }}\n\n    fn b() {{\n        {n}\n    }}\n}}\n")
+            format!(
+                "struct S;\n\nimpl S {{\n    fn a() {{\n        {n}\n    }}\n\n    fn b() {{\n        {n}\n    }}\n}}\n"
+            )
         };
         let dir = repo_with(&[("src/lib.rs", &two(1))]);
         write_files(dir.path(), &[("src/lib.rs", &two(2))]);
@@ -4184,7 +4203,10 @@ diff --git a/src/main.rs b/src/main.rs
     #[test]
     fn the_header_counts_files_and_each_kind_of_symbol_change() {
         let before = [
-            ("a.rs", "fn edited() {\n    1\n}\n\nfn gone() {\n    let x = 5;\n    x * x\n}\n\nfn moves() {}\n"),
+            (
+                "a.rs",
+                "fn edited() {\n    1\n}\n\nfn gone() {\n    let x = 5;\n    x * x\n}\n\nfn moves() {}\n",
+            ),
             ("b.rs", "fn stays() {}\n"),
             ("notes.md", "one\n"),
         ];

@@ -14,16 +14,16 @@ use dashmap::DashMap;
 use tree_sitter::Node;
 
 use super::callees::Call;
-use super::callers::{call_sites_at, owners_in_file, walk_naming, CallerMatch, CallerWalk, Tally};
-use super::deps::taken::{is_name, Files, Place, User, Word};
+use super::callers::{CallerMatch, CallerWalk, Tally, call_sites_at, owners_in_file, walk_naming};
+use super::deps::taken::{Files, Place, User, Word, is_name};
 use super::scope::base_type_name;
 use super::walk::Walk;
 use crate::canonical;
 use crate::error::TilthError;
-use crate::imports::{statements, Taken, Unit};
+use crate::imports::{Taken, Unit, statements};
 use crate::index::bloom::BloomFilterCache;
 use crate::lang::definitions::{Reader, Thing};
-use crate::lang::import_rules::{ancestors, is_under, Binding, Import, Origin, Reference};
+use crate::lang::import_rules::{Binding, Import, Origin, Reference, ancestors, is_under};
 use crate::lang::table::spec;
 use crate::lang::treesitter::FUNCTION_KINDS;
 use crate::manifests::Manifests;
@@ -838,7 +838,10 @@ mod tests {
             ),
             ("sub/go.mod", "module example.com/sub\n"),
             ("sub/s.go", "package s\n\nfunc Open() int { return 2 }\n"),
-            ("app/lib/util.go", "package util\n\nfunc Open() int { return 3 }\n"),
+            (
+                "app/lib/util.go",
+                "package util\n\nfunc Open() int { return 3 }\n",
+            ),
             (
                 "app/app.go",
                 "package app\n\nimport (\n\t\"example.com/dep\"\n\t\"example.com/sub\"\n\t\"example.com/sub/in\"\n\t\
@@ -964,10 +967,22 @@ mod tests {
             );
         }
         let away = [
-            ("use std::path::Path;\nmod tests {\n    use super::*;\n    fn f() { Path::new(); }\n}\n", 4),
-            ("use std::path::Path;\nuse crate::*;\nfn f(Path: u8) { Path::new(); }\n", 3),
-            ("fn f() {\n    use std::path::Path;\n    Path::new();\n}\n", 3),
-            ("use std::path;\nfn f() { E::path(); path::Path::new(); }\n", 2),
+            (
+                "use std::path::Path;\nmod tests {\n    use super::*;\n    fn f() { Path::new(); }\n}\n",
+                4,
+            ),
+            (
+                "use std::path::Path;\nuse crate::*;\nfn f(Path: u8) { Path::new(); }\n",
+                3,
+            ),
+            (
+                "fn f() {\n    use std::path::Path;\n    Path::new();\n}\n",
+                3,
+            ),
+            (
+                "use std::path;\nfn f() { E::path(); path::Path::new(); }\n",
+                2,
+            ),
         ];
         for (code, line) in away {
             let found = lead_away(&[lib, ("src/a.rs", code)], "new", None);
@@ -1110,7 +1125,10 @@ mod tests {
         let engine = "pub struct Engine;\nimpl Engine {\n    pub fn take(&self) -> u8 { 1 }\n}\n";
         let rust = [
             ("src/lib.rs", engine),
-            ("src/a.rs", "use std::mem::take;\nfn f(e: &mut u8) {\n    take(e);\n}\n"),
+            (
+                "src/a.rs",
+                "use std::mem::take;\nfn f(e: &mut u8) {\n    take(e);\n}\n",
+            ),
             (
                 "src/b.rs",
                 "use std::mem::take;\nfn f(e: &crate::Engine) {\n    let take = crate::Engine::take;\n    take(e);\n}\n",
@@ -1149,7 +1167,10 @@ mod tests {
                  np.array(1)\nos.path.array(1)\nos.array(1)\ncurrent.array(1)\nshape.array(1)\nshared.array(1)\nnp.lib.array(1)\n",
             ),
             ("app/__init__.py", ""),
-            ("libs/shared/src/shared/__init__.py", "from app.shape import array\n"),
+            (
+                "libs/shared/src/shared/__init__.py",
+                "from app.shape import array\n",
+            ),
         ];
         assert_eq!(
             lead_away(&files, "array", None),
@@ -1312,7 +1333,10 @@ mod tests {
         let cases = [
             ("export function get() {}\n", true),
             ("export const get = () => {};\n", false),
-            ("import * as t from './t';\nfunction get() {}\nconst g = t.get;\nexport { g as get };\n", false),
+            (
+                "import * as t from './t';\nfunction get() {}\nconst g = t.get;\nexport { g as get };\n",
+                false,
+            ),
         ];
         for (code, leads_away) in cases {
             let found = lead_away(&[target, ("a.js", code), user], "get", Some("t.js"));
@@ -1325,48 +1349,98 @@ mod tests {
     /// package's class, and one by an alias.
     #[test]
     fn a_language_whose_imports_do_not_say_keeps_every_call() {
-        let cases: &[(&str, &[(&str, &str)])] = &[
-            ("open", &[
+        let cases = [
+            (
+                "open",
                 ("a.kt", "package a\n\nfun java.nio.file.Path.open() = 1\n"),
-                ("b.kt", "package b\n\nimport java.nio.file.Path\nimport a.open\n\nfun f(p: Path) {\n    p.open()\n    Path.open()\n}\n"),
-            ]),
-            ("open", &[
-                ("a.swift", "import Foundation\nextension URL { static func open() {} }\n"),
-                ("b.swift", "import Foundation\nfunc f(u: URL) { URL.open(); u.open() }\n"),
-            ]),
-            ("open", &[
-                ("a.rb", "require 'json'\nmodule JSON\n  def self.open\n  end\nend\n"),
+                (
+                    "b.kt",
+                    "package b\n\nimport java.nio.file.Path\nimport a.open\n\nfun f(p: Path) {\n    p.open()\n    Path.open()\n}\n",
+                ),
+            ),
+            (
+                "open",
+                (
+                    "a.swift",
+                    "import Foundation\nextension URL { static func open() {} }\n",
+                ),
+                (
+                    "b.swift",
+                    "import Foundation\nfunc f(u: URL) { URL.open(); u.open() }\n",
+                ),
+            ),
+            (
+                "open",
+                (
+                    "a.rb",
+                    "require 'json'\nmodule JSON\n  def self.open\n  end\nend\n",
+                ),
                 ("b.rb", "require 'json'\nJSON.open()\n"),
-            ]),
-            ("open", &[
-                ("a.js", "const lib = require('lib');\nlib.prototype.open = function () {};\n"),
+            ),
+            (
+                "open",
+                (
+                    "a.js",
+                    "const lib = require('lib');\nlib.prototype.open = function () {};\n",
+                ),
                 ("b.js", "const lib = require('lib');\nlib.open();\n"),
-            ]),
-            ("run", &[
-                ("Engine.java", "class Engine {\n  static void run() {}\n  void go(Engine e) { run(); e.run(); this.run(); }\n}\n"),
-                ("Use.java", "import x.Engine;\nclass Use { void f() { Engine.run(); } }\n"),
-            ]),
-            ("show", &[
-                ("order.ex", "defmodule Shop.Order do\n  def show(id), do: id\nend\n"),
-                ("web.ex", "defmodule Web do\n  alias Shop.Order\n  alias Other.Repo\n  def page(id) do\n    Order.show(id)\n    Repo.show(id)\n  end\nend\n"),
-            ]),
-            ("run", &[
-                ("e.php", "<?php\nclass Engine {\n  static function run() {}\n}\n"),
+            ),
+            (
+                "run",
+                (
+                    "Engine.java",
+                    "class Engine {\n  static void run() {}\n  void go(Engine e) { run(); e.run(); this.run(); }\n}\n",
+                ),
+                (
+                    "Use.java",
+                    "import x.Engine;\nclass Use { void f() { Engine.run(); } }\n",
+                ),
+            ),
+            (
+                "show",
+                (
+                    "order.ex",
+                    "defmodule Shop.Order do\n  def show(id), do: id\nend\n",
+                ),
+                (
+                    "web.ex",
+                    "defmodule Web do\n  alias Shop.Order\n  alias Other.Repo\n  def page(id) do\n    Order.show(id)\n    Repo.show(id)\n  end\nend\n",
+                ),
+            ),
+            (
+                "run",
+                (
+                    "e.php",
+                    "<?php\nclass Engine {\n  static function run() {}\n}\n",
+                ),
                 ("f.php", "<?php\nuse Lib\\Engine;\nEngine::run();\n"),
-            ]),
-            ("Run", &[
+            ),
+            (
+                "Run",
                 ("E.cs", "class Engine { public static void Run() {} }\n"),
-                ("F.cs", "using Engine = Other.Engine;\nclass F { void G() { Engine.Run(); } }\n"),
-            ]),
-            ("run", &[
+                (
+                    "F.cs",
+                    "using Engine = Other.Engine;\nclass F { void G() { Engine.Run(); } }\n",
+                ),
+            ),
+            (
+                "run",
                 ("E.scala", "object Engine { def run() = 1 }\n"),
-                ("F.scala", "import x.Engine\nobject F { val a = Engine.run() }\n"),
-            ]),
+                (
+                    "F.scala",
+                    "import x.Engine\nobject F { val a = Engine.run() }\n",
+                ),
+            ),
         ];
-        for (name, files) in cases {
-            assert_eq!(lead_away(files, name, None), [""; 0], "{}", files[0].0);
-            let target = Some(files[0].0);
-            assert_eq!(lead_away(files, name, target), [""; 0], "{}", files[0].0);
+        for (name, target, user) in cases {
+            let files = [target, user];
+            assert_eq!(lead_away(&files, name, None), [""; 0], "{}", target.0);
+            assert_eq!(
+                lead_away(&files, name, Some(target.0)),
+                [""; 0],
+                "{}",
+                target.0
+            );
         }
     }
 

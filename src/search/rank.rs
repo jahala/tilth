@@ -314,10 +314,10 @@ fn context_proximity(
         let match_root = pkg_cache.entry(match_dir).or_insert_with_key(|dir| {
             tilth_core::program::lang::package_root(dir).map(std::path::Path::to_path_buf)
         });
-        if let Some(ref mr) = match_root {
-            if mr == cp_root {
-                score += 75;
-            }
+        if let Some(mr) = match_root
+            && mr == cp_root
+        {
+            score += 75;
         }
     }
 
@@ -526,7 +526,7 @@ fn recency(mtime: SystemTime, now: SystemTime) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::{
-        asks_for_tests, retain_top_k, sort, Holds, Place, DOCS_DIRS, EXAMPLE_DIRS, VENDORED_DIRS,
+        DOCS_DIRS, EXAMPLE_DIRS, Holds, Place, VENDORED_DIRS, asks_for_tests, retain_top_k, sort,
     };
     use crate::types::{Hit, HitKind};
     use std::collections::HashMap;

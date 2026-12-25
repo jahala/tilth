@@ -6,8 +6,8 @@ use std::path::{Path, PathBuf};
 use tree_sitter::Node;
 
 use crate::lang::import_rules::{
-    module_by_directory, source_by_shape, text, unquote, Binding, CommonJsExport, Import,
-    ImportRules, Origin, Outside, ReExports, Reference, Resolver, Statements, Takes, Target,
+    Binding, CommonJsExport, Import, ImportRules, Origin, Outside, ReExports, Reference, Resolver,
+    Statements, Takes, Target, module_by_directory, source_by_shape, text, unquote,
 };
 use crate::manifests::Manifests;
 
@@ -122,13 +122,12 @@ fn declares_require_around(node: Node, src: &str) -> bool {
         .filter(|scope| matches!(scope.kind(), "program" | "statement_block"))
         .any(|scope| {
             let mut cursor = scope.walk();
-            let declares = scope.named_children(&mut cursor).any(|declaration| {
+            scope.named_children(&mut cursor).any(|declaration| {
                 declaration.kind() == "function_declaration"
                     && declaration
                         .child_by_field_name("name")
                         .is_some_and(|name| text(name, src) == "require")
-            });
-            declares
+            })
         })
 }
 

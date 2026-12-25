@@ -8,9 +8,9 @@ use std::path::{Path, PathBuf};
 use std::{fs, io};
 
 use thiserror::Error;
+use tilth_core::TilthError;
 use tilth_core::program::scope::split_qualified;
 use tilth_core::program::shown;
-use tilth_core::TilthError;
 
 use crate::exit::Exit;
 use crate::format::{names_phrase, noun, skipped_notes, unread_definitions_note};
@@ -93,9 +93,13 @@ pub enum QueryFault {
     PatternForName,
     #[error("not a code file — grok needs source code")]
     NotCode,
-    #[error("file too large for grok ({bytes}B > {cap}B cap) — use tilth_search \"<symbol>\" for matches in this file")]
+    #[error(
+        "file too large for grok ({bytes}B > {cap}B cap) — use tilth_search \"<symbol>\" for matches in this file"
+    )]
     TooLarge { bytes: u64, cap: u64 },
-    #[error("binary or non-text file (null bytes in first 512B) — grok needs source; use tilth_search \"<symbol>\" for matches in this file")]
+    #[error(
+        "binary or non-text file (null bytes in first 512B) — grok needs source; use tilth_search \"<symbol>\" for matches in this file"
+    )]
     Binary,
 }
 
@@ -104,7 +108,9 @@ pub enum QueryFault {
 pub enum SectionFault {
     #[error("at least one range is required")]
     Missing,
-    #[error("expected a line range \"start-end\" (e.g. \"45-89\"), a line number (e.g. \"45\") or a heading (e.g. \"## Architecture\")")]
+    #[error(
+        "expected a line range \"start-end\" (e.g. \"45-89\"), a line number (e.g. \"45\") or a heading (e.g. \"## Architecture\")"
+    )]
     Malformed,
     /// The file has no such heading; `closest` are the ones most like it.
     #[error("heading not found in file{}", closest_matches(closest))]
@@ -268,7 +274,7 @@ mod tests {
     use crate::config::Config;
     use crate::scope::Scope;
     use crate::search::Names;
-    use crate::{deps, grok, read, Flags};
+    use crate::{Flags, deps, grok, read};
 
     /// The size cap of a grok, well over any file here.
     const CAP: u64 = 1 << 20;

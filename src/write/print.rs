@@ -683,7 +683,7 @@ mod tests {
     /// resolution of a path.
     #[test]
     fn the_printer_reads_nothing() {
-        use crate::search::print::tests::{identifiers, READS};
+        use crate::search::print::tests::{READS, identifiers};
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/write/print.rs");
         let source = std::fs::read_to_string(path).unwrap();
         let names = identifiers(&source[..source.find("#[cfg(test)]").unwrap()]);

@@ -209,10 +209,10 @@ fn theirs() {
 mod tests {
     use std::path::Path;
 
-    use super::{find, UNREAD_THEIRS_FIXTURE};
+    use super::{UNREAD_THEIRS_FIXTURE, find};
     use crate::lang::outline_language;
-    use crate::outline::{heading_level, outline_entries, parse_markdown, Outline};
-    use crate::parsed::{parse, Parsed};
+    use crate::outline::{Outline, heading_level, outline_entries, parse_markdown};
+    use crate::parsed::{Parsed, parse};
     use crate::types::{Lang, OutlineEntry};
 
     /// The definitions of `text` with their first and last lines, outer ones
@@ -254,12 +254,21 @@ mod tests {
         let one = |ours, theirs| vec![(1, 5, ours, theirs)];
         for (text, expected) in [
             ("<<<<<<< a\n1\n=======\n2\n>>>>>>> b\n", one("1\n", "2\n")),
-            ("<<<<<<<\r\n1\r\n=======\r\n2\r\n>>>>>>>", one("1\r\n", "2\r\n")),
+            (
+                "<<<<<<<\r\n1\r\n=======\r\n2\r\n>>>>>>>",
+                one("1\r\n", "2\r\n"),
+            ),
             ("<<<<<<< a\n||||||| o\n0\n=======\n>>>>>>> b\n", one("", "")),
             // The first separator ends ours: a later one is text of theirs.
-            ("<<<<<<< a\n=======\nTitle\n=======\n>>>>>>> b\n", one("", "Title\n=======\n")),
+            (
+                "<<<<<<< a\n=======\nTitle\n=======\n>>>>>>> b\n",
+                one("", "Title\n=======\n"),
+            ),
             // Longer markers: a set of their own, or text of the conflict.
-            ("<<<<<<<<< a\n1\n=========\n2\n>>>>>>>>> b\n", one("1\n", "2\n")),
+            (
+                "<<<<<<<<< a\n1\n=========\n2\n>>>>>>>>> b\n",
+                one("1\n", "2\n"),
+            ),
             (
                 "<<<<<<< a\n1\n||||||| o\n<<<<<<<<< c\n3\n=========\n4\n>>>>>>>>> d\n=======\n2\n>>>>>>> b\n",
                 vec![(1, 11, "1\n", "2\n")],
@@ -447,7 +456,9 @@ def three():
             entries.swap_remove(0).signature.expect("a signature")
         };
         assert_eq!(
-            signature("def f(\n<<<<<<< HEAD\n    a: int,\n=======\n    b: int,\n>>>>>>> topic\n):\n    pass\n"),
+            signature(
+                "def f(\n<<<<<<< HEAD\n    a: int,\n=======\n    b: int,\n>>>>>>> topic\n):\n    pass\n"
+            ),
             "def f(a: int, b: int)"
         );
         assert_eq!(

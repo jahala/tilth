@@ -15,7 +15,7 @@ use crate::lang::import_rules::{Binding, Import, ImportRules, Members, Reference
 use crate::lang::table::spec;
 use crate::parsed::Parsed;
 use crate::search::callers::CallerMatch;
-use crate::search::scope::{is_word_char, walk_to_enclosing_definition, Caller};
+use crate::search::scope::{Caller, is_word_char, walk_to_enclosing_definition};
 use crate::source::mentions_of;
 use crate::types::Lang;
 
@@ -809,8 +809,8 @@ pub(super) fn parts(name: &str) -> Parts {
 
 #[cfg(test)]
 mod tests {
-    use super::super::tests::calls_of;
     use super::super::Link::{self, ByName, Imports, SamePackage};
+    use super::super::tests::calls_of;
 
     /// A file that may use the target: its path, its text, and the first line
     /// of each use of the target there with the name used and how it is tied.
@@ -1347,8 +1347,7 @@ mod tests {
     #[test]
     fn a_swift_name_is_the_types_by_its_name_alone() {
         let target = ("Till.swift", "struct Till {\n  static let max = 1\n}\n");
-        let all =
-            "class A: Till {}\nfunc f(a: Till) {}\nfunc g() -> [Till] { [] }\nlet h = Till.max\n\
+        let all = "class A: Till {}\nfunc f(a: Till) {}\nfunc g() -> [Till] { [] }\nlet h = Till.max\n\
                    func i(o: Any) -> Bool { o is Till }\nfunc j(o: Any) { let a = o as? Till }\n\
                    func k() { _ = Till.self }\nextension Till {}\nfunc l<T: Till>(a: T) {}\n\
                    func m() { _ = Till() }\n";
@@ -1439,8 +1438,7 @@ mod tests {
             "till.rb",
             "module X\n  class Till\n    MAX = 1\n    def open; end\n  end\nend\n",
         );
-        let all =
-            "module X\n  class A < Till\n    def f; Till::MAX; end\n    def g; Till; end\n    \
+        let all = "module X\n  class A < Till\n    def f; Till::MAX; end\n    def g; Till; end\n    \
                    def h; rescue Till; end\n    include Till\n  end\nend\n";
         assert_uses(
             target,

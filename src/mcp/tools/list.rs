@@ -6,7 +6,7 @@ use std::path::Path;
 use serde_json::Value;
 use tilth_core::WalkConfig;
 
-use super::args::{refusal, Args};
+use super::args::{Args, refusal};
 use super::walk_for_call;
 use crate::budget::DEFAULT_BUDGET;
 use crate::list;

@@ -100,19 +100,20 @@ pub fn is_minified_by_name(name: &str) -> bool {
     // `.min.<ext>` — stem itself ends in `.min`. The `secondary > 0` guard
     // skips hidden-file forms like `.min.config` where the leading dot is
     // a POSIX hidden-file marker, not an extension separator.
-    if let Some(secondary) = stem.rfind('.') {
-        if secondary > 0 && stem[secondary + 1..].eq_ignore_ascii_case("min") {
-            return true;
-        }
+    if let Some(secondary) = stem.rfind('.')
+        && secondary > 0
+        && stem[secondary + 1..].eq_ignore_ascii_case("min")
+    {
+        return true;
     }
     // `-min.<ext>` (e.g. `bundle-min.js`). Compare in place to avoid the
     // per-call lowercase allocation.  Use char-boundary-safe slicing:
     // `stem.len() - 4` is a byte offset that may land inside a multi-byte
     // UTF-8 character, so use `char_indices().nth_back()` instead.
-    if let Some(start) = stem.char_indices().nth_back(3).map(|(i, _)| i) {
-        if stem[start..].eq_ignore_ascii_case("-min") {
-            return true;
-        }
+    if let Some(start) = stem.char_indices().nth_back(3).map(|(i, _)| i)
+        && stem[start..].eq_ignore_ascii_case("-min")
+    {
+        return true;
     }
     false
 }

@@ -7,8 +7,8 @@ use tree_sitter::Node;
 
 use super::load_path::{read_bundle, read_gem};
 use crate::lang::import_rules::{
-    ancestors, compact, is_under, join_path, module_by_stem, text, Binding, Import, ImportRules,
-    Members, Package, Reference, Resolver, Statements, Target,
+    Binding, Import, ImportRules, Members, Package, Reference, Resolver, Statements, Target,
+    ancestors, compact, is_under, join_path, module_by_stem, text,
 };
 use crate::lang::treesitter::first_line;
 use crate::manifests::Manifests;

@@ -99,11 +99,11 @@ pub(in crate::mcp) fn tool_search(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tilth_core::BloomFilterCache;
     use tilth_core::program::cache::OutlineCache;
     use tilth_core::program::{canonical, shown};
-    use tilth_core::BloomFilterCache;
 
-    use crate::search::spec_tests::{assert_floor, cli, Query, Tree, QUERIES};
+    use crate::search::spec_tests::{QUERIES, Query, Tree, assert_floor, cli};
 
     /// Regression: `kind=callers` with a comma query must search each target
     /// separately, not for a literal symbol named "alpha,beta". Before the
@@ -397,11 +397,7 @@ mod tests {
             .unwrap();
             let a = out.find("a/m.rs").unwrap();
             let b = out.find("b/m.rs").unwrap();
-            if a < b {
-                "a"
-            } else {
-                "b"
-            }
+            if a < b { "a" } else { "b" }
         };
         let without = first_hit(serde_json::json!({ "query": "needle_zq", "expand": 0 }));
         let other = if without == "a" { "b" } else { "a" };

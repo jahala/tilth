@@ -4,8 +4,8 @@
 use tree_sitter::Node;
 
 use crate::lang::import_rules::{
-    ancestors, compact, is_under, join_path, last_name, module_by_stem, source_by_shape, text,
-    Binding, Import, ImportRules, Members, Package, Reference, Statements,
+    Binding, Import, ImportRules, Members, Package, Reference, Statements, ancestors, compact,
+    is_under, join_path, last_name, module_by_stem, source_by_shape, text,
 };
 
 pub(crate) const IMPORTS: ImportRules = ImportRules {

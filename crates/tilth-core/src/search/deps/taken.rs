@@ -9,16 +9,16 @@ use std::rc::Rc;
 
 use tree_sitter::{Node, Point};
 
-use super::names::{parts, Exports, Written};
+use super::names::{Exports, Written, parts};
 use super::read_code;
-use crate::imports::{references, written_out, Taken};
+use crate::imports::{Taken, references, written_out};
 use crate::index::bloom::BloomFilterCache;
 use crate::lang::definitions::{Reader, Thing};
 use crate::lang::detect_file_type_with_content;
-use crate::lang::import_rules::{is_under, Binding, Import, Members, Reference};
+use crate::lang::import_rules::{Binding, Import, Members, Reference, is_under};
 use crate::lang::spec::LangSpec;
 use crate::lang::table::spec;
-use crate::lang::treesitter::{has_child, FUNCTION_KINDS};
+use crate::lang::treesitter::{FUNCTION_KINDS, has_child};
 use crate::manifests::Manifests;
 use crate::parsed::Parsed;
 use crate::search::bloom_walk::read_with_bloom_check;
@@ -784,7 +784,10 @@ mod tests {
                 "src/shop.rs",
                 "pub struct Till;\nimpl Till {\n    pub fn open(n: u32) -> Till { Till }\n    pub fn ring(&self) -> u32 { 1 }\n}\npub fn close(till: Till) {}\n",
             ),
-            ("src/tax.rs", "pub fn rate() -> u32 { 2 }\npub fn file(all: Vec<String>) {}\n"),
+            (
+                "src/tax.rs",
+                "pub fn rate() -> u32 { 2 }\npub fn file(all: Vec<String>) {}\n",
+            ),
         ];
         assert_eq!(
             takes("src/main.rs", &files),
@@ -828,12 +831,18 @@ mod tests {
                 "main.py",
                 "import view\nimport lib.net\nfrom shop import Till as Drawer\nfrom lib import tax\nfrom stock import *\n\ndef main(view_name):\n    drawer = Drawer.open(size=1)\n    drawer.render()\n    view.render(count(), name=view_name)\n    lib.net.send(tax.RATE)\n    size = weigh\n",
             ),
-            ("view.py", "def render(what, name): pass\ndef open(): pass\ndef size(): pass\n"),
+            (
+                "view.py",
+                "def render(what, name): pass\ndef open(): pass\ndef size(): pass\n",
+            ),
             (
                 "shop.py",
                 "class Till:\n    @staticmethod\n    def open(size): pass\n    def render(self): pass\ndef count(): pass\n",
             ),
-            ("stock.py", "def count(): pass\ndef weigh(): pass\ndef name(): pass\ndef unused(): pass\n"),
+            (
+                "stock.py",
+                "def count(): pass\ndef weigh(): pass\ndef name(): pass\ndef unused(): pass\n",
+            ),
             ("lib/__init__.py", "def send(): pass\n"),
             ("lib/net.py", "def send(what): pass\n"),
             ("lib/tax.py", "RATE = 2\n"),
@@ -900,7 +909,10 @@ mod tests {
                 "shop.js",
                 "function till() {}\nfunction map() {}\nfunction close() {}\nmodule.exports = { till, map, close };\n",
             ),
-            ("page.js", "class Page {\n  open() {}\n}\nmodule.exports = Page;\n"),
+            (
+                "page.js",
+                "class Page {\n  open() {}\n}\nmodule.exports = Page;\n",
+            ),
             ("door.mjs", "export function close() {}\n"),
         ];
         assert_eq!(
@@ -929,10 +941,19 @@ mod tests {
                 "flags.go",
                 "package main\n\ntype Flags struct{}\n\nfunc parse(n any) int { return 1 }\nfunc till() {}\nfunc file() {}\nfunc New() {}\n",
             ),
-            ("other.go", "package main\n\nvar json = 1\n\nfunc Open() {}\nfunc Ring() {}\n"),
+            (
+                "other.go",
+                "package main\n\nvar json = 1\n\nfunc Open() {}\nfunc Ring() {}\n",
+            ),
             ("main_other.go", "package other\n\nfunc parse() {}\n"),
-            ("store/till.go", "package store\n\ntype Till struct{}\n\nfunc (t Till) Ring() {}\n"),
-            ("store/new.go", "package store\n\nfunc New(n int) Till { return Till{} }\n"),
+            (
+                "store/till.go",
+                "package store\n\ntype Till struct{}\n\nfunc (t Till) Ring() {}\n",
+            ),
+            (
+                "store/new.go",
+                "package store\n\nfunc New(n int) Till { return Till{} }\n",
+            ),
         ];
         assert_eq!(
             takes("main.go", &files),
@@ -996,7 +1017,10 @@ mod tests {
                 "main.sh",
                 ". ./lib.sh\n. ./log.sh\n\nstart() { echo \"$1\"; }\n\nstart \"$(build all)\"\necho warn \"$RATE\"\n",
             ),
-            ("lib.sh", "build() { :; }\nstart() { :; }\nunused() { :; }\n"),
+            (
+                "lib.sh",
+                "build() { :; }\nstart() { :; }\nunused() { :; }\n",
+            ),
             ("log.sh", "warn() { :; }\nRATE=2\n"),
         ];
         assert_eq!(takes("main.sh", &files), ["lib.sh: build", "log.sh: RATE"]);

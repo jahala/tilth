@@ -2,8 +2,8 @@
 
 use std::path::{Path, PathBuf};
 
-use tilth_core::program::lang::outline_language;
 use tilth_core::Lang;
+use tilth_core::program::lang::outline_language;
 
 /// A word, a sign or a string of a file's code.
 pub struct Token<'a> {
@@ -69,10 +69,10 @@ pub fn production(source: &str, depth: usize) -> Vec<Token<'_>> {
             });
             return;
         }
-        if matches!(node.kind(), "function_item" | "const_item" | "static_item") {
-            if let Some(name) = node.child_by_field_name("name") {
-                item = &source[name.byte_range()];
-            }
+        if matches!(node.kind(), "function_item" | "const_item" | "static_item")
+            && let Some(name) = node.child_by_field_name("name")
+        {
+            item = &source[name.byte_range()];
         }
         let depth = depth + usize::from(node.kind() == "mod_item");
         let mut for_tests = false;

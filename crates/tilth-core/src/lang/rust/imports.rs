@@ -6,9 +6,9 @@ use std::path::{Path, PathBuf};
 use tree_sitter::Node;
 
 use crate::lang::import_rules::{
-    compact, join_path, last_name, line_of, module_by_directory, module_by_stem, source_by_shape,
-    spelled_exactly, text, unquote, Binding, Import, ImportRules, ModDecl, Origin, Outside,
-    Reference, Resolver, Statements, Target,
+    Binding, Import, ImportRules, ModDecl, Origin, Outside, Reference, Resolver, Statements,
+    Target, compact, join_path, last_name, line_of, module_by_directory, module_by_stem,
+    source_by_shape, spelled_exactly, text, unquote,
 };
 use crate::manifests::Manifests;
 
@@ -197,10 +197,10 @@ fn inline_modules(node: Node, src: &str) -> Vec<String> {
     let mut names = Vec::new();
     let mut ancestor = node.parent();
     while let Some(module) = ancestor {
-        if module.kind() == "mod_item" {
-            if let Some(name) = module.child_by_field_name("name") {
-                names.push(text(name, src).to_string());
-            }
+        if module.kind() == "mod_item"
+            && let Some(name) = module.child_by_field_name("name")
+        {
+            names.push(text(name, src).to_string());
         }
         ancestor = module.parent();
     }
@@ -421,10 +421,10 @@ fn try_path<'s>(base: &Path, path: &'s str) -> Option<(PathBuf, &'s str)> {
     for end in ends {
         let (module, left) = path.split_at(end);
         let rel: PathBuf = module.split("::").collect();
-        if let Some(found) = try_module(&base.join(&rel)) {
-            if spelled_exactly(base, &found) {
-                return Some((found, left.trim_start_matches("::")));
-            }
+        if let Some(found) = try_module(&base.join(&rel))
+            && spelled_exactly(base, &found)
+        {
+            return Some((found, left.trim_start_matches("::")));
         }
     }
     None
@@ -637,7 +637,10 @@ mod tests {
                 ("src/b.rs", ""),
                 ("src/c.rs", ""),
                 ("src/d.rs", ""),
-                ("src/lib.rs", "mod a;\nmod tests {\n    use super::c::Y;\n}\n"),
+                (
+                    "src/lib.rs",
+                    "mod a;\nmod tests {\n    use super::c::Y;\n}\n",
+                ),
                 ("src/x/mod.rs", "use super::d::W;\nuse self::e::V;\n"),
                 ("src/x/e.rs", ""),
             ],

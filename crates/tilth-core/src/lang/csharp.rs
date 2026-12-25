@@ -4,8 +4,8 @@ use tree_sitter::Node;
 
 use crate::lang::definitions::{Definitions, Row, Thing};
 use crate::lang::import_rules::{
-    ancestors, compact, is_under, module_by_stem, source_by_shape, text, Binding, Import,
-    ImportRules, Members, Package, Reference, Statements,
+    Binding, Import, ImportRules, Members, Package, Reference, Statements, ancestors, compact,
+    is_under, module_by_stem, source_by_shape, text,
 };
 use crate::lang::spec::{
     CallForms, EntryRules, LangSpec, NameRule, OutlineWords, OwnObject, SiblingRules, StdlibRule,
@@ -50,10 +50,9 @@ const DEFINES: Definitions = Definitions::by_kind(&[
 fn is_constant(node: Node) -> bool {
     node.parent().is_some_and(|declaration| {
         let mut cursor = declaration.walk();
-        let found = declaration
+        declaration
             .children(&mut cursor)
-            .any(|c| c.kind() == "modifier" && has_child(c, "const"));
-        found
+            .any(|c| c.kind() == "modifier" && has_child(c, "const"))
     })
 }
 

@@ -6,9 +6,9 @@ use tree_sitter::Node;
 
 use crate::canonical::normalize_path;
 use crate::lang::import_rules::{
-    ancestors, is_under, module_by_directory, module_by_stem, one_package, source_by_shape, text,
-    unquote, Binding, Import, ImportRules, Members, Origin, Outside, Package, Reference, Resolver,
-    Statements, Target,
+    Binding, Import, ImportRules, Members, Origin, Outside, Package, Reference, Resolver,
+    Statements, Target, ancestors, is_under, module_by_directory, module_by_stem, one_package,
+    source_by_shape, text, unquote,
 };
 use crate::manifests::Manifests;
 
@@ -280,7 +280,7 @@ fn module_name(file: &Path, manifests: &Manifests) -> Option<String> {
 mod tests {
     use super::*;
     use crate::canonical;
-    use crate::imports::{resolve_units, Unit};
+    use crate::imports::{Unit, resolve_units};
     use crate::parsed::parse;
     use crate::test_imports::{assert_binds, related, whole, write_tree};
     use crate::types::Lang;

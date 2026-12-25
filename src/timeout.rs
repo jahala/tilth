@@ -17,11 +17,11 @@
 //! once per spawn even when the worker's channel send races the main
 //! thread's deadline.
 
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-use crossbeam_channel::{bounded, select, RecvError};
+use crossbeam_channel::{RecvError, bounded, select};
 use tilth_core::Cancel;
 
 /// Warn-once threshold: print a single stderr line the first time the
@@ -289,7 +289,7 @@ impl TimeLimit {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use crossbeam_channel::{unbounded, Receiver, Sender};
+    use crossbeam_channel::{Receiver, Sender, unbounded};
     use tilth_core::program::walk::walker;
     use tilth_core::{Walk, WalkConfig};
 

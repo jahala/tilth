@@ -111,7 +111,7 @@ mod tests {
     use tilth_core::{BloomFilterCache, Walk, WalkConfig};
 
     use crate::budget::DEFAULT_BUDGET;
-    use crate::search::{answer, Find, Names, Query};
+    use crate::search::{Find, Names, Query, answer};
 
     /// Five files that each call `target_fn` on lines 3 to 5 and 7, and twice
     /// on line 9.

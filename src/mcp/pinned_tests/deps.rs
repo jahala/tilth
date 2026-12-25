@@ -4,7 +4,7 @@
 use std::fmt::Write as _;
 use std::path::Path;
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use tilth_core::program::canonical;
 use tilth_core::{BloomFilterCache, WalkConfig};
 

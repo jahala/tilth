@@ -5,7 +5,7 @@ use streaming_iterator::StreamingIterator;
 use tree_sitter::{Node, Point, QueryCursor};
 
 use super::deps::read_code;
-use super::deps::taken::{passed_on, Files, Held, Place, User, Uses, Word};
+use super::deps::taken::{Files, Held, Place, User, Uses, Word, passed_on};
 use super::scope::{is_own, is_word_char, owners_around, receiver};
 use crate::imports::written_out;
 use crate::index::bloom::BloomFilterCache;
@@ -937,9 +937,15 @@ func serve() {}
                 "params.go",
                 "package shop\n\nfunc (p Params) Get(k string) string { return \"\" }\nfunc (p Params) Set(k string) {}\nfunc (e *Engine) close() {}\nfunc close() {}\nfunc helper(rate int) {}\ntype Context_ struct{}\ntype Params []string\n",
             ),
-            ("other_test.go", "package shop\n\nfunc helper(rate int) {}\n"),
+            (
+                "other_test.go",
+                "package shop\n\nfunc helper(rate int) {}\n",
+            ),
             ("go.mod", "module example.com/shop\n"),
-            ("tax/tax.go", "package tax\n\nfunc Rate() int { return 1 }\n"),
+            (
+                "tax/tax.go",
+                "package tax\n\nfunc Rate() int { return 1 }\n",
+            ),
         ];
         assert_eq!(
             callees_of_run(&files),
@@ -1053,11 +1059,26 @@ class Base:
 def start(): pass
 ",
             ),
-            ("view.py", "def render(): pass\ndef print(): pass\ndef dumps(): pass\ndef get(): pass\n"),
-            ("shop.py", "class Shop:\n    def pay(self): pass\n    def send(self): pass\n\ndef pay(): pass\ndef open(): pass\n"),
-            ("lib/__init__.py", "from .drawer import Till\nfrom .scale import weigh\n"),
-            ("lib/drawer.py", "class Till:\n    def open(): pass\n    def ring(self): pass\n"),
-            ("lib/scale.py", "class Scale:\n    def weigh(self): pass\n    def send(self): pass\n\ndef weigh(): pass\n"),
+            (
+                "view.py",
+                "def render(): pass\ndef print(): pass\ndef dumps(): pass\ndef get(): pass\n",
+            ),
+            (
+                "shop.py",
+                "class Shop:\n    def pay(self): pass\n    def send(self): pass\n\ndef pay(): pass\ndef open(): pass\n",
+            ),
+            (
+                "lib/__init__.py",
+                "from .drawer import Till\nfrom .scale import weigh\n",
+            ),
+            (
+                "lib/drawer.py",
+                "class Till:\n    def open(): pass\n    def ring(self): pass\n",
+            ),
+            (
+                "lib/scale.py",
+                "class Scale:\n    def weigh(self): pass\n    def send(self): pass\n\ndef weigh(): pass\n",
+            ),
         ];
         assert_eq!(
             callees_of_run(&files),
@@ -1104,10 +1125,22 @@ class App {
 function start() {}
 "#,
             ),
-            ("view.ts", "export function render() {}\nexport function readFile() {}\nexport function stringify() {}\nclass Mail { send() {} }\n"),
-            ("lib/index.ts", "export { Till } from \"./till\";\nexport * from \"./scale\";\n"),
-            ("lib/till.ts", "export class Till {\n  static open() {}\n  ring() {}\n}\n"),
-            ("lib/scale.ts", "class Scale { weigh() {} }\nexport function weigh() {}\n"),
+            (
+                "view.ts",
+                "export function render() {}\nexport function readFile() {}\nexport function stringify() {}\nclass Mail { send() {} }\n",
+            ),
+            (
+                "lib/index.ts",
+                "export { Till } from \"./till\";\nexport * from \"./scale\";\n",
+            ),
+            (
+                "lib/till.ts",
+                "export class Till {\n  static open() {}\n  ring() {}\n}\n",
+            ),
+            (
+                "lib/scale.ts",
+                "class Scale { weigh() {} }\nexport function weigh() {}\n",
+            ),
         ];
         assert_eq!(
             callees_of_run(&files),
@@ -1504,7 +1537,11 @@ function run(s: Store, l: Log) {
                 &["fzz", "gzz"],
             ),
         ] {
-            assert_eq!(extract_callee_names(&parse(source, lang), None), want, "{lang:?}");
+            assert_eq!(
+                extract_callee_names(&parse(source, lang), None),
+                want,
+                "{lang:?}"
+            );
         }
     }
 

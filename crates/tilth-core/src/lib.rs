@@ -36,15 +36,15 @@ mod types;
 
 pub use error::TilthError;
 pub use imports::{
-    extract_imports, is_external, resolve_related_files, resolve_units, rust_mod_declarations, Unit,
+    Unit, extract_imports, is_external, resolve_related_files, resolve_units, rust_mod_declarations,
 };
 pub use index::bloom::BloomFilterCache;
 pub use lang::import_rules::{Binding, Import, ModDecl};
 pub use lang::{detect_file_type, detect_file_type_with_content, is_test_file};
-pub use outline::{outline_entries, Outline};
+pub use outline::{Outline, outline_entries};
 pub use parsed::Parsed;
-pub use search::callers::{find_callers_batch, CallerMatch, CallerWalk};
-pub use search::deps::{analyze_deps, Call, Dependent, DepsResult, Link, LocalDep};
+pub use search::callers::{CallerMatch, CallerWalk, find_callers_batch};
+pub use search::deps::{Call, Dependent, DepsResult, Link, LocalDep, analyze_deps};
 pub use search::scope::{Caller, SymbolPath};
 pub use search::walk::{Cancel, Walk, WalkConfig};
 pub use test_structure::test_entries;

@@ -241,7 +241,7 @@ mod tests {
 
     use std::collections::BTreeSet;
 
-    use super::super::definitions::{tool_definitions, tool_takes, EDIT_TAKES, FILE_TAKES};
+    use super::super::definitions::{EDIT_TAKES, FILE_TAKES, tool_definitions, tool_takes};
 
     /// Every object a call holds: each tool, and the entries of
     /// `tilth_write`'s arrays.

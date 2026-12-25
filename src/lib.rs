@@ -110,11 +110,7 @@ pub mod __fuzz {
         let bloom = Arc::new(BloomFilterCache::new());
         let report = write::write(request, &bloom, WalkConfig::default(), &limit);
         let text = print(&report, DEFAULT_BUDGET);
-        if report.is_error() {
-            Err(text)
-        } else {
-            Ok(())
-        }
+        if report.is_error() { Err(text) } else { Ok(()) }
     }
 
     /// `output` cut to `budget` tokens by `budget::apply`.
@@ -138,10 +134,10 @@ pub mod __fuzz {
 pub use search::Kind;
 
 use crate::error::{Error, QueryFault};
-use classify::{classify, declared, Classified};
+use classify::{Classified, classify, declared};
 use search::{Find, Query};
-use tilth_core::program::cache::OutlineCache;
 use tilth_core::Walk;
+use tilth_core::program::cache::OutlineCache;
 
 /// Matches a callers or several-name search shows the source of when the
 /// CLI is given no `--expand`.
@@ -246,8 +242,8 @@ pub fn run(
 mod tests {
     use super::*;
     use crate::config::Config;
-    use tilth_core::program::canonical;
     use tilth_core::WalkConfig;
+    use tilth_core::program::canonical;
 
     /// 15 files, each carrying one instance of every query shape a search
     /// answers with `expand == 0`, so one fixture covers them all.

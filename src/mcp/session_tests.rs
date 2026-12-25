@@ -9,9 +9,9 @@
 use std::path::{Path, PathBuf};
 use tilth_core::program::canonical;
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
-use super::{dispatch_tool, Services};
+use super::{Services, dispatch_tool};
 use crate::config::Config;
 use crate::scope::ServerRoot;
 

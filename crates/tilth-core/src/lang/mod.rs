@@ -196,7 +196,7 @@ mod tests {
     use crate::outline::outline_entries;
     use crate::parsed::parse;
     use crate::types::{FileType, Lang};
-    use std::path::{Path, PathBuf, MAIN_SEPARATOR_STR};
+    use std::path::{MAIN_SEPARATOR_STR, Path, PathBuf};
 
     /// The names a language gives its files beside its usual ending, and what
     /// the outline of one says it defines.

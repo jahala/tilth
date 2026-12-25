@@ -11,22 +11,22 @@ use tilth_core::program::cache::OutlineCache;
 use tilth_core::program::callees;
 use tilth_core::program::callees::{Callees, ResolvedCallee, ResolvedCalleeNode};
 use tilth_core::program::scope::{
-    definition_holder_at, enclosing_definition_at, split_qualified, Holder,
+    Holder, definition_holder_at, enclosing_definition_at, split_qualified,
 };
-use tilth_core::program::siblings::{resolve_siblings, ResolvedSibling};
+use tilth_core::program::siblings::{ResolvedSibling, resolve_siblings};
 use tilth_core::program::table::spec;
 use tilth_core::{
-    detect_file_type, detect_file_type_with_content, BloomFilterCache, FileType, Parsed, Walk,
+    BloomFilterCache, FileType, Parsed, Walk, detect_file_type, detect_file_type_with_content,
 };
 
 use crate::read;
 use crate::strip;
-use crate::types::{estimate_tokens, FacetKind, Hit, HitKind, SearchResult};
+use crate::types::{FacetKind, Hit, HitKind, SearchResult, estimate_tokens};
 
 use super::answer::{
     Body, Capped, Entry, Facet, Fence, FenceLine, Layout, Overview, Part, Section,
 };
-use super::{facets, truncate, Query, ShownBody};
+use super::{Query, ShownBody, facets, truncate};
 
 /// Below this many tokens a file is shown whole when a hit in it expands.
 const EXPAND_FULL_FILE_THRESHOLD: u64 = 800;
@@ -366,11 +366,11 @@ fn fence(content: &str, windows: &[RangeInclusive<u32>], hidden: &HashSet<u32>) 
 fn hidden(hit: &Hit, content: &str) -> HashSet<u32> {
     let range = hit.range();
     let mut hidden = strip::strip_noise(content, &hit.path, range);
-    if let (Some((start, end)), FileType::Code(_)) = (range, detect_file_type(&hit.path)) {
-        if let Some(keep) = truncate::select_diverse_lines(content, start, end, boost_query(hit)) {
-            let keep: HashSet<u32> = keep.into_iter().collect();
-            hidden.extend((start..=end).filter(|n| !keep.contains(n)));
-        }
+    if let (Some((start, end)), FileType::Code(_)) = (range, detect_file_type(&hit.path))
+        && let Some(keep) = truncate::select_diverse_lines(content, start, end, boost_query(hit))
+    {
+        let keep: HashSet<u32> = keep.into_iter().collect();
+        hidden.extend((start..=end).filter(|n| !keep.contains(n)));
     }
     hidden
 }

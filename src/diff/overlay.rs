@@ -3,12 +3,12 @@ use std::path::{Path, PathBuf};
 
 use tilth_core::program::{conflict, source};
 use tilth_core::{
-    detect_file_type_with_content, outline_entries, FileType, OutlineEntry, OutlineKind, Parsed,
+    FileType, OutlineEntry, OutlineKind, Parsed, detect_file_type_with_content, outline_entries,
 };
 
 use super::gaps::{self, Region};
 use super::matching::{
-    build_diff_symbols, edit_between, match_with_texts, same_text, similar_text, Keyed,
+    Keyed, build_diff_symbols, edit_between, match_with_texts, same_text, similar_text,
 };
 use super::{
     ChangeType, Conflict, DiffLineKind, DiffSymbol, Edit, FileDiff, FileOverlay, FileStatus, Hunk,
@@ -524,7 +524,7 @@ fn find_enclosing_function(entries: &[OutlineEntry], line: u32) -> Option<String
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::diff::{resolve_sides, DiffLine, Source};
+    use crate::diff::{DiffLine, Source, resolve_sides};
     use crate::git::tests::{git_stderr, repo};
 
     /// Each conflict of a file `name` that holds `content`: its line, its

@@ -39,10 +39,10 @@ pub fn path(path: &Path) -> io::Result<PathBuf> {
         reason = "by design: the one call to canonicalize"
     )]
     let canonical = std::fs::canonicalize(path)?;
-    if cfg!(windows) {
-        if let Some(plain) = canonical.to_str().and_then(plain) {
-            return Ok(PathBuf::from(plain));
-        }
+    if cfg!(windows)
+        && let Some(plain) = canonical.to_str().and_then(plain)
+    {
+        return Ok(PathBuf::from(plain));
     }
     Ok(canonical)
 }

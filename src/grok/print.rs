@@ -5,13 +5,13 @@ use std::collections::BTreeMap;
 use std::fmt::{Display, Write as _};
 use std::path::Path;
 
-use super::fit::{self, count, Step};
+use super::fit::{self, Step, count};
 use super::{Answer, Body, Request};
 use crate::budget::DEFAULT_BUDGET;
 use crate::fit::{counted, left_out};
 use crate::format::{
-    and_more, calls_by_name_note, elsewhere_note, more_by_name, names_phrase, noun, rel,
-    skipped_files_note, unread_definitions_note, BY_NAME,
+    BY_NAME, and_more, calls_by_name_note, elsewhere_note, more_by_name, names_phrase, noun, rel,
+    skipped_files_note, unread_definitions_note,
 };
 use crate::search::window;
 use crate::types::Skip;
@@ -326,11 +326,11 @@ fn kinds(count: impl Fn(Step) -> usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::grok::SiblingEntry;
     use crate::grok::fit::{
         steps,
         tests::{answer, bare, request},
     };
-    use crate::grok::SiblingEntry;
 
     /// A body line longer than the line width shows its start and its
     /// length; a short one shows whole.
@@ -422,7 +422,7 @@ mod tests {
         reason = "by design: the test reads the source it checks"
     )]
     fn the_printer_reads_nothing() {
-        use crate::search::print::tests::{identifiers, READS};
+        use crate::search::print::tests::{READS, identifiers};
         for file in ["print.rs", "fit.rs"] {
             let path = Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("src/grok")

@@ -1,7 +1,7 @@
 [package]
 name = "tilth"
 version = "0.17.0"
-edition = "2021"
+edition = "2024"
 rust-version.workspace = true
 description = "Smart code reading for AI agents. Definitions, callers, deps and function-level diffs from tree-sitter."
 license = "MIT"

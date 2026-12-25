@@ -8,7 +8,7 @@ use std::path::{Component, Path, PathBuf};
 use tilth_core::program::canonical;
 
 use super::{Call, Entry, Refused, WriteError};
-use crate::scope::{anchor_path, require_root, ScopeError};
+use crate::scope::{ScopeError, anchor_path, require_root};
 
 /// The directory, or the one file, every write of a call must land inside.
 /// It is a limit alone: no path is resolved against it.

@@ -3,10 +3,10 @@
 
 use std::path::Path;
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use tilth_core::program::canonical;
 
-use super::{dispatch_tool, tool_definitions, Services};
+use super::{Services, dispatch_tool, tool_definitions};
 use crate::config::Config;
 use crate::format::line_hash;
 use crate::git::tests::{git, repo};

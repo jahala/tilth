@@ -254,7 +254,7 @@ fn open_for_reading(path: &Path) -> io::Result<File> {
 /// usual way. `O_NONBLOCK` only kept the open from waiting on a pipe.
 #[cfg(unix)]
 fn clear_nonblocking(file: &File) -> io::Result<()> {
-    use rustix::fs::{fcntl_getfl, fcntl_setfl, OFlags};
+    use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
     let flags = fcntl_getfl(file)?;
     fcntl_setfl(file, flags.difference(OFlags::NONBLOCK))?;
     Ok(())
@@ -784,7 +784,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_regular_files_handle_blocks_as_usual() {
-        use rustix::fs::{fcntl_getfl, OFlags};
+        use rustix::fs::{OFlags, fcntl_getfl};
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("a.rs");
         std::fs::write(&path, "fn a() {}\n").unwrap();

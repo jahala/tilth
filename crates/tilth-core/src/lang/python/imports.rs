@@ -7,9 +7,9 @@ use std::sync::Arc;
 use tree_sitter::Node;
 
 use crate::lang::import_rules::{
-    compact, module_by_directory, module_by_stem, source_by_shape, spelled_exactly, text, Binding,
-    Import, ImportRules, Origin, Outside, ReExports, Reference, Resolver, Statements, Takes,
-    Target,
+    Binding, Import, ImportRules, Origin, Outside, ReExports, Reference, Resolver, Statements,
+    Takes, Target, compact, module_by_directory, module_by_stem, source_by_shape, spelled_exactly,
+    text,
 };
 use crate::manifests::Manifests;
 use crate::source::read_source;
@@ -144,10 +144,10 @@ fn target(reference: &Reference, file: &Path, _: &Manifests) -> Option<Target> {
         }
     }
     let mut named = submodules;
-    if !members.is_empty() {
-        if let Some(module) = module_file(dir, &import.source) {
-            named.extend(members.into_iter().map(|binding| (module.clone(), binding)));
-        }
+    if !members.is_empty()
+        && let Some(module) = module_file(dir, &import.source)
+    {
+        named.extend(members.into_iter().map(|binding| (module.clone(), binding)));
     }
     (!named.is_empty()).then_some(Target::ByName(named))
 }

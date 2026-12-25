@@ -12,7 +12,7 @@ use crate::types::Skip;
 use tilth_core::program::deps::MAX_EXPORTED_SYMBOLS;
 use tilth_core::program::lang::outline_language;
 use tilth_core::program::shown;
-use tilth_core::{detect_file_type, Call, Caller, Dependent, DepsResult, FileType, Link};
+use tilth_core::{Call, Caller, Dependent, DepsResult, FileType, Link, detect_file_type};
 
 /// Dependents an import or the target's package confirms listed before the
 /// rest are counted, unless the caller asks for the full list.
@@ -418,17 +418,17 @@ fn rows<'a>(deps: impl Iterator<Item = &'a Dependent>, scope: &Path, cap: usize)
             (first_line(caller), caller.to_string(), line, link)
         });
         // A file whose imports of the target tie none of its calls.
-        if !dep.calls.iter().any(|call| call.link == Link::Imports) {
-            if let Some(line) = dep.import_lines.first() {
-                let loc = format!("{file}:{line}");
-                match &dep.via {
-                    Some(via) => {
-                        let via = rel(via, scope);
-                        push(format!("{loc:<30} imports it through {via}"));
-                    }
-                    None => {
-                        push(format!("{loc:<30} imports it"));
-                    }
+        if !dep.calls.iter().any(|call| call.link == Link::Imports)
+            && let Some(line) = dep.import_lines.first()
+        {
+            let loc = format!("{file}:{line}");
+            match &dep.via {
+                Some(via) => {
+                    let via = rel(via, scope);
+                    push(format!("{loc:<30} imports it through {via}"));
+                }
+                None => {
+                    push(format!("{loc:<30} imports it"));
                 }
             }
         }
@@ -497,7 +497,7 @@ fn assemble(parts: &[&str]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::deps::{deps, Request};
+    use crate::deps::{Request, deps};
     use crate::fit::fits;
     use std::path::PathBuf;
     use tilth_core::{Call, LocalDep, SymbolPath};
@@ -877,11 +877,23 @@ mod tests {
         let src = tmp.path().join("src");
         std::fs::create_dir(&src).unwrap();
         let files = [
-            ("main.rs", "mod foo;\nmod bar;\n\nfn main() {\n    foo::run_engine();\n    let w = foo::Widget::new();\n    w.render();\n}\n"),
-            ("foo.rs", "pub struct Widget;\n\nimpl Widget {\n    pub fn new() -> Self { Widget }\n    pub fn render(&self) {}\n}\n\npub fn run_engine() {}\n"),
-            ("bar.rs", "use crate::foo::Widget;\nuse super::foo;\n\npub fn build() -> Widget { foo::run_engine(); Widget::new() }\npub fn rebuild() { foo::run_engine(); }\n"),
+            (
+                "main.rs",
+                "mod foo;\nmod bar;\n\nfn main() {\n    foo::run_engine();\n    let w = foo::Widget::new();\n    w.render();\n}\n",
+            ),
+            (
+                "foo.rs",
+                "pub struct Widget;\n\nimpl Widget {\n    pub fn new() -> Self { Widget }\n    pub fn render(&self) {}\n}\n\npub fn run_engine() {}\n",
+            ),
+            (
+                "bar.rs",
+                "use crate::foo::Widget;\nuse super::foo;\n\npub fn build() -> Widget { foo::run_engine(); Widget::new() }\npub fn rebuild() { foo::run_engine(); }\n",
+            ),
             // Sorts first by path, so only the rule puts it last.
-            ("a_unrelated.rs", "pub struct Other;\nimpl Other { pub fn new() -> Self { Other } pub fn render(&self) {} }\npub fn go() { let o = Other::new(); o.render(); }\n"),
+            (
+                "a_unrelated.rs",
+                "pub struct Other;\nimpl Other { pub fn new() -> Self { Other } pub fn render(&self) {} }\npub fn go() { let o = Other::new(); o.render(); }\n",
+            ),
         ];
         for (name, text) in files {
             std::fs::write(src.join(name), text).unwrap();
@@ -1415,7 +1427,7 @@ mod tests {
         reason = "by design: the test reads the source it checks"
     )]
     fn the_printer_reads_nothing() {
-        use crate::search::print::tests::{identifiers, READS};
+        use crate::search::print::tests::{READS, identifiers};
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/deps/print.rs");
         let source = std::fs::read_to_string(path).unwrap();
         let names = identifiers(&source[..source.find("#[cfg(test)]").unwrap()]);

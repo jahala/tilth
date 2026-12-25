@@ -2,18 +2,18 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::{self, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use tilth_core::program::callers::{find_callers, Lead, Sought};
+use tilth_core::program::callers::{Lead, Sought, find_callers};
 use tilth_core::program::scope::Holder;
 use tilth_core::program::{canonical, scope};
 use tilth_core::{
-    detect_file_type_with_content, is_test_file, BloomFilterCache, Caller, FileType, Lang,
-    OutlineKind, Parsed, Walk, WalkConfig,
+    BloomFilterCache, Caller, FileType, Lang, OutlineKind, Parsed, Walk, WalkConfig,
+    detect_file_type_with_content, is_test_file,
 };
 
 use rayon::prelude::*;
 
 use crate::diff::matching::{build_diff_symbols, match_symbols};
-use crate::diff::{ChangeType, Edit, BLAST_STOP_AFTER};
+use crate::diff::{BLAST_STOP_AFTER, ChangeType, Edit};
 use crate::format::{
     calls_by_name_note, elsewhere_note, names_phrase, noun, rel, skipped_files_note,
 };

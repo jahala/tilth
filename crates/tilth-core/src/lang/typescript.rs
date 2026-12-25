@@ -1,7 +1,7 @@
 //! TypeScript language spec. Shares callee/sibling queries with JS/TSX.
 
 use crate::lang::definitions::{Definitions, Row, Thing};
-use crate::lang::javascript::{exported, function_value, CALLEE_QUERY, MEMBER_FUNCTION, SIBLINGS};
+use crate::lang::javascript::{CALLEE_QUERY, MEMBER_FUNCTION, SIBLINGS, exported, function_value};
 use crate::lang::spec::{CallForms, EntryRules, LangSpec, StdlibRule, StripFamily};
 
 /// What a TypeScript or a TSX node defines. A property of a type written in a

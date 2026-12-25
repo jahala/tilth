@@ -7,7 +7,7 @@
 //! does not name. `main.rs` is a crate of its own above the program's
 //! library, so the compiler holds it there.
 
-use crate::source::{files, leaves, production, File, Named, Token};
+use crate::source::{File, Named, Token, files, leaves, production};
 
 /// The modules of a crate, or of a folder of one, a line of them at a time,
 /// from the bottom up. A module uses those of the lines before its own; those
@@ -142,10 +142,10 @@ fn named(code: &[Token], home: &[String]) -> Vec<Named> {
         let Some(start) = base.and_then(|depth| home.get(..depth)) else {
             continue;
         };
-        if let [colons, tree @ ..] = &code[at + 1..] {
-            if colons.text == "::" {
-                leaves(tree, start, &mut names);
-            }
+        if let [colons, tree @ ..] = &code[at + 1..]
+            && colons.text == "::"
+        {
+            leaves(tree, start, &mut names);
         }
     }
     names

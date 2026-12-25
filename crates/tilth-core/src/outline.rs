@@ -9,7 +9,7 @@ use crate::lang::import_rules::Import;
 use crate::lang::is_test_file;
 use crate::lang::table::spec;
 use crate::lang::treesitter::{
-    is_or_body_of, is_type_reference, node_text_simple, NodeTextMode, PASS_THROUGH_KINDS,
+    NodeTextMode, PASS_THROUGH_KINDS, is_or_body_of, is_type_reference, node_text_simple,
 };
 use crate::parsed::Parsed;
 use crate::test_structure::test_entries;

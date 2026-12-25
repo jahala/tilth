@@ -14,7 +14,7 @@ use serde_json::Value;
 use crate::config::Config;
 use crate::diag;
 use crate::scope::ServerRoot;
-use crate::timeout::{spawn_with_timeout, SpawnFailure, ThreadTracker, TimeLimit};
+use crate::timeout::{SpawnFailure, ThreadTracker, TimeLimit, spawn_with_timeout};
 
 #[cfg(test)]
 mod pinned_tests;
@@ -289,7 +289,7 @@ impl<W: Write> Connection<W> {
                         code: -32700,
                         message: format!("parse error: {e}"),
                     }),
-                })
+                });
             }
         };
         let method = msg.get("method").and_then(Value::as_str);
@@ -933,10 +933,14 @@ mod tests {
             1295,
             "SERVER_INSTRUCTIONS byte count drifted from baseline"
         );
-        assert!(SERVER_INSTRUCTIONS
-            .starts_with("tilth — code intelligence MCP server. Replaces grep, cat, find, ls"));
-        assert!(SERVER_INSTRUCTIONS
-            .ends_with("DO NOT re-read files already shown in expanded search results."));
+        assert!(
+            SERVER_INSTRUCTIONS
+                .starts_with("tilth — code intelligence MCP server. Replaces grep, cat, find, ls")
+        );
+        assert!(
+            SERVER_INSTRUCTIONS
+                .ends_with("DO NOT re-read files already shown in expanded search results.")
+        );
         assert!(
             !SERVER_INSTRUCTIONS.contains("\n\n\n"),
             "SERVER_INSTRUCTIONS must not introduce triple newlines (likely a trailing-newline drift in prompts/mcp-base.md)"
@@ -955,9 +959,14 @@ mod tests {
         // native-vs-tilth steering for weaker models stays verbatim, and that the
         // per-tool parameter manuals are gone from the always-on instructions field.
         assert!(SERVER_INSTRUCTIONS.contains("DO NOT use Grep, Read, or Glob."));
-        assert!(SERVER_INSTRUCTIONS
-            .contains("To check what changed, use tilth_diff instead of Bash(git diff/git log)."));
-        assert!(SERVER_INSTRUCTIONS.contains("DO NOT use Bash(git diff) or Bash(git log --patch)."));
+        assert!(
+            SERVER_INSTRUCTIONS.contains(
+                "To check what changed, use tilth_diff instead of Bash(git diff/git log)."
+            )
+        );
+        assert!(
+            SERVER_INSTRUCTIONS.contains("DO NOT use Bash(git diff) or Bash(git log --patch).")
+        );
         assert!(
             !SERVER_INSTRUCTIONS.contains("expand (default 2)"),
             "per-tool parameter manuals belong in the tool schemas, not the instructions field"
@@ -975,8 +984,11 @@ mod tests {
             EDIT_MODE_EXTRA.starts_with("\n\ntilth_write replaces the host Edit and Write tools."),
             "EDIT_MODE_EXTRA must keep its leading blank-line separator so format!(\"{{S}}{{E}}\") emits one blank line between sections"
         );
-        assert!(EDIT_MODE_EXTRA
-            .ends_with("DO NOT use the host Edit or Write tool. Use tilth_write for all writes."));
+        assert!(
+            EDIT_MODE_EXTRA.ends_with(
+                "DO NOT use the host Edit or Write tool. Use tilth_write for all writes."
+            )
+        );
         assert!(
             !EDIT_MODE_EXTRA.contains("\n\n\n"),
             "EDIT_MODE_EXTRA must not introduce triple newlines"

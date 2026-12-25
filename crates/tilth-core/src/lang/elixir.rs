@@ -7,13 +7,13 @@
 use crate::lang::definitions::{Definitions, Difference, Row, Thing};
 use crate::lang::entries::header;
 use crate::lang::import_rules::{
-    compact, join_path, last_name, module_by_stem, text, Binding, Import, ImportRules, Reference,
-    Statements,
+    Binding, Import, ImportRules, Reference, Statements, compact, join_path, last_name,
+    module_by_stem, text,
 };
 use crate::lang::spec::{
     CallForms, EntryRules, LangSpec, NameRule, OutlineWords, StdlibRule, TestRules,
 };
-use crate::lang::treesitter::{first_line, has_child, node_text_simple, NodeTextMode};
+use crate::lang::treesitter::{NodeTextMode, first_line, has_child, node_text_simple};
 use crate::types::OutlineKind;
 
 const CALLEE_QUERY: &str = concat!(
@@ -178,8 +178,8 @@ fn attribute_name<'a>(node: tree_sitter::Node<'a>, lines: &[&'a str]) -> Option<
 fn arguments(node: tree_sitter::Node) -> Option<tree_sitter::Node> {
     let mut cursor = node.walk();
     // Node is Copy (arena index) — the returned node survives cursor drop.
-    let result = node.children(&mut cursor).find(|c| c.kind() == "arguments");
-    result
+
+    node.children(&mut cursor).find(|c| c.kind() == "arguments")
 }
 
 /// Extract function name from the first argument of a `def`/`defp`/`defmacro` call.

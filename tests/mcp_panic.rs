@@ -18,7 +18,7 @@ use std::io::Write as _;
 use std::path::Path;
 use std::process::{Command, ExitStatus, Stdio};
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 /// What one server run printed, and how it ended.
 struct Run {
