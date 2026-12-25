@@ -9,7 +9,9 @@ use crate::lang::import_rules::{
     ancestors, compact, is_under, join_path, last_name, module_by_stem, source_by_shape, text,
     Binding, Import, ImportRules, Members, Package, Reference, Resolver, Statements, Target,
 };
-use crate::lang::spec::{EntryRules, LangSpec, NameRule, OutlineWords, StdlibRule, TestRules};
+use crate::lang::spec::{
+    CallForms, EntryRules, LangSpec, NameRule, OutlineWords, StdlibRule, TestRules,
+};
 use crate::lang::treesitter::is_bodiless;
 use crate::manifests::Manifests;
 use crate::parser::{self, plain_text};
@@ -58,6 +60,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     strip_family: None,
     callee_filter: None,
     is_callee_keyword: |_| false,
+    call_forms: CallForms::PLAIN,
     tests: TestRules {
         file_name: |_, extension| (extension == "phpt").then_some("*.phpt"),
         ..TestRules::BY_DIRECTORY

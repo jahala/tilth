@@ -21,6 +21,32 @@ use crate::types::{Lang, OutlineEntry, OutlineKind, TestEntry};
 /// bytes.
 pub(crate) type CalleeFilterFn = fn(&tree_sitter::Node, &[u8]) -> bool;
 
+/// What the form of a call says, in one language, of what it calls.
+pub(crate) struct CallForms {
+    /// The code in a type calls a member of it by its bare name.
+    pub(crate) members_bare: bool,
+    /// What stands before a `.` is always a value, as `::` parts the names of
+    /// modules and types.
+    pub(crate) dot_follows_value: bool,
+    /// A macro can open a namespace, so that what is in one can look like it
+    /// stands outside.
+    pub(crate) macros_open_namespaces: bool,
+    /// Reads the type whose values a definition is called on though it stands
+    /// outside of it: `Path` of Kotlin's `fun Path.open()`.
+    pub(crate) extended_type: Option<for<'t> fn(Node, &'t str) -> Option<&'t str>>,
+}
+
+impl CallForms {
+    /// A language where a bare name is no member's, and where only what a name
+    /// is bound to tells a value from a module.
+    pub(crate) const PLAIN: Self = Self {
+        members_bare: false,
+        dot_follows_value: false,
+        macros_open_namespaces: false,
+        extended_type: None,
+    };
+}
+
 /// All per-language data and behavior in one record. Read via `table::spec`.
 pub struct LangSpec {
     /// Human-readable language name (`lang_display_name`).
@@ -70,6 +96,8 @@ pub struct LangSpec {
     /// Whether a name is a keyword whose use parses as a call, which a list
     /// of callees leaves out. A search for its callers still finds it.
     pub(crate) is_callee_keyword: fn(&str) -> bool,
+    /// What the form of a call says of what it calls.
+    pub(crate) call_forms: CallForms,
     /// Where its tests are, and how a test file lists them.
     pub tests: TestRules,
     /// The words an outline prints before a name.

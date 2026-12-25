@@ -6,8 +6,8 @@ mod imports;
 use crate::lang::definitions::{Definitions, Difference, Row, Thing};
 use crate::lang::entries::{header, signature_of};
 use crate::lang::spec::{
-    EntryRules, InSourceTests, LangSpec, NameRule, OutlineWords, OwnObject, SiblingRules,
-    StdlibRule, StripFamily, TestRules,
+    CallForms, EntryRules, InSourceTests, LangSpec, NameRule, OutlineWords, OwnObject,
+    SiblingRules, StdlibRule, StripFamily, TestRules,
 };
 use crate::lang::treesitter::extract_impl_type;
 
@@ -155,6 +155,10 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     strip_family: Some(StripFamily::Rust),
     callee_filter: Some(callee_is_call),
     is_callee_keyword: |_| false,
+    call_forms: CallForms {
+        dot_follows_value: true,
+        ..CallForms::PLAIN
+    },
     tests: TESTS,
     words: OutlineWords {
         interface: "trait",

@@ -2,7 +2,7 @@
 
 use crate::lang::definitions::{Definitions, Row, Thing};
 use crate::lang::javascript::{exported, function_value, CALLEE_QUERY, MEMBER_FUNCTION, SIBLINGS};
-use crate::lang::spec::{EntryRules, LangSpec, StdlibRule, StripFamily};
+use crate::lang::spec::{CallForms, EntryRules, LangSpec, StdlibRule, StripFamily};
 
 /// What a TypeScript or a TSX node defines. A property of a type written in a
 /// function's signature is local to it.
@@ -57,6 +57,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     strip_family: Some(StripFamily::JsTs),
     callee_filter: None,
     is_callee_keyword: |_| false,
+    call_forms: CallForms::PLAIN,
     tests: crate::lang::javascript::TESTS,
     words: crate::lang::javascript::WORDS,
 };

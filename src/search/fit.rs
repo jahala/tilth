@@ -487,6 +487,7 @@ mod tests {
                     .collect(),
             },
             calls: Capped::default(),
+            calls_by_name_only: 0,
             siblings: Capped::default(),
         };
         let one = |body| Entry::Definition {

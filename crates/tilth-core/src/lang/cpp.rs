@@ -4,7 +4,7 @@ use tree_sitter::Node;
 
 use crate::lang::definitions::{Definitions, Difference, Row, Thing};
 use crate::lang::spec::{
-    EntryRules, LangSpec, NameRule, OutlineWords, StdlibRule, StripFamily, TestRules,
+    CallForms, EntryRules, LangSpec, NameRule, OutlineWords, StdlibRule, StripFamily, TestRules,
 };
 use crate::lang::treesitter::{
     declared_name, declares_function, extract_definition_name, first_line, PASS_THROUGH_KINDS,
@@ -140,6 +140,12 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     strip_family: Some(StripFamily::CppC),
     callee_filter: Some(callee_is_call),
     is_callee_keyword: |_| false,
+    call_forms: CallForms {
+        members_bare: true,
+        dot_follows_value: true,
+        macros_open_namespaces: true,
+        ..CallForms::PLAIN
+    },
     tests: TestRules::BY_DIRECTORY,
     words: OutlineWords::COMMON,
 };

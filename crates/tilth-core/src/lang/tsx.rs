@@ -1,7 +1,7 @@
 //! TSX language spec. Shares callee/sibling queries with JS/TS.
 
 use crate::lang::javascript::{CALLEE_QUERY, SIBLINGS};
-use crate::lang::spec::{LangSpec, StdlibRule, StripFamily};
+use crate::lang::spec::{CallForms, LangSpec, StdlibRule, StripFamily};
 
 pub(crate) const SPEC: LangSpec = LangSpec {
     display: "TSX",
@@ -21,6 +21,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     strip_family: Some(StripFamily::JsTs),
     callee_filter: None,
     is_callee_keyword: |_| false,
+    call_forms: CallForms::PLAIN,
     tests: crate::lang::javascript::TESTS,
     words: crate::lang::javascript::WORDS,
 };

@@ -1495,6 +1495,33 @@ mod tests {
         assert!(!calls.contains("more"), "{calls}");
     }
 
+    /// A callee that only its name ties to the call says so, on both hops, and
+    /// one whose name two types share is counted. A call of the same name on
+    /// another type is no call of the definition itself.
+    #[test]
+    fn the_calls_footer_marks_the_callees_found_by_name() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(
+            tmp.path().join("till.rs"),
+            "struct Till;\nimpl Till {\n    fn ring(&self, book: &Book) { book.note(); }\n    fn close(&self) {}\n    fn target(&self) {}\n}\nstruct Book;\nimpl Book {\n    fn note(&self) {}\n    fn close(&self) {}\n}\nfn target(a: Till) {\n    a.ring();\n    a.close();\n    a.target();\n}\n",
+        )
+        .unwrap();
+        let out = answer_to(
+            symbols("target"),
+            Walk::new(tmp.path(), WalkConfig::default()),
+            2,
+            DEFAULT_BUDGET,
+        );
+        assert_eq!(
+            footer_block(&out, "-- calls --"),
+            "-- calls --\n  \
+             ring  till.rs:3-3  fn ring(&self, book: &Book) (by name)\n    \
+             -> note  till.rs:9-9  fn note(&self) (by name)\n  \
+             target  till.rs:5-5  fn target(&self) (by name)\n  \
+             ... and 1 more by name only"
+        );
+    }
+
     /// An expanded `target` that calls one function per entry of `hubs`,
     /// each of which calls as many leaf functions as its entry says.
     fn expand_hubs(hubs: &[usize]) -> String {

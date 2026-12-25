@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 use tilth_core::program::cache::OutlineCache;
 use tilth_core::program::callees;
-use tilth_core::program::callees::ResolvedCalleeNode;
+use tilth_core::program::callees::{Callees, ResolvedCallee, ResolvedCalleeNode};
 use tilth_core::program::scope::{
     definition_holder_at, enclosing_definition_at, split_qualified, Holder,
 };
@@ -224,8 +224,10 @@ impl<'r> Reader<'r> {
             &[shown_range(hit, &content)],
             &hidden(hit, &content),
         )?;
-        let (calls, siblings) = match (&parsed, hit.range()) {
-            (Some(parsed), Some(range)) => (self.calls(hit, parsed), siblings(hit, parsed, range)),
+        let ((calls, calls_by_name_only), siblings) = match (&parsed, hit.range()) {
+            (Some(parsed), Some(range)) => {
+                (self.calls(hit, parsed, range), siblings(hit, parsed, range))
+            }
             _ => Default::default(),
         };
         if let Some((start, _)) = hit.range() {
@@ -236,21 +238,31 @@ impl<'r> Reader<'r> {
         Some(Body::Source {
             fence,
             calls,
+            calls_by_name_only,
             siblings,
         })
     }
 
-    /// The functions the definition `hit` calls, other files' first, each
-    /// with the ones it calls in turn.
-    fn calls(&self, hit: &Hit, parsed: &Parsed) -> Capped<ResolvedCalleeNode> {
-        let names = callees::extract_callee_names(parsed, hit.range());
-        if names.is_empty() {
-            return Capped::default();
-        }
-        let first_hop = callees::resolve_callees(&names, &hit.path, parsed, self.bloom);
+    /// The functions the definition `hit`, on the lines of `range`, calls,
+    /// other files' first, each with the ones it calls in turn, and how many
+    /// names it calls that are found by name only.
+    fn calls(
+        &self,
+        hit: &Hit,
+        parsed: &Parsed,
+        range: (u32, u32),
+    ) -> (Capped<ResolvedCalleeNode>, usize) {
+        let Callees {
+            resolved: first_hop,
+            by_name_only,
+            ..
+        } = callees::resolve_callees(&hit.path, parsed, range, self.bloom);
+        let is_itself = |callee: &ResolvedCallee| {
+            callee.file == hit.path && (callee.start_line..=callee.end_line).contains(&hit.line)
+        };
         let mut shown: Vec<_> = first_hop
             .iter()
-            .filter(|c| hit.name() != Some(c.name.as_str()))
+            .filter(|callee| !is_itself(callee))
             .cloned()
             .collect();
         let found = shown.len();
@@ -267,7 +279,7 @@ impl<'r> Reader<'r> {
             self.bloom,
             CHILDREN_SHOWN,
         );
-        Capped { rows, found }
+        (Capped { rows, found }, by_name_only)
     }
 }
 

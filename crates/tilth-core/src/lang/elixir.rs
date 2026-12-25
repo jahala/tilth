@@ -10,7 +10,9 @@ use crate::lang::import_rules::{
     compact, join_path, last_name, module_by_stem, text, Binding, Import, ImportRules, Reference,
     Statements,
 };
-use crate::lang::spec::{EntryRules, LangSpec, NameRule, OutlineWords, StdlibRule, TestRules};
+use crate::lang::spec::{
+    CallForms, EntryRules, LangSpec, NameRule, OutlineWords, StdlibRule, TestRules,
+};
 use crate::lang::treesitter::{first_line, has_child, node_text_simple, NodeTextMode};
 use crate::types::OutlineKind;
 
@@ -347,6 +349,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     strip_family: None,
     callee_filter: Some(callee_is_call),
     is_callee_keyword: is_keyword,
+    call_forms: CallForms::PLAIN,
     tests: TESTS,
     words: OutlineWords {
         interface: "protocol",

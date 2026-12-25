@@ -10,7 +10,7 @@ pub(crate) mod print;
 use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
-use tilth_core::program::callees::{extract_callee_names, resolve_callees, ResolvedCallee};
+use tilth_core::program::callees::{resolve_callees, Callees, ResolvedCallee};
 use tilth_core::program::lang::outline_language;
 use tilth_core::program::scope::decorated_definition_line;
 use tilth_core::program::spec::OutlineWords;
@@ -509,6 +509,9 @@ pub(crate) struct Answer {
     pub body: Body,
     pub callees_internal: Vec<ResolvedCallee>,
     pub callees_external: Vec<String>,
+    /// How many of the called names only have definitions that the calls
+    /// seldom mean.
+    pub callees_by_name_only: usize,
     /// Imported code files over the size limit that hold an extern
     /// callee's name. Callee resolution does not parse them, so an extern
     /// callee may be defined there.
@@ -563,19 +566,14 @@ fn gather(
     let entries = parsed.as_ref().map_or_else(Vec::new, outline_entries);
 
     // --- Callees -----------------------------------------------------------
-    let callee_names = parsed.as_ref().map_or_else(Vec::new, |parsed| {
-        extract_callee_names(parsed, Some((target.start_line, target.end_line)))
+    let Callees {
+        resolved,
+        by_name_only: callees_by_name_only,
+        unresolved: externals,
+    } = parsed.as_ref().map_or_else(Callees::default, |parsed| {
+        let lines = (target.start_line, target.end_line);
+        resolve_callees(&target.path, parsed, lines, bloom)
     });
-    let resolved = parsed.as_ref().map_or_else(Vec::new, |parsed| {
-        resolve_callees(&callee_names, &target.path, parsed, bloom)
-    });
-
-    let resolved_names: HashSet<&str> = resolved.iter().map(|c| c.name.as_str()).collect();
-    let externals: Vec<String> = callee_names
-        .iter()
-        .filter(|n| !resolved_names.contains(n.as_str()))
-        .cloned()
-        .collect();
     let callees_maybe_in = parsed.as_ref().map_or_else(Vec::new, |parsed| {
         oversized_imports_holding(&target.path, parsed, &externals)
     });
@@ -726,7 +724,7 @@ fn gather(
         && (target.end_line.saturating_sub(target.start_line) as usize + 1)
             <= WRAPPER_MAX_BODY_LINES
         && total_callees_internal == 1
-        && total_callees_external == 0
+        && callees_by_name_only + total_callees_external == 0
     {
         // `lone_internal_callee` is the pre-cap single callee, so it is `Some`
         // here whatever `caps.max_callees` is. The `start_line > 0` guard skips a
@@ -754,6 +752,7 @@ fn gather(
         body,
         callees_internal,
         callees_external,
+        callees_by_name_only,
         callees_maybe_in,
         callers,
         siblings,
@@ -2912,6 +2911,38 @@ impl OutlineCache {
             ("pkg/app.py", "def run():\n    target()\n"),
             ("tests/helpers.py", "def helper():\n    target()\n"),
         ]);
+    }
+
+    /// A callee that only its name ties to the call says so, and one whose
+    /// name two types share is counted, not guessed.
+    #[test]
+    fn a_callee_found_by_name_says_so() {
+        let tmp = tempfile::tempdir().unwrap();
+        write_fixture(
+            tmp.path(),
+            "till.rs",
+            "struct Till;\nimpl Till {\n    fn ring(&self) {}\n    fn close(&self) {}\n}\nstruct Shop;\nimpl Shop {\n    fn close(&self) {}\n}\nfn pay() {}\nfn target(a: Till) {\n    pay();\n    a.ring();\n    a.close();\n    a.len();\n}\n",
+        );
+        let result = gather(
+            "target",
+            Walk::new(tmp.path(), WalkConfig::default()),
+            &BloomFilterCache::default(),
+            GrokCaps::default(),
+            &Config::default(),
+        )
+        .unwrap();
+        let rendered = whole(&result, tmp.path());
+        assert!(
+            rendered.contains(
+                "## callees (2 internal, 1 extern)\n  \
+                 till.rs\n    \
+                 ring                 [3-3]   fn ring(&self) (by name)\n    \
+                 pay                  [10-10]   fn pay()\n\
+                 len                  extern\n\
+                 ... and 1 more by name only\n"
+            ),
+            "{rendered}"
+        );
     }
 
     /// Every unresolved callee whose name a big imported file held was

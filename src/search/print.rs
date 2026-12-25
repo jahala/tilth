@@ -313,11 +313,12 @@ fn body_lines(out: &mut String, body: &Body, hit: &Hit, path: &str, facts: &Sear
         Body::Source {
             fence: code,
             calls: called,
+            calls_by_name_only,
             siblings: members,
         } => {
             out.push('\n');
             fence(out, code, path, &facts.hits, None);
-            calls(out, called, &facts.scope);
+            calls(out, called, *calls_by_name_only, &facts.scope);
             siblings(out, members, path);
         }
     }
@@ -351,8 +352,8 @@ fn fence(out: &mut String, code: &Fence, path: &str, hits: &RegexMatcher, call: 
 }
 
 /// The `-- calls --` footer: each callee, and under it the ones it calls.
-fn calls(out: &mut String, calls: &Capped<ResolvedCalleeNode>, root: &Path) {
-    if calls.rows.is_empty() {
+fn calls(out: &mut String, calls: &Capped<ResolvedCalleeNode>, by_name_only: usize, root: &Path) {
+    if calls.rows.is_empty() && by_name_only == 0 {
         return;
     }
     out.push_str("\n\n-- calls --");
@@ -368,6 +369,9 @@ fn calls(out: &mut String, calls: &Capped<ResolvedCalleeNode>, root: &Path) {
     if let Some(more) = format::and_more(calls.found, calls.rows.len()) {
         let _ = write!(out, "\n  ... {more}");
     }
+    if by_name_only > 0 {
+        let _ = write!(out, "\n  ... and {by_name_only} more by name only");
+    }
 }
 
 /// One callee row: its name, place and signature.
@@ -382,6 +386,9 @@ fn callee(out: &mut String, lead: &str, callee: &ResolvedCallee, root: &Path) {
     );
     if let Some(signature) = &callee.signature {
         let _ = write!(out, "  {signature}");
+    }
+    if callee.by_name {
+        out.push_str(" (by name)");
     }
 }
 

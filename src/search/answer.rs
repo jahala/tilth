@@ -190,6 +190,9 @@ pub(super) enum Body {
         /// The functions the definition calls, each with the ones it calls
         /// in turn. Empty when it calls none that resolve.
         calls: Capped<ResolvedCalleeNode>,
+        /// How many of the names it calls only have definitions that the
+        /// calls seldom mean.
+        calls_by_name_only: usize,
         /// The members of the definition's parent that it refers to.
         siblings: Capped<ResolvedSibling>,
     },

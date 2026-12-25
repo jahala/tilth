@@ -7,7 +7,9 @@ mod load_path;
 use tree_sitter::Node;
 
 use crate::lang::definitions::{Definitions, Difference, Row, Thing};
-use crate::lang::spec::{EntryRules, LangSpec, NameRule, OutlineWords, StdlibRule, TestRules};
+use crate::lang::spec::{
+    CallForms, EntryRules, LangSpec, NameRule, OutlineWords, StdlibRule, TestRules,
+};
 use crate::lang::treesitter::assigned_name;
 
 /// Every identifier: `callee_is_call` decides which ones call a method.
@@ -216,6 +218,10 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     strip_family: None,
     callee_filter: Some(callee_is_call),
     is_callee_keyword: |_| false,
+    call_forms: CallForms {
+        members_bare: true,
+        ..CallForms::PLAIN
+    },
     tests: TESTS,
     words: OutlineWords::COMMON,
 };

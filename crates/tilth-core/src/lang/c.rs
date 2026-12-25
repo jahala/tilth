@@ -12,7 +12,7 @@ use crate::lang::import_rules::{
     ImportRules, Reference, Resolver, Statements, Target,
 };
 use crate::lang::spec::{
-    EntryRules, LangSpec, NameRule, OutlineWords, StdlibRule, StripFamily, TestRules,
+    CallForms, EntryRules, LangSpec, NameRule, OutlineWords, StdlibRule, StripFamily, TestRules,
 };
 use crate::lang::treesitter::extract_definition_name;
 use crate::manifests::Manifests;
@@ -72,6 +72,10 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     strip_family: Some(StripFamily::CppC),
     callee_filter: None,
     is_callee_keyword: |_| false,
+    call_forms: CallForms {
+        dot_follows_value: true,
+        ..CallForms::PLAIN
+    },
     tests: TestRules::BY_DIRECTORY,
     words: OutlineWords::COMMON,
 };

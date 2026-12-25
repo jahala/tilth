@@ -7,7 +7,7 @@ use crate::lang::import_rules::{
     module_by_stem, text, Binding, Import, ImportRules, Reference, Resolver, Statements, Target,
 };
 use crate::lang::spec::{
-    EntryRules, LangSpec, NameRule, OutlineWords, StdlibRule, StripFamily, TestRules,
+    CallForms, EntryRules, LangSpec, NameRule, OutlineWords, StdlibRule, StripFamily, TestRules,
 };
 use crate::lang::treesitter::{
     extract_definition_name, in_function, node_text_simple, NodeTextMode,
@@ -107,6 +107,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     strip_family: Some(StripFamily::Bash),
     callee_filter: None,
     is_callee_keyword: |_| false,
+    call_forms: CallForms::PLAIN,
     tests: TESTS,
     words: OutlineWords::COMMON,
 };

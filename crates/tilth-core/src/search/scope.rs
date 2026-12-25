@@ -116,22 +116,32 @@ pub fn definition_owner(node: tree_sitter::Node, lines: &[&str], lang: Lang) -> 
     if let Some(owner) = receiver_type(node, lines).or_else(|| declarator_scope(node, lines)) {
         return Some(owner);
     }
-    let defines = &spec(lang).defines;
-    let mut parent = node.parent();
-    while let Some(p) = parent {
-        // The table names an `impl` by its type as written: `Store<T>`.
-        let name = if p.kind() == "impl_item" {
-            p.child_by_field_name("type")
-                .and_then(|t| base_type_name(t, lines))
-        } else {
-            defines.owner(p, lines)
-        };
-        if name.is_some() {
-            return name;
-        }
-        parent = p.parent();
+    std::iter::successors(node.parent(), tree_sitter::Node::parent)
+        .find_map(|around| owner_name(around, lines, lang))
+}
+
+/// The name `node` gives as the owner of the definitions in it.
+fn owner_name(node: tree_sitter::Node, lines: &[&str], lang: Lang) -> Option<String> {
+    // The table names an `impl` by its type as written: `Store<T>`.
+    if node.kind() == "impl_item" {
+        node.child_by_field_name("type")
+            .and_then(|t| base_type_name(t, lines))
+    } else {
+        spec(lang).defines.owner(node, lines)
     }
-    None
+}
+
+/// The names of the types and modules around `node`, the nearest first, among
+/// them the type a Go method or a C++ member defined outside its class names.
+pub(super) fn owners_around<'a>(
+    node: tree_sitter::Node<'a>,
+    lines: &'a [&'a str],
+    lang: Lang,
+) -> impl Iterator<Item = String> + 'a {
+    std::iter::successors(node.parent(), tree_sitter::Node::parent).flat_map(move |around| {
+        let named = receiver_type(around, lines).or_else(|| declarator_scope(around, lines));
+        named.into_iter().chain(owner_name(around, lines, lang))
+    })
 }
 
 /// Split a qualified name into its owner and its bare name, at the last `::`
@@ -260,7 +270,7 @@ pub(super) fn call_head(callee: tree_sitter::Node, content: &str) -> Option<Stri
 /// starts at the separator (Swift's `navigation_suffix`), the node above
 /// it holds the rest. A Rust macro's token tree holds every token before
 /// the call, so there [`token_receiver`] reads them.
-fn receiver<'a>(callee: tree_sitter::Node, content: &'a str) -> Option<&'a str> {
+pub(super) fn receiver<'a>(callee: tree_sitter::Node, content: &'a str) -> Option<&'a str> {
     let mut holder = callee.parent()?;
     loop {
         let before = content
@@ -302,6 +312,22 @@ fn token_receiver(tokens: &str) -> &str {
     } else {
         rest
     }
+}
+
+/// Whether `receiver`, what the call of `callee` is written through, is the
+/// object or the type the call is in: `self`, `$this`, or the name that the Go
+/// method around the call gives its receiver.
+pub(super) fn is_own(receiver: &str, callee: tree_sitter::Node, content: &str) -> bool {
+    let word = receiver.strip_prefix('$').unwrap_or(receiver);
+    if SELF_QUALIFIERS.contains(&word) || matches!(word, "static" | "__MODULE__") {
+        return true;
+    }
+    let method = std::iter::successors(callee.parent(), tree_sitter::Node::parent)
+        .find(|around| around.kind() == "method_declaration");
+    let own = method
+        .and_then(receiver_parameter)
+        .and_then(|parameter| parameter.child_by_field_name("name"));
+    own.is_some_and(|name| &content[name.byte_range()] == receiver)
 }
 
 /// The owner a call's own syntax names for the definition it calls: its
@@ -478,15 +504,23 @@ pub fn names_module(qualifier: &str, path: &Path, root: tree_sitter::Node, lines
 
 /// A Go method's receiver type: `Context` in `func (c *Context) reset()`.
 fn receiver_type(node: tree_sitter::Node, lines: &[&str]) -> Option<String> {
-    if node.kind() != "method_declaration" {
+    base_type_name(
+        receiver_parameter(node)?.child_by_field_name("type")?,
+        lines,
+    )
+}
+
+/// The parameter a Go method takes its receiver by.
+fn receiver_parameter(method: tree_sitter::Node) -> Option<tree_sitter::Node> {
+    if method.kind() != "method_declaration" {
         return None;
     }
-    let receiver = node.child_by_field_name("receiver")?;
+    let receiver = method.child_by_field_name("receiver")?;
     let mut cursor = receiver.walk();
-    let param = receiver
+    let parameter = receiver
         .named_children(&mut cursor)
-        .find(|c| c.kind() == "parameter_declaration")?;
-    base_type_name(param.child_by_field_name("type")?, lines)
+        .find(|c| c.kind() == "parameter_declaration");
+    parameter
 }
 
 /// The class a C or C++ function definition names in its declarator, as

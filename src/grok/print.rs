@@ -149,7 +149,7 @@ impl Page<'_> {
 
     fn callees(&self, out: &mut String) {
         let answer = self.answer;
-        if answer.held(Step::Callee) == 0 {
+        if answer.held(Step::Callee) + answer.callees_by_name_only == 0 {
             return;
         }
         let _ = writeln!(
@@ -162,13 +162,16 @@ impl Page<'_> {
         self.by_file(
             out,
             answer.callees_internal[..internal].iter().map(|callee| {
-                let row = format!(
+                let mut row = format!(
                     "{:<20} [{}-{}]   {}",
                     callee.name,
                     callee.start_line,
                     callee.end_line,
                     callee.signature.as_deref().unwrap_or("")
                 );
+                if callee.by_name {
+                    row.push_str(" (by name)");
+                }
                 (callee.file.as_path(), callee.start_line, row)
             }),
         );
@@ -176,6 +179,10 @@ impl Page<'_> {
             let _ = writeln!(out, "{name:<20} extern");
         }
         self.and_more(out, Step::Callee);
+        if answer.callees_by_name_only > 0 {
+            let more = answer.callees_by_name_only;
+            let _ = writeln!(out, "... and {more} more by name only");
+        }
         for file in &answer.callees_maybe_in {
             let _ = writeln!(
                 out,
