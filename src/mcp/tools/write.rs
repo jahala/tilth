@@ -7,8 +7,8 @@ use serde_json::Value;
 
 use super::args::{Args, refusal};
 use super::definitions::{EDIT_TAKES, FILE_TAKES};
+use crate::anchor::Anchor;
 use crate::fit::DEFAULT_BUDGET;
-use crate::format::parse_anchor;
 use crate::scope::{ScopeError, ServerRoot, default_dir};
 use crate::timeout::TimeLimit;
 use crate::write::edit::Edit;
@@ -230,19 +230,17 @@ fn read_edit(edit: &Value) -> Result<Edit, String> {
     let start = required(read_anchor(&edit, "start"), "start")?;
     let end = read_anchor(&edit, "end")?.unwrap_or(start);
     Ok(Edit {
-        start_line: start.0,
-        start_hash: start.1,
-        end_line: end.0,
-        end_hash: end.1,
+        start,
+        end,
         content: required(edit.text("content"), "content")?.to_owned(),
     })
 }
 
-/// The line and hash of the anchor `name` of an edit.
-fn read_anchor(edit: &Args, name: &'static str) -> Result<Option<(usize, u16)>, String> {
+/// The anchor `name` of an edit.
+fn read_anchor(edit: &Args, name: &'static str) -> Result<Option<Anchor>, String> {
     let accepts = "an anchor from tilth_read, such as 42:a3f";
     edit.string(name)?
-        .map(|sent| parse_anchor(sent).ok_or_else(|| refusal(name, accepts, &Value::from(sent))))
+        .map(|sent| Anchor::parse(sent).ok_or_else(|| refusal(name, accepts, &Value::from(sent))))
         .transpose()
 }
 
@@ -662,7 +660,7 @@ mod tests {
             ["new.txt", "app.log", "edit.txt", "small.txt"].map(|f| dir.path().join(f));
         std::fs::write(&log, "first\n").unwrap();
         std::fs::write(&edited, "keep\nreplace me\n").unwrap();
-        let anchor = format!("2:{:03x}", crate::format::line_hash(b"replace me"));
+        let anchor = Anchor::of(2, "replace me").to_string();
         let path = |p: &Path| p.to_str().unwrap().to_string();
         let args = serde_json::json!({
             "scope": path(dir.path()),
@@ -1193,7 +1191,7 @@ mod tests {
     /// One entry per mode for the file `name` in `dir`, which holds `one`.
     fn each_mode(dir: &Path, name: impl AsRef<Path>) -> [Value; 3] {
         let path = dir.join(name);
-        let anchor = format!("1:{:03x}", crate::format::line_hash(b"one"));
+        let anchor = Anchor::of(1, "one").to_string();
         [
             serde_json::json!({"path": path, "edits": [{"start": anchor, "content": "two"}]}),
             serde_json::json!({"path": path, "mode": "overwrite", "overwrite": true, "content": "two\n"}),
@@ -1769,8 +1767,7 @@ mod tests {
         let target = subdir.join("edit_me.rs");
         std::fs::write(&target, content).unwrap();
 
-        let h = crate::format::line_hash(b"line one");
-        let anchor = format!("1:{h:03x}");
+        let anchor = Anchor::of(1, "line one").to_string();
 
         let args = serde_json::json!({
             "root": root_path.to_str().unwrap(),
@@ -1816,12 +1813,11 @@ mod tests {
     #[test]
     fn hash_mode_refuses_a_stale_anchor_at_either_end_of_a_range() {
         let text = "a\nb\nc\nd\n";
-        let anchor =
-            |line: usize, text: &[u8]| format!("{line}:{:03x}", crate::format::line_hash(text));
+        let anchor = |line, text| Anchor::of(line, text).to_string();
         for (case, start, end, named) in [
-            ("start", anchor(2, b"stale"), anchor(3, b"c"), 2),
-            ("end", anchor(2, b"b"), anchor(3, b"stale"), 3),
-            ("both", anchor(2, b"stale"), anchor(3, b"stale"), 2),
+            ("start", anchor(2, "stale"), anchor(3, "c"), 2),
+            ("end", anchor(2, "b"), anchor(3, "stale"), 3),
+            ("both", anchor(2, "stale"), anchor(3, "stale"), 2),
         ] {
             let dir = tempfile::tempdir().unwrap();
             let path = dir.path().join("f.txt");

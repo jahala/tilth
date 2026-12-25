@@ -143,6 +143,7 @@ src/
     config.rs          with_tilth(): the text of a config with tilth's entry in it, and all its owner wrote kept (comments, key order, what they set on the entry). Reads no file.
   strip.rs             Which lines of a source text are noise (plain comments, debug logs, repeated blank lines), for read and search.
   blast.rs             Blast radius: the callers of definitions touched by edits, as data (Blast), and its text. Above diff and search, whose matching and wording it uses.
+  anchor.rs            Anchor: a line by its number and a short hash of its text (`42:a3f`), which an edit-mode read shows and a write takes back, and LineHash. anchored() writes lines under theirs.
   format.rs            Output formatting helpers, and the wording several tools print.
   fit.rs               What every fit to a budget shares: DEFAULT_BUDGET, fits, the left-out line, prefix (largest fitting count of steps), longest (the same, with the lines that count the rest), fair_share (what each of several parts may take).
   overview/

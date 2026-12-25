@@ -14,9 +14,9 @@ use super::{
     Asked, Call, Diff, Echo, Hunk, Lines, Mismatch, Outcome, Said, Size, Span, WriteError,
     parse_check,
 };
+use crate::anchor::{Anchor, LineHash};
 use crate::blast::{BlastQuery, blast_query, blast_within};
 use crate::error::Error;
-use crate::format;
 use crate::timeout::TimeLimit;
 use crate::util::WriteOutcome;
 use tilth_core::program::shown;
@@ -51,10 +51,8 @@ const NOT_UTF8: &str = "holds bytes that are not UTF-8, which a hash edit would 
 /// A single edit operation targeting a line range by hash anchors.
 #[derive(Debug, Clone)]
 pub struct Edit {
-    pub start_line: usize,
-    pub start_hash: u16,
-    pub end_line: usize,
-    pub end_hash: u16,
+    pub start: Anchor,
+    pub end: Anchor,
     pub content: String,
 }
 
@@ -124,12 +122,12 @@ fn apply_edits(path: &Path, place: &Place, edits: &[Edit]) -> Result<Edited, Wri
         return Err(WriteError::Mismatch(mismatches));
     }
     let mut by_line: Vec<&Edit> = edits.iter().collect();
-    by_line.sort_by_key(|edit| edit.start_line);
+    by_line.sort_by_key(|edit| edit.start.line);
     refuse_overlap(&by_line)?;
 
     let replaced: Vec<Lines> = by_line
         .iter()
-        .map(|edit| numbered(&lines, edit.start_line - 1..edit.end_line))
+        .map(|edit| numbered(&lines, edit.start.line - 1..edit.end.line))
         .collect();
     let new = splice(&content, lines, edits);
     let output: String = new
@@ -166,7 +164,7 @@ fn apply_edits(path: &Path, place: &Place, edits: &[Edit]) -> Result<Edited, Wri
     // How far the edits before this one moved its lines.
     let mut offset: isize = 0;
     for (edit, old) in by_line.into_iter().zip(replaced) {
-        let start = ((edit.start_line as isize - 1) + offset).max(0) as usize;
+        let start = ((edit.start.line as isize - 1) + offset).max(0) as usize;
         let count = edit.lines().len();
         offset += count as isize - old.text.len() as isize;
         hunks.push(Hunk {
@@ -192,30 +190,29 @@ fn apply_edits(path: &Path, place: &Place, edits: &[Edit]) -> Result<Edited, Wri
 /// reason alone.
 fn mismatch(edit: &Edit, lines: &[Line]) -> Option<Mismatch> {
     let total = lines.len();
-    let ends = [
-        (edit.start_line, edit.start_hash),
-        (edit.end_line, edit.end_hash),
-    ];
-    if let Some((line, _)) = ends.into_iter().find(|&(n, _)| n < 1 || n > total) {
-        return Some(Mismatch::OutOfBounds { line, total });
+    let ends = [edit.start, edit.end];
+    if let Some(end) = ends.iter().find(|end| end.line < 1 || end.line > total) {
+        return Some(Mismatch::OutOfBounds {
+            line: end.line,
+            total,
+        });
     }
-    if edit.end_line < edit.start_line {
+    if edit.end.line < edit.start.line {
         return Some(Mismatch::Reversed {
-            start: edit.start_line,
-            end: edit.end_line,
+            start: edit.start.line,
+            end: edit.end.line,
         });
     }
     // An edit of one line is checked by its start anchor alone.
-    let checked = if edit.end_line == edit.start_line {
+    let checked = if edit.end.line == edit.start.line {
         &ends[..1]
     } else {
         &ends
     };
-    checked.iter().find_map(|&(line, expected)| {
-        let at = line - 1;
-        let got = format::line_hash(lines[at].text().as_bytes());
-        (got != expected).then(|| Mismatch::Stale {
-            line,
+    checked.iter().find_map(|&expected| {
+        let at = expected.line - 1;
+        let got = LineHash::of(lines[at].text());
+        (got != expected.hash).then(|| Mismatch::Stale {
             expected,
             got,
             near: numbered(lines, at.saturating_sub(2)..(at + 3).min(total)),
@@ -225,7 +222,7 @@ fn mismatch(edit: &Edit, lines: &[Line]) -> Option<Mismatch> {
 
 /// Refuse edits, given in line order, that share a line.
 fn refuse_overlap(by_line: &[&Edit]) -> Result<(), WriteError> {
-    let span = |edit: &Edit| (edit.start_line, edit.end_line);
+    let span = |edit: &Edit| (edit.start.line, edit.end.line);
     for pair in by_line.windows(2) {
         let (first, next) = (span(pair[0]), span(pair[1]));
         if first.1 >= next.0 {
@@ -307,15 +304,15 @@ fn splice<'a>(content: &'a str, mut lines: Vec<Line<'a>>, edits: &'a [Edit]) -> 
     let first_break = Line::break_at(&lines, 0);
     let mut by_start: Vec<&Edit> = edits.iter().collect();
     // Last first, so the line numbers of the edits still to apply hold.
-    by_start.sort_by_key(|edit| std::cmp::Reverse(edit.start_line));
+    by_start.sort_by_key(|edit| std::cmp::Reverse(edit.start.line));
     for edit in by_start {
-        let start = edit.start_line - 1;
+        let start = edit.start.line - 1;
         let end = Line::break_at(&lines, start);
         let new = edit.lines().into_iter().map(|text| Line {
             text: Cow::Borrowed(text),
             end,
         });
-        lines.splice(start..edit.end_line, new);
+        lines.splice(start..edit.end.line, new);
     }
     match lines.last_mut() {
         Some(last) if ends_open => last.end = "",
@@ -343,8 +340,8 @@ fn spans(edits: &[Edit]) -> Vec<Span> {
     let mut spans: Vec<Span> = edits
         .iter()
         .map(|edit| Span {
-            start: edit.start_line,
-            end: edit.end_line,
+            start: edit.start.line,
+            end: edit.end.line,
             new: Size {
                 bytes: edit.content.len(),
                 lines: edit.lines().len(),
@@ -457,9 +454,24 @@ mod tests {
         apply_edits(path, &boundary.admit(path).unwrap(), edits)
     }
 
-    fn hash_at(content: &str, line: usize) -> u16 {
-        let lines: Vec<&str> = content.lines().collect();
-        format::line_hash(lines[line - 1].as_bytes())
+    /// The anchor of line `line` of `text`, as a read of it shows.
+    fn anchor_at(text: &str, line: usize) -> Anchor {
+        Anchor::of(line, text.lines().nth(line - 1).unwrap())
+    }
+
+    /// The edit that puts `content` in place of lines `start` to `end` of
+    /// `text`.
+    fn edit_lines(text: &str, start: usize, end: usize, content: &str) -> Edit {
+        Edit {
+            start: anchor_at(text, start),
+            end: anchor_at(text, end),
+            content: content.to_owned(),
+        }
+    }
+
+    /// The edit that puts `content` in place of line `line` of `text`.
+    fn edit_line(text: &str, line: usize, content: &str) -> Edit {
+        edit_lines(text, line, line, content)
     }
 
     /// The number of the first line of `lines`, and their text.
@@ -482,15 +494,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("a");
         std::fs::write(&path, content).unwrap();
-        let h = hash_at(content, 2);
 
-        let edits = vec![Edit {
-            start_line: 2,
-            start_hash: h,
-            end_line: 2,
-            end_hash: h,
-            content: "BBB".into(),
-        }];
+        let edits = vec![edit_line(content, 2, "BBB")];
 
         let edited = edit_file(&path, &edits).unwrap();
         assert_eq!(hunks(&edited), [[(2, vec!["bbb"]), (2, vec!["BBB"])]]);
@@ -506,16 +511,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("a");
         std::fs::write(&path, content).unwrap();
-        let h2 = hash_at(content, 2);
-        let h3 = hash_at(content, 3);
 
-        let edits = vec![Edit {
-            start_line: 2,
-            start_hash: h2,
-            end_line: 3,
-            end_hash: h3,
-            content: "XYZ".into(),
-        }];
+        let edits = vec![edit_lines(content, 2, 3, "XYZ")];
 
         let edited = edit_file(&path, &edits).unwrap();
         assert_eq!(
@@ -530,15 +527,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("a");
         std::fs::write(&path, content).unwrap();
-        let h2 = hash_at(content, 2);
 
-        let edits = vec![Edit {
-            start_line: 2,
-            start_hash: h2,
-            end_line: 2,
-            end_hash: h2,
-            content: "X1\nX2\nX3".into(),
-        }];
+        let edits = vec![edit_line(content, 2, "X1\nX2\nX3")];
 
         let edited = edit_file(&path, &edits).unwrap();
         assert_eq!(
@@ -553,15 +543,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("a");
         std::fs::write(&path, content).unwrap();
-        let h2 = hash_at(content, 2);
 
-        let edits = vec![Edit {
-            start_line: 2,
-            start_hash: h2,
-            end_line: 2,
-            end_hash: h2,
-            content: String::new(),
-        }];
+        let edits = vec![edit_line(content, 2, "")];
 
         let edited = edit_file(&path, &edits).unwrap();
         assert_eq!(hunks(&edited), [[(2, vec!["bbb"]), (2, vec![])]]);
@@ -577,25 +560,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("a");
         std::fs::write(&path, content).unwrap();
-        let h1 = hash_at(content, 1);
-        let h4 = hash_at(content, 4);
 
-        let edits = vec![
-            Edit {
-                start_line: 1,
-                start_hash: h1,
-                end_line: 1,
-                end_hash: h1,
-                content: "AAA".into(),
-            },
-            Edit {
-                start_line: 4,
-                start_hash: h4,
-                end_line: 4,
-                end_hash: h4,
-                content: "DDD".into(),
-            },
-        ];
+        let edits = vec![edit_line(content, 1, "AAA"), edit_line(content, 4, "DDD")];
 
         let edited = edit_file(&path, &edits).unwrap();
         assert_eq!(
@@ -629,15 +595,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("a");
         std::fs::write(&path, content).unwrap();
-        let h2 = hash_at(content, 2);
 
-        let edits = vec![Edit {
-            start_line: 2,
-            start_hash: h2,
-            end_line: 2,
-            end_hash: h2,
-            content: "中文测试".into(),
-        }];
+        let edits = vec![edit_line(content, 2, "中文测试")];
 
         let edited = edit_file(&path, &edits).unwrap();
         assert_eq!(
@@ -655,25 +614,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("a");
         std::fs::write(&path, content).unwrap();
-        let h2 = hash_at(content, 2);
-        let h5 = hash_at(content, 5);
 
-        let edits = vec![
-            Edit {
-                start_line: 2,
-                start_hash: h2,
-                end_line: 2,
-                end_hash: h2,
-                content: String::new(), // delete line 2
-            },
-            Edit {
-                start_line: 5,
-                start_hash: h5,
-                end_line: 5,
-                end_hash: h5,
-                content: "EEE".into(),
-            },
-        ];
+        let edits = vec![edit_line(content, 2, ""), edit_line(content, 5, "EEE")];
 
         let edited = edit_file(&path, &edits).unwrap();
         // The second edit's line is removed as line 5 and added as line 4.
@@ -698,24 +640,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("a");
         std::fs::write(&path, content).unwrap();
-        let h1 = hash_at(content, 1);
-        let h3 = hash_at(content, 3);
 
         let edits = vec![
-            Edit {
-                start_line: 1,
-                start_hash: h1,
-                end_line: 1,
-                end_hash: h1,
-                content: "A1\nA2\nA3".into(), // 1 line -> 3 lines
-            },
-            Edit {
-                start_line: 3,
-                start_hash: h3,
-                end_line: 3,
-                end_hash: h3,
-                content: "CCC".into(),
-            },
+            edit_line(content, 1, "A1\nA2\nA3"),
+            edit_line(content, 3, "CCC"),
         ];
 
         let edited = edit_file(&path, &edits).unwrap();
@@ -728,8 +656,6 @@ mod tests {
         let after = std::fs::read_to_string(&path).unwrap();
         assert_eq!(after, "A1\nA2\nA3\nbbb\nCCC\nddd\n");
     }
-
-    // ----------------------------------------------------------------- batch
 
     /// A time limit no blast walk in these tests comes near.
     fn no_limit() -> TimeLimit {
@@ -788,30 +714,10 @@ mod tests {
         let b = dir.path().join("b.txt");
         std::fs::write(&a, "aaa\nbbb\n").unwrap();
         std::fs::write(&b, "ccc\nddd\n").unwrap();
-        let ha = hash_at("aaa\nbbb\n", 1);
-        let hb = hash_at("ccc\nddd\n", 2);
 
         let tasks = vec![
-            (
-                &a,
-                vec![Edit {
-                    start_line: 1,
-                    start_hash: ha,
-                    end_line: 1,
-                    end_hash: ha,
-                    content: "AAA".into(),
-                }],
-            ),
-            (
-                &b,
-                vec![Edit {
-                    start_line: 2,
-                    start_hash: hb,
-                    end_line: 2,
-                    end_hash: hb,
-                    content: "DDD".into(),
-                }],
-            ),
+            (&a, vec![edit_line("aaa\nbbb\n", 1, "AAA")]),
+            (&b, vec![edit_line("ccc\nddd\n", 2, "DDD")]),
         ];
 
         let out = answer(batch(tasks, dir.path()));
@@ -831,30 +737,10 @@ mod tests {
         let bad = dir.path().join("bad.txt");
         std::fs::write(&good, "x\n").unwrap();
         std::fs::write(&bad, "y\n").unwrap();
-        let h_good = hash_at("x\n", 1);
 
         let tasks = vec![
-            (
-                &good,
-                vec![Edit {
-                    start_line: 1,
-                    start_hash: h_good,
-                    end_line: 1,
-                    end_hash: h_good,
-                    content: "X".into(),
-                }],
-            ),
-            (
-                &bad,
-                vec![Edit {
-                    start_line: 1,
-                    // wrong hash → HashMismatch on this file only
-                    start_hash: 0xFFF,
-                    end_line: 1,
-                    end_hash: 0xFFF,
-                    content: "Y".into(),
-                }],
-            ),
+            (&good, vec![edit_line("x\n", 1, "X")]),
+            (&bad, vec![edit_line("was\n", 1, "Y")]),
         ];
 
         let outcomes = batch(tasks, dir.path());
@@ -880,16 +766,7 @@ mod tests {
         let a = dir.path().join("a.txt");
         std::fs::write(&a, "z\n").unwrap();
 
-        let tasks = vec![(
-            &a,
-            vec![Edit {
-                start_line: 1,
-                start_hash: 0xABC,
-                end_line: 1,
-                end_hash: 0xABC,
-                content: "Z".into(),
-            }],
-        )];
+        let tasks = vec![(&a, vec![edit_line("was\n", 1, "Z")])];
 
         let report = Report {
             edits: batch(tasks, dir.path()),
@@ -923,8 +800,6 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&good).unwrap(), "K\n");
     }
 
-    // ------------------------------------------------- cross-call concurrency
-
     /// Two `apply_batch` calls targeting the SAME file from different threads,
     /// released together by a barrier, editing non-overlapping lines.
     ///
@@ -946,28 +821,17 @@ mod tests {
             let path = dir.path().join("shared.txt");
             let content = "aaa\nbbb\nccc\nddd\neee\n";
             std::fs::write(&path, content).unwrap();
-            let h1 = hash_at(content, 1);
-            let h5 = hash_at(content, 5);
 
             let barrier = std::sync::Barrier::new(2);
-            let one_edit = |line: usize, hash: u16, text: &str| {
-                vec![Edit {
-                    start_line: line,
-                    start_hash: hash,
-                    end_line: line,
-                    end_hash: hash,
-                    content: text.into(),
-                }]
-            };
 
             let (res_a, res_b) = std::thread::scope(|s| {
                 let a = s.spawn(|| {
-                    let task = (&path, one_edit(1, h1, "AAA"));
+                    let task = (&path, vec![edit_line(content, 1, "AAA")]);
                     barrier.wait();
                     batch(vec![task], dir.path())
                 });
                 let b = s.spawn(|| {
-                    let task = (&path, one_edit(5, h5, "EEE"));
+                    let task = (&path, vec![edit_line(content, 5, "EEE")]);
                     barrier.wait();
                     batch(vec![task], dir.path())
                 });
@@ -1042,8 +906,6 @@ mod tests {
         assert!(refused, "no edit was refused");
     }
 
-    // ------------------------------------------------- parse check
-
     #[test]
     fn apply_batch_surfaces_parse_block_on_introduced_error() {
         // Edit drops the closing brace on a Rust line → new ERROR node →
@@ -1052,18 +914,8 @@ mod tests {
         let f = dir.path().join("m.rs");
         let content = "fn a() { 1 }\nfn b() { 2 }\n";
         std::fs::write(&f, content).unwrap();
-        let h = hash_at(content, 1);
 
-        let tasks = vec![(
-            &f,
-            vec![Edit {
-                start_line: 1,
-                start_hash: h,
-                end_line: 1,
-                end_hash: h,
-                content: "fn a() { 1".into(), // dropped closing brace
-            }],
-        )];
+        let tasks = vec![(&f, vec![edit_line(content, 1, "fn a() { 1")])];
 
         let out = answer(batch(tasks, dir.path()));
         assert!(
@@ -1086,17 +938,7 @@ mod tests {
             "fn user_zq() {\n    target_zq();\n}\n",
         )
         .unwrap();
-        let h = hash_at(content, 1);
-        let tasks = vec![(
-            &lib,
-            vec![Edit {
-                start_line: 1,
-                start_hash: h,
-                end_line: 1,
-                end_hash: h,
-                content: "fn target_zq(n: u8) {}".into(),
-            }],
-        )];
+        let tasks = vec![(&lib, vec![edit_line(content, 1, "fn target_zq(n: u8) {}")])];
         let out = answer(batch(tasks, dir.path()));
         assert!(
             out.contains("user.rs") && out.contains("user_zq"),
@@ -1111,18 +953,8 @@ mod tests {
         let f = dir.path().join("m.rs");
         let content = "fn a() { 1 }\nfn b() { 2 }\n";
         std::fs::write(&f, content).unwrap();
-        let h = hash_at(content, 1);
 
-        let tasks = vec![(
-            &f,
-            vec![Edit {
-                start_line: 1,
-                start_hash: h,
-                end_line: 1,
-                end_hash: h,
-                content: "fn a() { 10 }".into(),
-            }],
-        )];
+        let tasks = vec![(&f, vec![edit_line(content, 1, "fn a() { 10 }")])];
 
         let out = answer(batch(tasks, dir.path()));
         assert!(
@@ -1153,12 +985,10 @@ mod tests {
             .lines()
             .find_map(|line| line.strip_suffix("|int a;"))
             .unwrap();
-        let (line, hash) = format::parse_anchor(anchor).unwrap();
+        let anchor = Anchor::parse(anchor).unwrap();
         let edits = [Edit {
-            start_line: line,
-            start_hash: hash,
-            end_line: line,
-            end_hash: hash,
+            start: anchor,
+            end: anchor,
             content: "int c;".into(),
         }];
         std::fs::write(&path, bytes).unwrap();
@@ -1206,13 +1036,7 @@ mod tests {
             ),
             (
                 "a removed function",
-                vec![Edit {
-                    start_line: 4,
-                    start_hash: hash_at(lib, 4),
-                    end_line: 7,
-                    end_hash: hash_at(lib, 7),
-                    content: String::new(),
-                }],
+                vec![edit_lines(lib, 4, 7, "")],
                 &["gone: 1 caller"],
             ),
             (
@@ -1233,18 +1057,6 @@ mod tests {
                 .map(|b| b.lines().filter(|l| l.contains(": ")).collect())
                 .unwrap_or_default();
             assert_eq!(blast, want, "{case}: {out}");
-        }
-    }
-
-    /// One edit of `path`'s line `line`, anchored to `text`'s own hash.
-    fn edit_line(text: &str, line: usize, content: &str) -> Edit {
-        let hash = hash_at(text, line);
-        Edit {
-            start_line: line,
-            start_hash: hash,
-            end_line: line,
-            end_hash: hash,
-            content: content.into(),
         }
     }
 
@@ -1348,7 +1160,7 @@ mod tests {
             vec![(&path, vec![edit_line(text, 3, "}\n\n")])],
             dir.path(),
         ));
-        let empty = format!("\n4:{:03x}|\n", format::line_hash(b""));
+        let empty = format!("\n{}|\n", Anchor::of(4, ""));
         assert!(out.contains(&empty), "{out}");
     }
 
@@ -1360,7 +1172,7 @@ mod tests {
             panic!("a stale anchor must mismatch: {result:?}");
         };
         let stale = |mismatch| match mismatch {
-            Mismatch::Stale { line, near, .. } => (line, near),
+            Mismatch::Stale { expected, near, .. } => (expected.line, near),
             other => panic!("not a stale anchor: {other:?}"),
         };
         mismatches.into_iter().map(stale).collect()
@@ -1373,13 +1185,11 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("f.rs");
         std::fs::write(&path, "a\nb\n\n").unwrap();
-        let stale = Edit {
-            start_line: 2,
-            start_hash: format::line_hash(b"x"),
-            end_line: 2,
-            end_hash: format::line_hash(b"x"),
-            content: "c".into(),
-        };
+        let stale = edit_line(
+            "a
+was
+", 2, "c",
+        );
         let near = stale_lines(&path, &stale);
         let [(2, near)] = &near[..] else {
             panic!("the anchor of line 2 is stale: {near:?}");
@@ -1396,23 +1206,12 @@ mod tests {
         std::fs::read_to_string(&path).unwrap()
     }
 
-    /// One edit of lines `start` to `end` of `text`, anchored to its hashes.
-    fn edit_lines(text: &str, start: usize, end: usize, content: &str) -> Edit {
-        Edit {
-            start_line: start,
-            start_hash: hash_at(text, start),
-            end_line: end,
-            end_hash: hash_at(text, end),
-            content: content.into(),
-        }
-    }
-
     /// An edit over several lines whose start anchor, end anchor or both
     /// are stale is refused at the first stale line and writes nothing.
     #[test]
     fn a_stale_anchor_at_either_end_of_a_range_is_refused() {
         let text = "a\nb\nc\nd\n";
-        let stale = format::line_hash(b"stale");
+        let stale = LineHash::of("stale");
         for (case, stale_start, stale_end, named) in [
             ("start", true, false, 2),
             ("end", false, true, 3),
@@ -1423,10 +1222,10 @@ mod tests {
             std::fs::write(&path, text).unwrap();
             let mut edit = edit_lines(text, 2, 3, "X");
             if stale_start {
-                edit.start_hash = stale;
+                edit.start.hash = stale;
             }
             if stale_end {
-                edit.end_hash = stale;
+                edit.end.hash = stale;
             }
             let stale: Vec<usize> = stale_lines(&path, &edit).iter().map(|s| s.0).collect();
             assert_eq!(stale, [named], "{case}");

@@ -11,8 +11,9 @@ use super::place::Crossed;
 use super::{
     Asked, Diff, Hunk, Lines, Mismatch, Outcome, Report, Said, Size, Span, Tail, WriteError,
 };
+use crate::anchor::{Anchor, anchored};
 use crate::fit::{left_out, longest};
-use crate::format::{hashlines_of, line_hash, noun};
+use crate::format::noun;
 
 /// The line between two files' sections.
 const SEPARATOR: &str = "\n\n---\n\n";
@@ -315,12 +316,11 @@ fn mismatch(mismatch: &Mismatch) -> String {
             format!("Invalid range: {start}-{end} (end < start)")
         }
         Mismatch::Stale {
-            line,
-            expected,
+            expected: Anchor { line, hash },
             got,
             near,
         } => format!(
-            "Hash mismatch at line {line} (expected {expected:03x}, got {got:03x}):\n{}",
+            "Hash mismatch at line {line} (expected {hash}, got {got}):\n{}",
             hashlines(std::slice::from_ref(near))
         ),
     }
@@ -330,7 +330,7 @@ fn mismatch(mismatch: &Mismatch) -> String {
 fn hashlines(runs: &[Lines]) -> String {
     let runs: Vec<String> = runs
         .iter()
-        .map(|run| hashlines_of(run.text.iter().map(String::as_str), run.first as u32))
+        .map(|run| anchored(run.text.iter().map(String::as_str), run.first))
         .collect();
     runs.join("\n---\n")
 }
@@ -354,8 +354,7 @@ fn hunk(Hunk { old, new }: &Hunk) -> String {
     }
     for (sign, lines) in [('-', old), ('+', new)] {
         for (line, text) in (lines.first..).zip(&lines.text) {
-            let hash = line_hash(text.as_bytes());
-            let _ = write!(out, "\n{sign} {line}:{hash:03x}|{text}");
+            let _ = write!(out, "\n{sign} {}|{text}", Anchor::of(line, text));
         }
     }
     out
@@ -576,13 +575,12 @@ mod tests {
     fn an_edits_diff_names_its_lines_and_anchors_each() {
         let run = |first, text: &str| Lines::numbered(first, text.lines());
         let diff = |old, new| super::diff(&Diff::Edits(vec![Hunk { old, new }]));
-        let hash = |text: &str| line_hash(text.as_bytes());
         assert_eq!(
             diff(run(2, "bbb"), run(2, "BBB")),
             format!(
-                "── diff ──\n:2\n- 2:{:03x}|bbb\n+ 2:{:03x}|BBB",
-                hash("bbb"),
-                hash("BBB")
+                "── diff ──\n:2\n- {}|bbb\n+ {}|BBB",
+                Anchor::of(2, "bbb"),
+                Anchor::of(2, "BBB")
             )
         );
         assert!(diff(run(2, "b"), run(4, "x\ny\nz")).starts_with("── diff ──\n:2-6\n"));
@@ -610,10 +608,8 @@ mod tests {
             std::fs::write(path, text).unwrap();
         }
         let line = |line: usize, was: &str, content: &str| Edit {
-            start_line: line,
-            start_hash: line_hash(was.as_bytes()),
-            end_line: line,
-            end_hash: line_hash(was.as_bytes()),
+            start: Anchor::of(line, was),
+            end: Anchor::of(line, was),
             content: content.to_owned(),
         };
         let overwrite = |content: &str, replace| Op::Overwrite {

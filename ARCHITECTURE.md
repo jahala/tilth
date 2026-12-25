@@ -202,7 +202,7 @@ src/
 ├── list/            Which files are here: tilth_list's tree and the
 │   │                CLI's flat list of a glob query, from one walk
 │   ├── mod.rs           Request, Ask; list() walks once into an answer
-│   │                    (Tree or Files)
+│   │                    (Tree, Map or Files)
 │   ├── fit.rs           Cuts either answer to its budget
 │   └── print.rs         Writes the tree and the flat list; reads no
 │                        file (a test in it holds that)
@@ -211,8 +211,9 @@ src/
 ├── classify.rs      CLI query string → Classified (precedence ladder)
 ├── types.rs         Binary types: ViewMode, Hit, HitKind,
 │                    SearchResult, FacetKind, FacetTotals
-├── format.rs        Output headers, line numbering, hashlines, the
-│                    wording several tools print
+├── anchor.rs        Anchor: a line by its number and a hash of its text
+├── format.rs        Output headers, line numbering, the wording several
+│                    tools print
 ├── strip.rs         Which lines of a source text are noise: plain
 │                    comments, debug logs, repeated blank lines
 ├── blast.rs         The callers an edit may have broken
@@ -1529,7 +1530,7 @@ bytes):
    override; a file without one shows its first and last lines there. From this step on the file is read whole, up to the length
    its open handle reported.
 8. **Below the token threshold or `--full`** → return full content
-   (with `format::hashlines` when the request asks for anchors, the
+   (with `anchor::anchored` when the request asks for anchors, the
    text as it is otherwise). Without `--full`, a file over the caller's
    budget shows its outline instead, or its start when it has none.
 9. **Otherwise** → `outline::FileOutline::of`, the one choice of outline per
@@ -2390,8 +2391,8 @@ A handful of small files cut across every subsystem.
 
 - **`format.rs`** — `file_header` / `binary_header` / `search_header`
   produce the `# path (N lines, ~Mk tokens) [outline]`-style banners.
-  `number_lines(content, start)` and `hashlines(content, start)` are
-  the line-numbering / hash-anchored variants. `noun(n, one, many)`
+  `number_lines(content, start)` writes each line under its number.
+  `noun(n, one, many)`
   picks the noun after every count in tilth's output, so a count of
   one reads `1 line`. `and_more(total, limit)` ends a list cut to its
   first `limit` with `and N more`, and `capped_list` sets a comma list
@@ -2399,6 +2400,10 @@ A handful of small files cut across every subsystem.
   sentence for the files a walk did not search and why, `unread_sides_note`
   the one for the sides of merge conflicts a parse left out, and
   `names_phrase` the names looked for in them.
+- **`anchor.rs`** — `Anchor`, a line by its number and a 12-bit hash of
+  its text. `anchored(lines, start)` writes each line under its anchor
+  (`42:a3f|text`) for a read in edit mode, and `Anchor::parse` reads the
+  one a write sends back.
 - **`fit.rs`** — what every tool's fit to a budget shares.
   With no `budget`, both doors fit an answer to `DEFAULT_BUDGET` (24,000
   tokens, #422), as the longest prefix of the tool's own steps (see each
