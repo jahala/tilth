@@ -481,9 +481,10 @@ mod tests {
     /// The lines `out` shows of `file`, then those shown by reading in
     /// `budget` what each answer names, until one names nothing. A line that
     /// needs a larger budget is read alone in it.
+    /// `out` may show none, as a file of a batch with a small share does.
     fn read_on(file: &File, mut out: String, budget: u64) -> Vec<u32> {
         let mut lines = Vec::new();
-        loop {
+        for reads in 0.. {
             let left = Left::of(&out);
             let mut read = shown(&out);
             if let Some((line, need)) = left.needs {
@@ -492,13 +493,14 @@ mod tests {
                 assert_eq!(shown(&alone), [line], "{alone}");
                 read.push(line);
             }
-            assert!(!read.is_empty(), "{budget}:\n{out}");
+            assert!(reads == 0 || !read.is_empty(), "{budget}:\n{out}");
             lines.extend(read);
             if left.ranges.is_empty() {
-                return lines;
+                break;
             }
             out = file.read(Ask::Lines(left.ranges, false).show(), budget);
         }
+        lines
     }
 
     /// Reading what each answer names ends with every line asked for read
@@ -754,29 +756,34 @@ mod tests {
         }
     }
 
-    /// A file of a batch shows what a read of it alone shows in the budget
-    /// its last line names; that line also names the file, under lines of it.
+    /// A batch shares its budget evenly: each file it cuts shows at least what
+    /// a read of it alone shows in the room the largest of them takes, less
+    /// that of its name. The last line under lines of a file names that file,
+    /// and the budget of the call.
     #[test]
-    fn a_file_of_a_batch_shows_what_a_read_of_it_alone_shows_in_its_share() {
+    fn a_batch_shares_its_budget_evenly_among_the_files_it_cuts() {
         let files = files(8);
         let files: Vec<&File> = files.iter().collect();
+        let tokens = |text: &str| estimate_tokens(text.len() as u64);
         let mut compared = 0;
         for view in Shown::ALL {
             for budget in (500..1_500).step_by(3) {
                 let request = batch(&files, view.view(), Some(budget));
                 let out = read(&request, &OutlineCache::new()).unwrap();
-                for (part, file) in parts(&out, &files).0.iter().zip(&files) {
-                    let Some((_, share)) = part.rsplit_once("(budget: ") else {
-                        continue;
-                    };
-                    if shown(part).is_empty() {
-                        continue;
-                    }
-                    let share = share.split(')').next().unwrap().parse().unwrap();
-                    let alone = file.read(Ask::Whole(view).show(), share);
+                let left_out = format!(" left out (budget: {budget}). ");
+                let (parts, _) = parts(&out, &files);
+                let cut = parts.iter().zip(&files);
+                let cut: Vec<_> = cut.filter(|(part, _)| part.contains(&left_out)).collect();
+                let largest = cut.iter().map(|(part, _)| tokens(part)).max();
+                for (part, file) in cut {
                     let of = format!(" of {}", shown::path(&file.path));
-                    assert!(part.contains(&of), "{budget}:\n{out}");
-                    assert_eq!(part.replace(&of, ""), alone, "{budget}:\n{out}");
+                    let lines = shown(part);
+                    let names_it = part.contains(&(of.clone() + &left_out));
+                    assert_eq!(names_it, !lines.is_empty(), "{budget}:\n{out}");
+                    // One token for the digits of the budget each names.
+                    let room = largest.unwrap() - tokens(&of) - 1;
+                    let alone = file.read(Ask::Whole(view).show(), room);
+                    assert!(lines.starts_with(&shown(&alone)), "{budget}:\n{out}");
                     compared += 1;
                 }
             }
