@@ -54,7 +54,7 @@ pub(crate) fn print(report: &Report, budget: u64) -> String {
                 out.push_str("\n\n");
                 out.push_str(&left_out(
                     &format!("the echo of {left} {}", noun(left, "file", "files")),
-                    budget,
+                    Some(budget),
                     "Read a file with tilth_read for its anchors.",
                 ));
             }

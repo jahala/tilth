@@ -13,4 +13,4 @@
 [1210-1341]  fn report_09
 [1344-1475]  fn report_10
 
-> Outline shortened: signatures and docs left out; 12 of 13 entries shown. Read lines with section: "4-135".
+... truncated: 1 entry, all signatures and docs left out (budget: 160). Read lines with section "4-135".

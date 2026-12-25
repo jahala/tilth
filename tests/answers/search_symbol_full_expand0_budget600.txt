@@ -47,7 +47,7 @@ Line 35 of the section on the context.
 Line 36 of the section on the context.
 Line 37 of the section on the context.
 Line 38 of the section on the context.
-… (21 more lines — pass --expand to see the full section)
+... truncated: 21 lines left out. Read them with path "docs/guide.md" and section "44-64".
 
 ## Tests (5/40)
   tests/context_00.rs:3 — let ctx = Context::new();
@@ -56,6 +56,6 @@ Line 38 of the section on the context.
   tests/context_03.rs:3 — let ctx = Context::new();
   tests/context_04.rs:3 — let ctx = Context::new();
 
-... truncated: 93 matches, 176 location rows and 1 section left out (budget: 600). Raise it.
+... truncated: 93 matches, 176 location rows and 1 section left out (budget: 600). Raise budget.
 
-(~584 tokens)
+(~592 tokens)

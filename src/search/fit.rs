@@ -295,10 +295,10 @@ fn keep_rows(list: Option<&Locations>, steps: &[Step]) -> Option<Locations> {
     list?.first(steps.iter().filter(|s| matches!(s, Step::Row(_))).count())
 }
 
-/// `answer` whole when it fits `budget`; otherwise its targets' call sites
-/// cut together as [`cut`] cuts, within the room the rest of the answer
-/// leaves.
-pub(super) fn callers<'a>(mut answer: Callers<'a>, budget: u64) -> Callers<'a> {
+/// `answer` whole when it fits `room` bytes; otherwise its targets' call sites
+/// cut together as [`cut`] cuts, within what the rest of the answer leaves of
+/// them. A part cut says what it left out of `budget`.
+pub(super) fn callers<'a>(mut answer: Callers<'a>, room: usize, budget: u64) -> Callers<'a> {
     let whole = print::callers(&answer).len();
     let parts = std::mem::take(&mut answer.parts);
     let len = |part: &CallerPart<'_>| match part {
@@ -309,8 +309,7 @@ pub(super) fn callers<'a>(mut answer: Callers<'a>, budget: u64) -> Callers<'a> {
         }
         CallerPart::NoSites { .. } => 0,
     };
-    let room =
-        crate::fit::bytes(budget).saturating_sub(whole - parts.iter().map(len).sum::<usize>());
+    let room = room.saturating_sub(whole - parts.iter().map(len).sum::<usize>());
     let shapes: Vec<Shape> = parts
         .iter()
         .map(|part| match part {
@@ -733,12 +732,13 @@ mod tests {
             full: true,
             expand: 3,
             budget: 0,
+            fallback: None,
         };
         let bloom = BloomFilterCache::new();
         let answer = || callers::answer(&targets, &query, &bloom).unwrap();
         let whole = answer();
         for budget in (100..=4000).step_by(50) {
-            let fitted = super::callers(answer(), budget);
+            let fitted = super::callers(answer(), crate::fit::bytes(budget), budget);
             for (part, whole) in fitted.parts.iter().zip(&whole.parts) {
                 let (CallerPart::Sites(part), CallerPart::Sites(whole)) = (part, whole) else {
                     continue;

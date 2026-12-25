@@ -1,5 +1,4 @@
-use std::fmt::Write;
-
+use crate::fit::lines_left_out;
 use crate::read::ends::{Ends, Shape};
 
 /// The view of an unknown file type: its first 50 lines and its last 10.
@@ -9,19 +8,13 @@ pub(crate) const OTHER: Shape = Shape { head: 50, tail: 10 };
 pub(crate) const LOG: Shape = Shape { head: 10, tail: 5 };
 
 /// The whole text when the ends are all of it, and otherwise the first
-/// lines, a line naming the total and how many are left out, then the last
-/// lines.
+/// lines, a line on the ones left out, then the last lines.
 pub(crate) fn excerpt(ends: &Ends<'_>) -> String {
     let (head, tail) = (ends.head(), ends.tail());
-    if ends.shows_all() {
+    let Some(between) = ends.between() else {
         return format!("{head}{tail}");
-    }
-    let total = ends.total();
-    let head: Vec<&str> = head.lines().collect();
-    let tail: Vec<&str> = tail.lines().collect();
-    let omitted = total - head.len() - tail.len();
-    let mut result = head.join("\n");
-    let _ = write!(result, "\n\n... {total} lines total, {omitted} omitted\n\n");
-    result.push_str(&tail.join("\n"));
-    result
+    };
+    let gap = lines_left_out(between, ("line", "lines"), None);
+    let [head, tail] = [&head, &tail].map(|end| end.lines().collect::<Vec<_>>().join("\n"));
+    format!("{head}\n\n{gap}\n\n{tail}")
 }

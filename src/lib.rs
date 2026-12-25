@@ -73,7 +73,7 @@ pub mod __fuzz {
             "",
             &Outline::Data(&rows),
             0,
-            u64::MAX,
+            crate::fit::Room::whole(u64::MAX),
         ))
     }
 
@@ -232,6 +232,7 @@ pub fn run(
                 full: flags.full,
                 expand,
                 budget,
+                fallback: None,
             };
             search::answer(&query, cache, &tilth_core::BloomFilterCache::new())
         }

@@ -7,6 +7,7 @@
 use std::borrow::Cow;
 
 use super::stream::{LineCounter, count_lines};
+use tilth_core::LineRange;
 
 /// How many lines a view shows from each end of a text.
 #[derive(Clone, Copy)]
@@ -84,10 +85,11 @@ impl<'a> Ends<'a> {
         self.total
     }
 
-    /// Whether the text has no more lines than the shape shows, so these
-    /// ends are all of it.
-    pub(crate) fn shows_all(&self) -> bool {
-        self.total <= self.shape.head + self.shape.tail
+    /// The lines between the two ends. `None` when these are all of the text.
+    pub(crate) fn between(&self) -> Option<LineRange> {
+        let line = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
+        let Shape { head, tail } = self.shape;
+        LineRange::new(line(head + 1), line(self.total.saturating_sub(tail)))
     }
 
     /// The bytes of the whole text when these ends are all of it, and
@@ -95,7 +97,7 @@ impl<'a> Ends<'a> {
     /// their bytes, which are joined in place, so the text is never held
     /// twice.
     pub(crate) fn into_whole(self) -> Result<Vec<u8>, Self> {
-        if !self.shows_all() {
+        if self.between().is_some() {
             return Err(self);
         }
         let mut text = self.head.into_owned();

@@ -83,28 +83,32 @@ pub(super) fn full_cap() -> u64 {
     crate::config::Config::default().full_size_cap
 }
 
-/// A batch the deadline stops says how far it got, word for word.
+/// A batch the deadline stops names the files it did not read, word for word.
 #[test]
-fn a_batch_past_its_deadline_says_where_it_stopped() {
+fn a_batch_past_its_deadline_names_the_files_left() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("a.rs");
     std::fs::write(&path, "fn one() {}\n").unwrap();
     let request = Request::Batch {
-        paths: vec![path.clone(), path],
+        paths: vec![path.clone(), path.clone()],
         view: View::Auto { anchors: false },
         budget: None,
         deadline: Instant::now().checked_sub(std::time::Duration::from_secs(1)),
     };
     assert_eq!(
         read(&request, &OutlineCache::new()).unwrap(),
-        "# batch read stopped — deadline exceeded after 0/2 files. \
-         Reduce batch size or set TILTH_BATCH_TIMEOUT=<seconds>."
+        format!(
+            "... truncated: 2 files left out. The time for one batch (TILTH_BATCH_TIMEOUT) ran \
+             out; read on with paths [\"{0}\", \"{0}\"].",
+            tilth_core::program::shown::path(&path)
+        )
     );
 }
 
-/// The line on the deadline prints under any budget, and is counted in it.
+/// The line that names the files the deadline left prints under any budget,
+/// is counted in it, and names those the budget leaves out before them.
 #[test]
-fn a_stopped_batch_says_so_in_any_budget() {
+fn a_stopped_batch_names_the_files_left_in_any_budget() {
     let dir = tempfile::tempdir().unwrap();
     let paths: Vec<PathBuf> = ["a.rs", "b.rs"].map(|name| dir.path().join(name)).into();
     for path in &paths {
@@ -118,13 +122,23 @@ fn a_stopped_batch_says_so_in_any_budget() {
     };
     let mut answer = answer(&request, &OutlineCache::new()).unwrap();
     if let Answer::Batch { batch, .. } = &mut answer {
-        batch.asked = 5;
+        batch.unread = ["c.rs", "d.rs"].map(PathBuf::from).into();
     }
     let whole = print_within(&mut answer, None);
     for budget in 1..=estimate_tokens(whole.len() as u64) {
         let out = print_within(&mut answer, Some(budget));
-        assert!(out.contains("deadline exceeded after 2/5 files"), "{out}");
-        let cut = out.contains("1 file left out");
+        let last = out.lines().last().unwrap();
+        assert!(
+            last.contains("(TILTH_BATCH_TIMEOUT) ran out; read on with paths ["),
+            "{out}"
+        );
+        assert!(last.ends_with("\"c.rs\", \"d.rs\"]."), "{out}");
+        let cut = last.contains("truncated: 3 files left out (budget: ");
+        assert_eq!(cut, last.contains("b.rs"), "{out}");
+        assert!(
+            cut || last.contains("truncated: 2 files left out. "),
+            "{out}"
+        );
         assert!(cut || crate::fit::fits(&out, budget), "{budget}:\n{out}");
     }
 }
@@ -252,8 +266,8 @@ fn an_outline_over_the_budget_keeps_every_name() {
         assert!(out.contains(name), "{name} missing:\n{out}");
     }
     assert!(!out.contains("argument_0"), "{out}");
-    assert!(out.contains("signatures and docs left out"), "{out}");
-    assert!(!out.contains("entries shown"), "{out}");
+    let left = "truncated: all signatures and docs left out (budget: 150). ";
+    assert!(out.contains(left), "{out}");
     assert!(estimate_tokens(out.len() as u64) <= budget, "{out}");
 }
 
@@ -279,7 +293,8 @@ fn an_outline_cut_by_entries_counts_them() {
     let shown = out.lines().filter(|l| l.starts_with('[')).count();
     assert!(
         out.contains(&format!(
-            "signatures and docs left out; {shown} of 60 entries shown"
+            "truncated: {} entries, all signatures and docs left out (budget: 200). ",
+            60 - shown
         )),
         "{out}"
     );
@@ -420,7 +435,7 @@ fn an_outline_ends_with_the_call_that_reads_its_lines() {
     let last = out.lines().last().unwrap();
     assert!(
         last.ends_with(&format!(
-            "Read lines with section: {first}, or several with sections: [{first}, {second}]."
+            "Read lines with section {first}, or several with sections [{first}, {second}]."
         )),
         "{last}"
     );
@@ -552,7 +567,7 @@ fn a_test_file_shows_its_tests_among_its_definitions() {
         ]
     );
     assert_eq!(rows[23], "  [4047-4048]  def helper");
-    assert!(outline.contains("section: \"5-206\""), "{outline}");
+    assert!(outline.contains("section \"5-206\""), "{outline}");
 
     let signature = read_whole(&path, View::Signature, None, &cache).unwrap();
     let lines = signature.lines().skip(2);
@@ -744,10 +759,10 @@ fn at_every_budget_an_outline_ends_with_its_closing_line() {
         std::fs::write(&path, src).unwrap();
         let is_code = matches!(detect_file_type(&path), FileType::Code(_));
         let entries = |out: &str| -> Vec<String> {
-            let lines = out
-                .lines()
-                .skip(1)
-                .filter(|l| !l.is_empty() && !l.starts_with("> "));
+            let lines = out.lines().skip(1);
+            let lines = lines.filter(|line| {
+                !line.is_empty() && !line.starts_with("> ") && !line.starts_with("... truncated")
+            });
             // A code entry's text depends on the detail, its range does not.
             let entry = |line: &str| match line.split_once(']') {
                 Some((range, _)) if is_code => Some(range.to_owned()),
@@ -772,11 +787,7 @@ fn at_every_budget_an_outline_ends_with_its_closing_line() {
             let context = || format!("{name} in {budget}:\n{out}");
             assert!(!crate::fit::fits(&whole, budget), "{}", context());
             let (above, closing) = out.rsplit_once("\n\n").unwrap();
-            assert!(
-                closing.starts_with("> Outline shortened: "),
-                "{}",
-                context()
-            );
+            assert!(closing.starts_with("... truncated: "), "{}", context());
             assert!(!above.ends_with("\n\n"), "{}", context());
             let now = entries(&out);
             if !crate::fit::fits(&out, budget) {
@@ -801,8 +812,5 @@ fn the_closing_call_names_no_range_the_budget_cut() {
     let out = read_within("lib.rs", &src, 1_500);
     assert!(!out.contains("fn last"), "{out}");
     let last = out.lines().last().unwrap();
-    assert!(
-        last.ends_with("Read lines with section: \"1-2\"."),
-        "{last}"
-    );
+    assert!(last.ends_with("Read lines with section \"1-2\"."), "{last}");
 }

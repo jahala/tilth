@@ -308,9 +308,10 @@ fn section(hit: &Hit) -> Option<Section> {
         return None;
     }
     let shown = body.len().min(MARKDOWN_PREVIEW_MAX_LINES);
+    let last = section.first() + body.len() as u32;
     Some(Section {
         lines: body[..shown].iter().map(|&line| line.to_owned()).collect(),
-        more: body.len() - shown,
+        rest: LineRange::new(section.first() + 1 + shown as u32, last),
     })
 }
 
@@ -768,14 +769,14 @@ mod tests {
         let hit = heading(&p, "Session 50", LineRange::new(3, 7).unwrap());
         let (entry, _) = read_one(&hit, 0);
         let Entry::Definition {
-            section: Some(Section { lines, more }),
+            section: Some(Section { lines, rest }),
             ..
         } = entry
         else {
             panic!("a heading previews its section");
         };
         assert_eq!(lines, ["", "First paragraph.", "", "Second line."]);
-        assert_eq!(more, 0);
+        assert_eq!(rest, None);
     }
 
     /// The section preview is a fixed-cost preview: it is capped, and it
@@ -788,7 +789,7 @@ mod tests {
             let hit = heading(&p, "Big Section", LineRange::new(1, 61).unwrap());
             let (entry, left) = read_one(&hit, expand);
             let Entry::Definition {
-                section: Some(Section { lines, more }),
+                section: Some(Section { lines, rest }),
                 body: None,
                 ..
             } = entry
@@ -800,7 +801,7 @@ mod tests {
                 (lines[0].as_str(), lines[39].as_str()),
                 ("body line 0", "body line 39")
             );
-            assert_eq!((more, left), (20, expand));
+            assert_eq!((rest, left), (LineRange::new(42, 61), expand));
         }
     }
 

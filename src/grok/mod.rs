@@ -492,6 +492,8 @@ pub(crate) struct TestMatch {
 /// thirds and the last third of the cap, or every line when they are no more.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Body {
+    /// The number of its first line in the file.
+    first: u32,
     lines: Vec<String>,
     /// How many of `lines` stand before the ones the cap left out.
     head: usize,
@@ -512,6 +514,7 @@ impl Body {
         };
         let ends = all[..head].iter().chain(&all[all.len() - tail..]);
         Self {
+            first: range.first(),
             head,
             left_out: all.len() - head - tail,
             lines: ends.map(ToString::to_string).collect(),
@@ -2644,6 +2647,7 @@ fn h() {}
                     full: false,
                     expand: 1,
                     budget: crate::fit::DEFAULT_BUDGET,
+                    fallback: None,
                 };
                 crate::search::answer(&query, &cache, &bloom).unwrap()
             };

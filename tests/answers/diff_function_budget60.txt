@@ -3,4 +3,4 @@
   BEFORE: pub fn area(w: u32, h: u32) -> u32
   ... and 5 more
 
-... truncated: 5 lines left out (budget: 60). Pass a larger budget.
+... truncated: 5 lines left out (budget: 60). Raise budget.

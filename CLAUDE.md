@@ -135,7 +135,7 @@ src/
     stream.rs          stream(): the one pass over a file's bytes in pieces, with its UTF-8 check; and LineCounter, the one rule for a line count.
     ends.rs            A text's first and last lines and line count, fed in pieces: the log, CSV and fallback views stream through it.
     outline/
-      mod.rs           FileOutline (a code file's cached Outline, a data file's Rows, or text) and generate() — dispatches to the right outline backend by file type, appends the truncation note when a cap is hit. shown(): the outline fit.
+      mod.rs           FileOutline (a code file's cached Outline, a data file's Rows, or text) and generate() — dispatches to the right outline backend by file type, says what a cap left out. shown(): the outline fit.
       code.rs          Rows: a code file's tilth_core::Outline, its suites and tests among its entries, as rows up to a cap, formatted at a Detail.
       markdown.rs      Markdown heading-based outlines.
       data.rs          Rows: a JSON, YAML or TOML file's DataOutline as rows, cut level by level to a budget, with how many keys or items each leaves out.
@@ -165,7 +165,7 @@ src/
   blast.rs             Blast radius: the callers of definitions touched by edits, as data (Blast), and its text. Above diff and search, whose matching and wording it uses.
   anchor.rs            Anchor: a line by its number and a short hash of its text (`42:a3f`), which an edit-mode read shows and a write takes back, and LineHash. anchored() writes lines under theirs.
   format.rs            Output formatting helpers, and the wording several tools print.
-  fit.rs               What every fit to a budget shares: DEFAULT_BUDGET, fits, the left-out line, prefix (largest fitting count of steps), longest (the same, with the lines that count the rest), fair_share (what each of several parts may take).
+  fit.rs               What every fit to a budget shares: DEFAULT_BUDGET, fits, Room (a part's tokens and the call's budget), left_out (the one line on what an answer left out), prefix (largest fitting count of steps), longest (the same, with the lines that count the rest), fair_share (what each of several parts may take).
   overview/
     mod.rs             fingerprint(): the project overview an MCP session opens with, one function per line of it, and the deadline its parts share.
     sample.rs          The walks behind it: count_sources(), the languages of the whole tree up to a cap, and sample_files(), the top of the project and of each workspace member, which the dirs and tests lines describe.

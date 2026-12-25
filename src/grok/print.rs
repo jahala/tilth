@@ -8,13 +8,14 @@ use std::path::Path;
 use super::fit::{self, Step, count};
 use super::{Answer, Body, Request};
 use crate::fit::DEFAULT_BUDGET;
-use crate::fit::{counted, left_out};
+use crate::fit::{counted, left_out, lines_left_out};
 use crate::format::{
     BY_NAME, and_more, calls_by_name_note, elsewhere_note, more_by_name, names_phrase, noun, rel,
     skipped_files_note, unread_definitions_note,
 };
 use crate::search::window;
 use crate::types::Skip;
+use tilth_core::LineRange;
 
 /// Print `answer`, the answer to `request`, as compact markdown, its paths
 /// relative to the scope's directory.
@@ -124,31 +125,28 @@ impl Page<'_> {
         }
         if !self.answer.body.lines.is_empty() {
             out.push_str("\n## body\n");
-            self.body(out, &self.answer.body, Step::BodyLine);
+            self.body(out, &self.answer.body, Step::BodyLine, &path);
         }
         if let Some((callee, body)) = &self.answer.delegate_body {
             let path = rel(&callee.file, self.scope());
             let _ = writeln!(out, "\n## delegate body — {path}:{}", callee.lines.first());
-            self.body(out, body, Step::DelegateLine);
+            self.body(out, body, Step::DelegateLine, &path);
         }
     }
 
     /// The first and last lines of `body` that are kept, with a line between
-    /// them that counts the others. A body line holds no hit, so one longer
-    /// than the line width shows its start.
-    fn body(&self, out: &mut String, body: &Body, line: Step) {
+    /// them on the others, which stand in the file at `path`. A body line
+    /// holds no hit, so one longer than the line width shows its start.
+    fn body(&self, out: &mut String, body: &Body, line: Step, path: &str) {
         let (head, tail) = body.ends(count(self.kept, line));
         let (shown, total) = self.shown_of(line);
         for text in head {
             let _ = writeln!(out, "{}", window::line(text, None));
         }
-        if shown < total {
-            let elided = total - shown;
-            let _ = writeln!(
-                out,
-                "... ({elided} {} elided — use tilth_read for full body)",
-                noun(elided, "line", "lines")
-            );
+        let from = body.first + head.len() as u32;
+        if let Some(rest) = LineRange::new(from, from + (total - shown) as u32 - 1) {
+            let gap = lines_left_out(rest, ("line", "lines"), Some(path));
+            let _ = writeln!(out, "{gap}");
         }
         for text in tail {
             let _ = writeln!(out, "{}", window::line(text, None));
@@ -321,7 +319,7 @@ impl Page<'_> {
                 " Set full to raise the caps, which left out {capped} more."
             );
         }
-        left_out(&kinds(left), budget, &how)
+        left_out(&kinds(left), Some(budget), &how)
     }
 }
 

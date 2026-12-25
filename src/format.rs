@@ -169,6 +169,21 @@ pub(crate) fn span(lines: LineRange) -> String {
     }
 }
 
+/// `ranges` as the argument of a read that shows them, at either door.
+pub(crate) fn section(ranges: &[LineRange]) -> String {
+    let ranges: Vec<String> = ranges.iter().map(|&lines| span(lines)).collect();
+    argument("section", "sections", &ranges)
+}
+
+/// `values` as the argument that takes them: `one` for a single value, `many`
+/// for a list.
+pub(crate) fn argument(one: &str, many: &str, values: &[String]) -> String {
+    match values {
+        [value] => format!("{one} \"{value}\""),
+        values => format!("{many} [\"{}\"]", values.join("\", \"")),
+    }
+}
+
 /// A sentence for each reason `skipped` has something for.
 pub(crate) fn skipped_notes(skipped: &Skipped, held: &str, scope: &Path) -> Vec<String> {
     [

@@ -617,7 +617,11 @@ mod tests {
             "budget": 24_000,
         }));
         let last = out.lines().last().unwrap();
-        assert!(last.contains(" entries shown."), "{}", tail(&out));
+        assert!(
+            last.contains(" left out (budget: 24000)."),
+            "{}",
+            tail(&out)
+        );
         let tokens = crate::types::estimate_tokens(out.len() as u64);
         assert!((23_980..=24_000).contains(&tokens), "{tokens} tokens");
     }
@@ -672,7 +676,8 @@ mod tests {
     }
 
     /// A batch gave each file the whole budget, so the first big file used
-    /// it up and the next was cut off behind "truncated".
+    /// it up and the next was cut off. Each ends with what it leaves out of
+    /// the budget of the call, whatever its share of it.
     #[test]
     fn tool_read_batch_shares_the_budget_between_files() {
         let dir = tempfile::tempdir().unwrap();
@@ -682,8 +687,9 @@ mod tests {
             "paths": [a.to_str().unwrap(), b.to_str().unwrap()],
         }));
         assert!(out.contains("b.js"), "{}", tail(&out));
-        assert_eq!(out.matches(" entries shown.").count(), 2, "{}", tail(&out));
-        assert!(!out.contains("... truncated"), "{}", tail(&out));
+        let left = " entries, all signatures and docs left out (budget: 24000). ";
+        assert_eq!(out.matches(left).count(), 2, "{}", tail(&out));
+        assert_eq!(out.matches("... truncated").count(), 2, "{}", tail(&out));
     }
 
     /// Each file in a batch got an equal share of the budget up front, so a
@@ -734,10 +740,9 @@ mod tests {
         }));
         let alone = read_args(&serde_json::json!({ "path": small.to_str().unwrap() }));
         assert!(out.contains(&alone), "{}", tail(&out));
-        assert_eq!(out.matches(" entries shown.").count(), 1, "{}", tail(&out));
+        assert_eq!(out.matches("... truncated").count(), 1, "{}", tail(&out));
         let tokens = crate::types::estimate_tokens(out.len() as u64);
         assert!(tokens <= crate::fit::DEFAULT_BUDGET, "{tokens} tokens");
-        assert!(!out.contains("... truncated"), "{}", tail(&out));
     }
 
     /// `sections` with no budget had no cap at all. They share the default

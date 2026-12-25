@@ -784,7 +784,15 @@ whole. Every part keeps its header, so below
 the headers and left-out lines together the answer is exactly those,
 over the budget. The printer writes each header and facet count from
 what the cut answer holds, and a cut part ends in one line that counts
-what was left out of it (`fit::left_out`).
+what was left out of it.
+
+Every tool says what it left out in the one line `fit::left_out` writes:
+what and how much, the budget when that is what cut it, and how to get it.
+The budget it names is always the one of the call. A part of an answer has
+a `fit::Room`: the tokens it may take, and that budget. So a note above an
+answer, or the other files of a batch, takes room and changes no number.
+`fit::lines_left_out` is the same line for lines of a file that an answer
+shows the lines around of.
 
 ## Classification (`src/classify.rs`)
 
@@ -1514,24 +1522,22 @@ budget, so a larger budget shows every line or entry a smaller one did.
 Nothing cuts a read after it.
 
 Lines are a `fit::Text`, a head and blocks of lines that know their numbers
-in the file, kept in the order asked (`Text::kept`). The last line names the lines left out as the argument that reads
-them, `section "25-131"` or `sections ["25-100", "110-112"]`: the rest of
+in the file, kept in the order asked (`Text::cut`). The last line names
+the lines left out as the argument that reads them, `section "25-131"` or `sections ["25-100", "110-112"]`: the rest of
 a range shown in part, and each range after it. A signature view says
 from which line on declarations are left out. When the next line would
-not show in a read from it on, being the first and not shown or longer
-than the whole budget, the last line gives a budget that shows it and the
-lines to read after it. An outline is cut by `outline::shown` (step 9
+not show in a read from it on in the budget of the call, the last line
+gives a budget that shows it and the lines to read after it. An outline is cut by `outline::shown` (step 9
 below) and a listing by whole entries, counting the rest.
 
 A batch over its budget gives each file a fair share (`fit::fair_share`):
 small files stay whole, and what they leave is split evenly between the
-bigger ones, none under its floor, its head and last line. Each file then
-prints what a read of it alone prints in that share, which its last line
-gives as the budget; under lines of a file, where the header may be far
-above, that line also names the file. The share never shrinks as the budget
+bigger ones, none under its floor, its head and last line. Under lines of a
+file, where the header may be far above, its last line also names the file. The share never shrinks as the budget
 grows (a unit test holds it). When not even the floors fit, whole files are
 left out from the end and one last line names them, as the `paths` of the
-next call; the first file always stays.
+next call; the first file always stays. The files the deadline stopped the
+batch before are named in that same line (`Batch::unread`).
 
 A view that would hold nothing of a file is no view of it. That is an
 outline or a signature view of nothing but imports
@@ -1614,9 +1620,9 @@ The whole order (`full_cap` is `Some(cap)` for a full read and bounds it at
    outline with docs and signatures while they fit 15% of the file
    (`SHARE_PERCENT`) and the budget, then with names alone, cut to the
    budget by whole entries from the end. Any other outline is cut by
-   whole lines. A closing line says what was left out, or that a capped
-   outline stops at the cap, and how to read lines with `section`,
-   naming the first entries without members when there are any.
+   whole lines. A closing line says what the budget, the share or the cap
+   left out and how to read lines with `section`, naming the first entries
+   without members when there are any.
 
 Every read opens the file through `tilth_core::program::source::OpenFile`, as
 do `read_source`, `source::read` and `source::read_to_string`, which

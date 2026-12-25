@@ -135,7 +135,7 @@ impl Doc {
             let (mut out, left) = self.print(&steps[..n]);
             if !left.is_empty() {
                 out.push('\n');
-                out.push_str(&left_out(&left, budget, how));
+                out.push_str(&left_out(&left, Some(budget), how));
             }
             out
         })
@@ -302,7 +302,7 @@ mod tests {
                 shrinks |= cuts.windows(2).any(|pair| len(&pair[1]) < len(&pair[0]));
                 let whole = doc.whole();
                 for budget in (1..).take_while(|&budget| !fits(&whole, budget)) {
-                    let note = |left: &str| left_out(left, budget, "How.");
+                    let note = |left: &str| left_out(left, Some(budget), "How.");
                     let longest = cuts.iter().rev().find(|(text, left)| {
                         text.len() + 1 + note(left).len() <= crate::fit::bytes(budget)
                     });

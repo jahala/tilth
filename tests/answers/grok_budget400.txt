@@ -30,9 +30,7 @@ def settle(book):
     total += book[21]
     total += book[22]
     total += book[23]
-    total += book[24]
-... (30 lines elided — use tilth_read for full body)
-    total += book[55]
+... truncated: 32 lines left out. Read them with path "books/settle.py" and section "35-66".
     total += book[56]
     total += book[57]
     total += book[58]
@@ -64,4 +62,4 @@ closed                   [5-6]   def closed(book)
 test_settle_0                       tests/test_settle.py:5
 ... and 3 more
 
-... truncated: 20 body lines, 1 callee, 3 callers, 1 sibling and 3 tests left out (budget: 400). Raise budget, or read L9-78 of books/settle.py. Set full to raise the caps, which left out 10 body lines more.
+... truncated: 22 body lines, 1 callee, 3 callers, 1 sibling and 3 tests left out (budget: 400). Raise budget, or read L9-78 of books/settle.py. Set full to raise the caps, which left out 10 body lines more.

@@ -57,7 +57,7 @@
 ### tests/context_06.rs:3 [usage in function context_06]
 -> [3]       let ctx = Context::new();
 
-... truncated: 1 match and 176 location rows left out (budget: 600). Raise it.
+... truncated: 1 match and 176 location rows left out (budget: 600). Raise budget.
 
 ---
 # Search: "Engine" in TREE — 2 matches (1 definition, 1 usage)

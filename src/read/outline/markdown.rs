@@ -3,6 +3,8 @@
 /// so heading hierarchy + section spans drop out of the AST instead of
 /// requiring a hand-rolled fence-aware ATX scan. Fenced code blocks are
 /// `fenced_code_block` nodes and never produce false-positive headings.
+use super::READ_LINES;
+use crate::fit::{counted, left_out};
 use tilth_core::program::lines::lines_between;
 use tilth_core::program::outline::{heading_level, heading_text, parse_markdown};
 
@@ -17,13 +19,18 @@ pub fn outline(content: &str, max_lines: usize) -> String {
     walk(
         tree.root_node(),
         &lines,
-        max_lines,
         &mut entries,
         &mut code_block_count,
     );
+    let past_cap = entries.len().saturating_sub(max_lines);
+    entries.truncate(max_lines);
 
     if code_block_count > 0 {
         entries.push(format!("\n({code_block_count} code blocks)"));
+    }
+    if past_cap > 0 {
+        let what = counted([(past_cap, ("heading", "headings"))]);
+        entries.push(format!("\n{}", left_out(&what, None, READ_LINES)));
     }
     entries.join("\n")
 }
@@ -31,24 +38,20 @@ pub fn outline(content: &str, max_lines: usize) -> String {
 fn walk(
     node: tree_sitter::Node,
     lines: &[&str],
-    max_lines: usize,
     entries: &mut Vec<String>,
     code_block_count: &mut u32,
 ) {
     let mut cursor = node.walk();
     for child in node.children(&mut cursor) {
-        if entries.len() >= max_lines {
-            return;
-        }
         match child.kind() {
             "section" => {
                 emit_section_heading(child, lines, entries);
-                walk(child, lines, max_lines, entries, code_block_count);
+                walk(child, lines, entries, code_block_count);
             }
             "fenced_code_block" => {
                 *code_block_count += 1;
             }
-            _ => walk(child, lines, max_lines, entries, code_block_count),
+            _ => walk(child, lines, entries, code_block_count),
         }
     }
 }

@@ -14,6 +14,6 @@
 [1344-1475]  def report_10()
 [1478-1609]  def report_11()
 
-> Read lines with section: "4-135", or several with sections: ["4-135", "138-269"].
+> Read lines with section "4-135", or several with sections ["4-135", "138-269"].
 
 > Related: jobs/queue.py

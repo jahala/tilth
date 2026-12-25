@@ -4,4 +4,4 @@
 [4-6]        struct Engine
 [8-131]      impl Engine
 
-> Outline shortened: signatures and docs left out; 3 of 4 entries shown. Read lines with section: "4-6".
+... truncated: 1 entry, all signatures and docs left out (budget: 120). Read lines with section "4-6".

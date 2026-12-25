@@ -11,4 +11,4 @@
 ## [+] diagonal — added (L16-18)
   ... and 3 more
 
-... truncated: 11 lines and 5 lines outside symbols left out (budget: 120). Scope to src/shapes.rs:<symbol> for one symbol, or pass a larger budget.
+... truncated: 11 lines and 5 lines outside symbols left out (budget: 120). Raise budget, or scope to src/shapes.rs:<symbol> for one symbol.

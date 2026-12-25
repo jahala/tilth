@@ -17,4 +17,4 @@
   [630-691]    test: it("greets case 2")
   [692-753]    test: it("greets case 3")
 
-> Read lines with section: "4-65", or several with sections: ["4-65", "66-127"].
+> Read lines with section "4-65", or several with sections ["4-65", "66-127"].

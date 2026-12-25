@@ -4,7 +4,7 @@ use std::collections::HashSet;
 use std::fmt::Write;
 use std::path::Path;
 
-use crate::fit::counted;
+use crate::fit::{counted, left_out};
 use crate::format::{names_phrase, noun, rel, skipped_files_note, span};
 use crate::types::{Skip, estimate_tokens};
 use tilth_core::LineRange;
@@ -114,10 +114,7 @@ fn format_overview(
     // The header counts the tokens of the whole diff, whatever a budget keeps.
     let tokens = estimate_tokens(doc.whole().len() as u64);
     doc.head = header(Some(tokens));
-    doc.fit(
-        budget,
-        "Narrow with search or scope, or pass a larger budget.",
-    )
+    doc.fit(budget, "Raise budget, or narrow with search or scope.")
 }
 
 /// How many files, and how many symbols of each kind of change, in some
@@ -286,7 +283,7 @@ fn format_file_detail(overlay: &FileOverlay, warnings: &[Warning], budget: Optio
         head: format!("# Diff: {}\n", title(overlay)),
         sections,
     };
-    let how = format!("Scope to {rel_path}:<symbol> for one symbol, or pass a larger budget.");
+    let how = format!("Raise budget, or scope to {rel_path}:<symbol> for one symbol.");
     doc.fit(budget, &how)
 }
 
@@ -311,7 +308,7 @@ fn format_function_detail(
                 });
             (
                 format!("# Diff: {path} — `{fn_name}` not found in diff{why}"),
-                "Pass a larger budget.".to_string(),
+                "Raise budget.".to_string(),
             )
         }
         Function::Found(i) => {
@@ -328,9 +325,9 @@ fn format_function_detail(
             });
             let is_there = on_disk && change.is_in_new_file();
             let how = if is_there {
-                format!("Read {span} of {path} with tilth_read, or pass a larger budget.")
+                format!("Raise budget, or read {span} of {path}.")
             } else {
-                "Pass a larger budget.".to_string()
+                "Raise budget.".to_string()
             };
             (
                 format!("# Diff: {path} — {marker} {name} ({span})\n  {name} ({label})\n"),
@@ -350,7 +347,7 @@ fn format_function_detail(
                     "# Diff: {path} — `{fn_name}` is ambiguous: {}. Name one as path:Type::{fn_name}",
                     names.join(", ")
                 ),
-                "Pass a larger budget.".to_string(),
+                "Raise budget.".to_string(),
             )
         }
     };
@@ -437,10 +434,7 @@ fn format_log(summaries: &[CommitSummary], scope: &str, now: i64, budget: Option
         ),
         sections,
     };
-    doc.fit(
-        budget,
-        "Narrow the range or scope, or pass a larger budget.",
-    )
+    doc.fit(budget, "Raise budget, or narrow the range or scope.")
 }
 
 /// One file's line under its commit: what happened to it, and each changed
@@ -631,11 +625,7 @@ fn gap_words(gap: &Gap) -> String {
 
 /// The warnings, after a blank line, or no section when there are none.
 fn warnings_section(warnings: &[Warning]) -> Option<Section> {
-    let lines: Vec<String> = warnings
-        .iter()
-        .filter_map(warning_line)
-        .map(|w| format!("⚠ {w}"))
-        .collect();
+    let lines: Vec<String> = warnings.iter().filter_map(warning_line).collect();
     (!lines.is_empty()).then(|| Section {
         heading: "\n".to_string(),
         names: None,
@@ -646,7 +636,7 @@ fn warnings_section(warnings: &[Warning]) -> Option<Section> {
 
 /// One warning's line; none for a skip note with no file to name.
 fn warning_line(warning: &Warning) -> Option<String> {
-    Some(match warning {
+    let said = match warning {
         Warning::SignatureInMany { name, count } => {
             format!("warning: `{name}` signature changed in {count} locations — check callers")
         }
@@ -668,11 +658,12 @@ fn warning_line(warning: &Warning) -> Option<String> {
             let note = skipped_files_note(Skip::TooLarge, files, &held, under)?;
             format!("blast: {note}")
         }
-        Warning::UntrackedLeftOut(n) => format!(
-            "{n} more untracked {} not shown; narrow with scope",
-            noun(*n, "file", "files")
-        ),
-    })
+        Warning::UntrackedLeftOut(n) => {
+            let what = counted([(*n, ("untracked file", "untracked files"))]);
+            return Some(left_out(&what, None, "Narrow with scope."));
+        }
+    };
+    Some(format!("⚠ {said}"))
 }
 
 /// Format a duration in seconds as a human-readable age string.
@@ -1022,9 +1013,7 @@ mod tests {
         assert!(crate::fit::fits(&out, 500), "{out}");
         assert!(out.contains("  +   1| let value"), "{out}");
         assert!(
-            out.ends_with(
-                "(budget: 500). Read L42-53 of src/lib.rs with tilth_read, or pass a larger budget."
-            ),
+            out.ends_with("(budget: 500). Raise budget, or read L42-53 of src/lib.rs."),
             "{out}"
         );
     }
@@ -1057,11 +1046,10 @@ mod tests {
             let overlay = make_overlay("src/lib.rs", vec![change]);
             let out = format_function_detail(&overlay, &Function::Found(0), on_disk, Some(200));
             assert_eq!(
-                out.contains("Read L9-9 of src/lib.rs"),
+                out.contains("or read L9-9 of src/lib.rs"),
                 reads,
                 "{label}: {out}"
             );
-            assert_eq!(out.contains("with tilth_read"), reads, "{label}: {out}");
         }
     }
 

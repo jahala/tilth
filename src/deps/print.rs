@@ -315,45 +315,47 @@ impl<'a> Page<'a> {
         let what = counted(kinds.map(|step| (count(left, step), nouns(step))));
         left_out(
             &what,
-            self.budget,
-            "Pass a narrower scope or a larger budget.",
+            Some(self.budget),
+            "Raise budget, or narrow with scope.",
         )
     }
 }
 
-/// The note that names what the call-site search left out, or nothing when
+/// The line that names what the call-site search left out, or nothing when
 /// it searched every name. An importer is searched for every name.
 fn unsearched_note(result: &DepsResult) -> String {
     /// Left-out names spelled out before the rest are counted.
     const NAMED: usize = 10;
-    let left_out = &result.unsearched;
-    if left_out.is_empty() {
+    let unsearched = &result.unsearched;
+    if unsearched.is_empty() {
         return String::new();
     }
-    let mut named = left_out
+    let mut named = unsearched
         .iter()
         .take(NAMED)
         .map(String::as_str)
         .collect::<Vec<_>>()
         .join(", ");
-    if let Some(more) = and_more(left_out.len(), NAMED) {
+    if let Some(more) = and_more(unsearched.len(), NAMED) {
         let _ = write!(named, " {more}");
     }
-    let order = if result.searches_types_first() {
-        "first its types, then the ones other files import by name"
+    let first = if result.searches_types_first() {
+        "its types and the ones other files import by name"
     } else {
-        "first the ones other files import by name"
+        "the ones other files import by name"
     };
     let callers = if result.importable {
-        "Callers by name"
+        "callers by name"
     } else {
-        "Callers"
+        "callers"
     };
-    format!(
-        "> {callers} searched for {MAX_EXPORTED_SYMBOLS} of {} names: {order}, \
-         then the longest. Not searched: {named}.",
-        result.exported_count
-    )
+    let (count, names) = (unsearched.len(), result.exported_count);
+    let what = format!("the {callers} of {count} of {names} names");
+    let how = format!(
+        "Search with kind callers for {named}. \
+         The {MAX_EXPORTED_SYMBOLS} searched are {first}, then the longest."
+    );
+    left_out(&what, None, &how)
 }
 
 /// The note that keeps the zero of a `target` that is not code from reading
@@ -615,7 +617,11 @@ mod tests {
             "{out}"
         );
         assert!(
-            out.contains("> Callers by name searched for 25 of 27 names: first the ones other files import by name, then the longest. Not searched: get_dependant, x_y."),
+            out.contains(
+                "... truncated: the callers by name of 2 of 27 names left out. \
+                 Search with kind callers for get_dependant, x_y. The 25 searched are \
+                 the ones other files import by name, then the longest."
+            ),
             "{out}"
         );
         assert!(!out.contains("barrel file detected"), "{out}");
@@ -628,7 +634,11 @@ mod tests {
         };
         let out = print(&answered(left_out, false), None, u64::MAX);
         assert!(
-            out.contains("> Callers searched for 25 of 26 names: first its types, then the ones other files import by name, then the longest. Not searched: x_y."),
+            out.contains(
+                "... truncated: the callers of 1 of 26 names left out. \
+                 Search with kind callers for x_y. The 25 searched are \
+                 its types and the ones other files import by name, then the longest."
+            ),
             "{out}"
         );
     }
@@ -1260,7 +1270,7 @@ mod tests {
     fn said_left_out(out: &str) -> Option<[usize; 5]> {
         let (body, _) = out.rsplit_once("\n\n").unwrap();
         let what = body.lines().last()?.strip_prefix("... truncated: ")?;
-        let (what, _) = what.split_once(" left out (budget: ").unwrap();
+        let (what, _) = what.split_once(" left out (budget: ")?;
         let mut counts = [0; 5];
         for item in what.split(", ").flat_map(|part| part.split(" and ")) {
             let (count, noun) = item.split_once(' ').unwrap();
@@ -1302,7 +1312,7 @@ mod tests {
         for budget in BUDGETS {
             let out = fitted(budget);
             assert!(
-                out.contains("\n> Callers by name searched for 25 of 37 names"),
+                out.contains("\n... truncated: the callers by name of 12 of 37 names left out. "),
                 "{out}"
             );
             assert!(out.contains("was not searched: big.ts"), "{out}");

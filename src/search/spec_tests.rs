@@ -502,12 +502,13 @@ fn entry(line: &str) -> Option<Entry<'_>> {
     })
 }
 
-/// `... truncated: 9 matches, 2 expansions and 1 section left out …`: the
-/// hits, location rows, bodies and sections it counts.
+/// `... truncated: 9 matches, 2 expansions and 1 section left out (budget: …`:
+/// the hits, location rows, bodies and sections it counts. A line that names
+/// no budget counts what no budget shows.
 fn left_out(line: &str) -> Option<[usize; 4]> {
     let (what, _) = line
         .strip_prefix("... truncated: ")?
-        .split_once(" left out")?;
+        .split_once(" left out (budget: ")?;
     let mut counts = [0; 4];
     for item in what.split(", ").flat_map(|item| item.split(" and ")) {
         let (n, noun) = item.split_once(' ')?;
@@ -919,7 +920,7 @@ fn each_placed(property: &str, check: impl Fn(Query, &str, &Path) -> Vec<String>
                 expand,
                 answer,
             } = placed;
-            assert!(!answer.contains("... truncated"), "{answer}");
+            assert!(!answer.contains(" left out (budget: "), "{answer}");
             let at = format!("`{}` at expand {expand}", query.text);
             (at, check(*query, answer, &tree.scope))
         })
@@ -1070,7 +1071,11 @@ fn p6_each_left_out_count_is_the_whole_answer_less_this_one() {
             .map(|r| r.answer.as_str())
             .unwrap()
     };
-    assert!(QUERIES.iter().all(|q| !whole(*q).contains("... truncated")));
+    assert!(
+        QUERIES
+            .iter()
+            .all(|q| !whole(*q).contains(" left out (budget: "))
+    );
     each_run("P6", |run| p6_left_out(&run.answer, whole(run.query)));
 }
 

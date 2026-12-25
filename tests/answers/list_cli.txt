@@ -20,4 +20,4 @@
   pkg_00/use_014.rs  (~63 tokens)
   pkg_00/use_015.rs  (~63 tokens)
 
-... and 264 more files. Narrow with scope.
+... truncated: 264 files left out. Narrow with scope.

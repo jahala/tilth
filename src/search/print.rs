@@ -18,6 +18,7 @@ use super::answer::{
 use super::callers::called_name;
 use super::symbol::word_pattern;
 use super::{Door, format_token_count, other_owners_note, unsearched_note, window};
+use crate::fit;
 use crate::format::{
     self, FILES_SHOWN, calls_by_name_note, capped_list, elsewhere_note, names_phrase, noun, rel,
     skipped_files_note,
@@ -216,11 +217,15 @@ pub(super) fn locations(
             if kept == files {
                 out.push_str("\nNarrow with scope or glob to list their lines.");
             } else if kept == first.len() {
-                let _ = write!(
-                    out,
-                    "\n... and {more_files} more {} with {more_matches} {}. Narrow with scope or glob.",
+                let what = format!(
+                    "{more_files} {} with {more_matches} {}",
                     noun(more_files, "file", "files"),
                     noun(more_matches, one, many)
+                );
+                let _ = write!(
+                    out,
+                    "\n{}",
+                    fit::left_out(&what, None, "Narrow with scope or glob.")
                 );
             }
         }
@@ -232,7 +237,7 @@ pub(super) fn locations(
 /// narrow with scope.`, its hits named by `hit`. The advice is short when
 /// the line counts location rows too, so that no hit gives way to them.
 fn left_out(left: &LeftOut, hit: (&str, &str)) -> String {
-    let what = crate::fit::counted([
+    let what = fit::counted([
         (left.hits, hit),
         (left.rows, ("location row", "location rows")),
         (left.bodies, ("expansion", "expansions")),
@@ -240,9 +245,9 @@ fn left_out(left: &LeftOut, hit: (&str, &str)) -> String {
     ]);
     let how = match left.rows {
         0 => "Raise budget, or narrow with scope.",
-        _ => "Raise it.",
+        _ => "Raise budget.",
     };
-    crate::fit::left_out(&what, left.budget, how)
+    fit::left_out(&what, Some(left.budget), how)
 }
 
 /// The overview of the file the query names: its path, size and outline.
@@ -280,7 +285,7 @@ fn entries(out: &mut String, entries: &[Entry<'_>], facts: &SearchResult) {
                 };
                 matched_lines(out, &[hit], code, &facts.hits);
                 if let Some(section) = section {
-                    section_lines(out, section, &facts.hits);
+                    section_lines(out, section, &path, &facts.hits);
                 }
                 if let Some(body) = body {
                     body_lines(out, body, hit, &path, facts);
@@ -341,19 +346,15 @@ fn matched_lines(out: &mut String, hits: &[&Hit], code: Option<&Fence>, matcher:
     }
 }
 
-/// The lines of the section a heading opens.
-fn section_lines(out: &mut String, section: &Section, hits: &RegexMatcher) {
-    let Section { lines, more } = section;
+/// The lines of the section a heading opens in the file at `path`.
+fn section_lines(out: &mut String, section: &Section, path: &str, hits: &RegexMatcher) {
+    let Section { lines, rest } = section;
     out.push('\n');
     for line in lines {
         let _ = writeln!(out, "{}", window::line(line, Some(hits)));
     }
-    if *more > 0 {
-        let _ = write!(
-            out,
-            "… ({more} more {} — pass --expand to see the full section)",
-            format::noun(*more, "line", "lines")
-        );
+    if let Some(rest) = *rest {
+        out.push_str(&fit::lines_left_out(rest, ("line", "lines"), Some(path)));
     }
 }
 
@@ -830,7 +831,7 @@ pub(crate) mod tests {
         assert_eq!(
             printed(&counts(1, 1), 2),
             "\n## First 2 of 3 files by number of matches\na.rs (4)\nb.rs (1)\n\
-             ... and 1 more file with 1 match. Narrow with scope or glob."
+             ... truncated: 1 file with 1 match left out. Narrow with scope or glob."
         );
         assert_eq!(
             printed(&counts(7, 8), 1),
@@ -870,7 +871,7 @@ pub(crate) mod tests {
         assert_eq!(
             line(7, 40, 2, 0),
             "... truncated: 7 matches, 40 location rows and 2 expansions left out (budget: 1500). \
-             Raise it."
+             Raise budget."
         );
         for (hits, bodies) in [(7, 0), (7, 2)] {
             assert!(line(hits, 999, bodies, 0).len() <= line(hits, 0, bodies, 0).len());
@@ -894,24 +895,21 @@ pub(crate) mod tests {
     #[test]
     fn a_long_section_ends_with_the_lines_it_left_out() {
         let hits = RegexMatcher::new("Big").unwrap();
-        let print = |more| {
+        let print = |rest| {
             let section = Section {
                 lines: vec!["first".to_string(), "second".to_string()],
-                more,
+                rest,
             };
             let mut out = String::new();
-            section_lines(&mut out, &section, &hits);
+            section_lines(&mut out, &section, "a.md", &hits);
             out
         };
         assert_eq!(
-            print(20),
-            "\nfirst\nsecond\n… (20 more lines — pass --expand to see the full section)"
+            print(LineRange::new(4, 23)),
+            "\nfirst\nsecond\n... truncated: 20 lines left out. \
+             Read them with path \"a.md\" and section \"4-23\"."
         );
-        assert_eq!(
-            print(1),
-            "\nfirst\nsecond\n… (1 more line — pass --expand to see the full section)"
-        );
-        assert_eq!(print(0), "\nfirst\nsecond\n");
+        assert_eq!(print(None), "\nfirst\nsecond\n");
     }
 
     #[test]

@@ -11,4 +11,4 @@
   THEIRS:
     ... and 1 more
 
-... truncated: 1 symbol and 9 lines left out (budget: 95). Narrow with search or scope, or pass a larger budget.
+... truncated: 1 symbol and 9 lines left out (budget: 95). Raise budget, or narrow with search or scope.

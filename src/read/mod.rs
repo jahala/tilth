@@ -175,8 +175,8 @@ fn answer_batch(
         }
         files.push(answer_view(path, view, cache).map_err(|e| (path.clone(), e)));
     }
-    let asked = paths.len();
-    let mut batch = Batch { files, asked };
+    let unread = paths[files.len()..].to_vec();
+    let mut batch = Batch { files, unread };
     let over = |budget| !print::batch_fits(&batch, budget);
     let small = |file: &FileAnswer| file.is_small(view);
     if batch.files.iter().flatten().any(small) && budget.is_some_and(over) {

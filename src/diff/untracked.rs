@@ -268,7 +268,10 @@ mod tests {
         for source in [Source::Uncommitted, Source::Rev("HEAD".to_string())] {
             let out = diff_at(dir.path(), source, None).unwrap();
             assert!(out.contains(" — 100 files; symbols: 100 new (~"), "{out}");
-            assert!(out.contains("⚠ 3 more untracked files not shown"), "{out}");
+            assert!(
+                out.contains("... truncated: 3 untracked files left out. Narrow with scope."),
+                "{out}"
+            );
         }
     }
 

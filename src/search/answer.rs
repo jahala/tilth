@@ -208,12 +208,12 @@ impl<'a> Layout<'a> {
     }
 }
 
-/// The first lines of the section a Markdown heading opens, and how many
-/// more it holds.
+/// The first lines of the section a Markdown heading opens, and where in the
+/// file the others are.
 #[derive(Clone)]
 pub(super) struct Section {
     pub lines: Vec<String>,
-    pub more: usize,
+    pub rest: Option<LineRange>,
 }
 
 /// The source under a definition.

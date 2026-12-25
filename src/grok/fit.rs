@@ -273,7 +273,7 @@ pub(super) mod tests {
         let heading = lines.next().unwrap();
         let mut lines: Vec<&str> = lines
             .take_while(|line| !line.starts_with("## ") && !line.starts_with("> f"))
-            .filter(|line| !line.starts_with("... truncated"))
+            .filter(|line| !line.contains(" left out (budget: "))
             .collect();
         lines.pop_if(|line| line.is_empty());
         (heading, lines)
@@ -289,7 +289,9 @@ pub(super) mod tests {
     /// Reads a body section: how many of `body`'s lines print, checked to be
     /// its first two thirds and last third, and how many it says do not.
     fn read_body(lines: &[&str], body: &Body) -> (usize, usize) {
-        let gap = lines.iter().position(|line| line.starts_with("... ("));
+        let gap = lines
+            .iter()
+            .position(|line| line.starts_with("... truncated: "));
         let more = gap.map_or(0, |gap| number(lines[gap]));
         let (head, tail) = lines.split_at(gap.unwrap_or(lines.len()));
         let tail = &tail[gap.map_or(0, |_| 1)..];
@@ -332,7 +334,7 @@ pub(super) mod tests {
         for capped in [0, 9] {
             let answer = answer(capped);
             let whole = print(&answer, &request(u64::MAX));
-            assert!(!whole.contains("... truncated"), "{whole}");
+            assert!(!whole.contains("(budget: "), "{whole}");
             let mut before = [0; 6];
             for budget in 1..=estimate_tokens(whole.len() as u64) {
                 let out = print(&answer, &request(budget));

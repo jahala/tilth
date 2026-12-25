@@ -29,6 +29,6 @@
 ### pkg_00/use_004.rs:4 [match in function use_4_0]
 -> [4]       let local = Context::new();
 
-... truncated: 1 match, 176 location rows and 2 expansions left out (budget: 300). Raise it.
+... truncated: 1 match, 176 location rows and 2 expansions left out (budget: 300). Raise budget.
 
-(~283 tokens)
+(~284 tokens)

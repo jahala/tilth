@@ -5,7 +5,7 @@
 [8-131]      impl Engine
   [10-130]     pub fn run(&self, ctx: &Context)  // Routes the context, then takes each step.
 
-> Read lines with section: "4-6", or several with sections: ["4-6", "10-130"].
+> Read lines with section "4-6", or several with sections ["4-6", "10-130"].
 
 # TREE/docs/guide.md (68 lines, ~592 tokens) [outline]
 

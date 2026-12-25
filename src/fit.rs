@@ -2,7 +2,9 @@
 //! that says what a cut left out, and the longest prefix of steps that fits.
 //! Each tool keeps its own order of steps and its own printer.
 
-use crate::format::noun;
+use tilth_core::LineRange;
+
+use crate::format::{self, argument, noun, section};
 use crate::types::estimate_tokens;
 
 /// Default cap on every MCP tool response when the call gives no `budget`.
@@ -24,10 +26,42 @@ pub(crate) fn bytes(budget: u64) -> usize {
     usize::try_from(budget.saturating_mul(4)).unwrap_or(usize::MAX)
 }
 
-/// The last line of a response a budget cut: what was left out, and how to
-/// get it.
-pub(crate) fn left_out(what: &str, budget: u64, how: &str) -> String {
-    format!("... truncated: {what} left out (budget: {budget}). {how}")
+/// What a part of an answer may print in: the tokens it may take, and the
+/// `budget` of the call, which the line on what it leaves out names. A larger
+/// one is what shows more, whatever share of it the part had.
+#[derive(Clone, Copy)]
+pub struct Room {
+    pub tokens: u64,
+    pub budget: u64,
+}
+
+impl Room {
+    /// The room of an answer of one part.
+    pub(crate) fn whole(budget: u64) -> Self {
+        Self {
+            tokens: budget,
+            budget,
+        }
+    }
+}
+
+/// The line on what an answer left out: what and how much, the `budget` when
+/// that is what cut it, so that a larger one shows more, and how to get it.
+pub(crate) fn left_out(what: &str, budget: Option<u64>, how: &str) -> String {
+    let budget = budget.map_or_else(String::new, |budget| format!(" (budget: {budget})"));
+    format!("... truncated: {what} left out{budget}. {how}")
+}
+
+/// [`left_out`] for `lines` of a file, each called `noun`, that an answer
+/// shows the lines around of. It names the file by `path` where the answer
+/// is no read of it.
+pub(crate) fn lines_left_out(lines: LineRange, noun: (&str, &str), path: Option<&str>) -> String {
+    let file = path.map_or_else(String::new, |path| {
+        format!("{} and ", argument("path", "paths", &[path.to_owned()]))
+    });
+    let them = format::noun(lines.count(), "it", "them");
+    let how = format!("Read {them} with {file}{}.", section(&[lines]));
+    left_out(&counted([(lines.count() as usize, noun)]), None, &how)
 }
 
 /// Each count of `counts` that is not zero with its noun, singular or
