@@ -118,8 +118,8 @@ fn is_constructor(node: Node) -> bool {
         .and_then(|declarator| declarator.child_by_field_name("declarator"));
     node.child_by_field_name("type").is_none()
         && name.is_some_and(|name| {
-            (name.kind() == "qualified_identifier" || is_member(node))
-                && declared_name(name).kind() == "identifier"
+            declared_name(name).kind() == "identifier"
+                && (name.kind() == "qualified_identifier" || is_member(node))
         })
 }
 
