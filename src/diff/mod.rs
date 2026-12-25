@@ -1,11 +1,13 @@
 mod answer;
 pub(crate) mod change;
+mod conflicts;
 mod error;
 mod fit;
 pub mod format;
 mod gaps;
 mod log;
 pub mod matching;
+mod moves;
 pub mod overlay;
 pub mod parse;
 mod scope;
@@ -20,9 +22,11 @@ use tilth_core::WalkConfig;
 
 pub(crate) use self::answer::{Answer, Nothing};
 use self::change::{ChangeType, FileOverlay};
+use self::conflicts::detect_conflicts;
 pub use self::error::{DiffError, Unread};
 use self::gaps::ViewLine;
 use self::log::log;
+use self::moves::cross_file_matching;
 use self::overlay::patch_overlays;
 use self::parse::FileStatus;
 use self::scope::{ScopeSpec, Selection, checkout, function};
@@ -164,7 +168,7 @@ fn changes(source: &Source, repo: &Path, scope: Option<&ScopeSpec>) -> Result<Ch
         untracked_left_out = untracked.left_out;
     }
     Ok(Changes {
-        files: overlay::cross_file_matching(files),
+        files: cross_file_matching(files),
         untracked_left_out,
     })
 }
@@ -272,7 +276,7 @@ pub(crate) fn answer(request: &Request) -> Result<Answer, DiffError> {
             .iter_mut()
             .filter(|f| f.status != FileStatus::Untracked)
         {
-            file.conflicts = overlay::detect_conflicts(&file.path, repo);
+            file.conflicts = detect_conflicts(&file.path, repo);
         }
     }
 
@@ -1536,14 +1540,14 @@ diff --git a/src/main.rs b/src/main.rs
 
     /// The rows of an overview of the uncommitted changes that turn `before`
     /// into `after`, as `file: row`, runs of spaces as one.
-    fn rows(before: &[(&str, &str)], after: &[(&str, &str)]) -> Vec<String> {
+    pub(super) fn rows(before: &[(&str, &str)], after: &[(&str, &str)]) -> Vec<String> {
         let dir = repo_with(before);
         write_files(dir.path(), after);
         let out = diff_at(dir.path(), Source::Uncommitted, None).unwrap();
         rows_of(&out)
     }
 
-    fn rows_of(overview: &str) -> Vec<String> {
+    pub(super) fn rows_of(overview: &str) -> Vec<String> {
         let mut file = "";
         let mut rows = Vec::new();
         for line in overview.lines() {
@@ -1558,174 +1562,6 @@ diff --git a/src/main.rs b/src/main.rs
     }
 
     pub(super) const TOTAL: &str = "fn total(items: &[u32]) -> u32 {\n    let mut sum = 0;\n    for item in items {\n        sum += item;\n    }\n    sum\n}\n";
-    const OTHER_TOTAL: &str = "fn total(items: &[u32]) -> u32 {\n    db::query(\"select count(*) from orders\").rows().len() as u32\n}\n";
-
-    #[test]
-    fn a_symbol_with_the_same_body_moves_and_each_row_names_the_other_file() {
-        // Comments and layout are no part of a body.
-        let indented = TOTAL.replace("    sum\n", "    // Done.\n    sum\n");
-        assert_eq!(
-            rows(
-                &[("a.rs", TOTAL), ("b.rs", "")],
-                &[("a.rs", ""), ("b.rs", &indented)]
-            ),
-            [
-                "a.rs: [↦] total L1 (to b.rs)",
-                "b.rs: [↦] total L1 (from a.rs)"
-            ]
-        );
-    }
-
-    /// The old end is named by the path and the line it had then, though its
-    /// file has another path now.
-    #[test]
-    fn a_move_out_of_a_renamed_file_names_the_old_path_and_lines() {
-        let kept = "// A line that stays.\n".repeat(20);
-        let dir = repo_with(&[("a.rs", &format!("{kept}{TOTAL}")), ("b.rs", "")]);
-        git(dir.path(), &["mv", "a.rs", "z.rs"]);
-        write_files(dir.path(), &[("z.rs", &kept), ("b.rs", TOTAL)]);
-        commit_all(dir.path(), "rename one, move one");
-        let out = diff_at(dir.path(), last_commit(), None).unwrap();
-        assert_eq!(
-            rows_of(&out),
-            [
-                "b.rs: [↦] total L1 (from a.rs)",
-                "z.rs: [↦] total L21 (to b.rs)"
-            ]
-        );
-        assert!(
-            out.contains("z.rs (+0/\u{2212}7, renamed from a.rs, "),
-            "{out}"
-        );
-        assert!(out.contains("; symbols: 1 moved (~"), "{out}");
-    }
-
-    /// `A::total` of a module and of an impl read alike, and a third symbol
-    /// has their body, so which became which is not known. No file is the
-    /// other end of its own move.
-    #[test]
-    fn a_symbol_never_moves_within_its_file() {
-        let within = |head: &str| format!("{head} {{\n{TOTAL}}}\n");
-        let before = [within("mod A"), within("mod B").replace("total", "sum")].concat();
-        let rows = rows(&[("a.rs", &before)], &[("a.rs", &within("impl A"))]);
-        let functions = rows.iter().filter(|row| row.contains("::"));
-        let functions: Vec<&String> = functions.collect();
-        assert_eq!(functions.len(), 3, "{rows:#?}");
-        assert!(
-            functions.iter().all(|row| row.contains("[?→]")),
-            "{rows:#?}"
-        );
-    }
-
-    #[test]
-    fn a_symbol_with_a_similar_body_moves_with_a_change() {
-        let longer = TOTAL.replace("    sum\n", "    sum += 1;\n    sum\n");
-        assert_eq!(
-            rows(
-                &[("a.rs", TOTAL), ("b.rs", "")],
-                &[("a.rs", ""), ("b.rs", &longer)]
-            ),
-            [
-                "a.rs: [↦] total L1 (to b.rs; body, 7→8 lines)",
-                "b.rs: [↦] total L1 (from a.rs; body, 7→8 lines)",
-            ]
-        );
-    }
-
-    #[test]
-    fn a_move_with_another_signature_shows_both() {
-        let wider = TOTAL.replace("u32", "u64");
-        let signatures = "fn total(items: &[u32]) -> u32 → fn total(items: &[u64]) -> u64";
-        assert_eq!(
-            rows(
-                &[("a.rs", TOTAL), ("b.rs", "")],
-                &[("a.rs", ""), ("b.rs", &wider)]
-            ),
-            [
-                format!("a.rs: [↦] total — {signatures} L1 (to b.rs)"),
-                format!("b.rs: [↦] total — {signatures} L1 (from a.rs)"),
-            ]
-        );
-    }
-
-    #[test]
-    fn a_symbol_with_another_body_is_a_deletion_and_an_addition() {
-        assert_eq!(
-            rows(
-                &[("a.rs", TOTAL), ("b.rs", "")],
-                &[("a.rs", ""), ("b.rs", OTHER_TOTAL)]
-            ),
-            [
-                "a.rs: [-] total L1 (deleted, 7 lines)",
-                "b.rs: [+] total L1 (new, 3 lines)"
-            ]
-        );
-    }
-
-    #[test]
-    fn an_import_or_an_export_never_moves() {
-        for (line, name) in [
-            ("import { a } from './a';", "a.ts"),
-            ("export * from './a';", "a.ts"),
-        ] {
-            let kept = "function kept() {}\n";
-            let with = format!("{line}\n{kept}");
-            let rows = rows(
-                &[(name, &with), ("b.ts", kept)],
-                &[(name, kept), ("b.ts", &with)],
-            );
-            let markers: Vec<&str> = rows.iter().filter_map(|r| r.split(' ').nth(1)).collect();
-            assert_eq!(markers, ["[-]", "[+]"], "{rows:#?}");
-        }
-    }
-
-    /// Three files lose or gain a `total`. The two with one body are a move,
-    /// whichever file the third is.
-    #[test]
-    fn bodies_settle_which_of_several_symbols_moved() {
-        let moved = ["(from", "(to"];
-        for (gone, come, other_is_new) in [("a.rs", "b.rs", true), ("c.rs", "a.rs", false)] {
-            let other = if gone == "a.rs" { "c.rs" } else { "b.rs" };
-            let (before, after) = if other_is_new {
-                ("", OTHER_TOTAL)
-            } else {
-                (OTHER_TOTAL, "")
-            };
-            let rows = rows(
-                &[(gone, TOTAL), (come, ""), (other, before)],
-                &[(gone, ""), (come, TOTAL), (other, after)],
-            );
-            for row in &rows {
-                let is_other = row.starts_with(other);
-                assert_eq!(
-                    moved.iter().any(|m| row.contains(m)),
-                    !is_other,
-                    "{rows:#?}"
-                );
-                assert!(!row.contains("[?→]"), "{rows:#?}");
-            }
-            assert_eq!(rows.len(), 3, "{rows:#?}");
-        }
-    }
-
-    /// Two files gain the body one lost: neither is known to be its move,
-    /// also where both copies are edited alike.
-    #[test]
-    fn symbols_that_fit_equally_well_stay_ambiguous() {
-        let edited = TOTAL.replace("sum += item", "sum += item + 1");
-        for copy in [TOTAL, &edited] {
-            let rows = rows(
-                &[("a.rs", TOTAL), ("b.rs", ""), ("c.rs", "")],
-                &[("a.rs", ""), ("b.rs", copy), ("c.rs", copy)],
-            );
-            assert_eq!(rows.len(), 3, "{rows:#?}");
-            assert!(
-                rows.iter().all(|row| row.contains("[?→] total")),
-                "{rows:#?}"
-            );
-        }
-    }
-
     /// A rename says what the symbol was called, with its type where that is
     /// what changed, and that its text changed too.
     #[test]
@@ -1819,34 +1655,6 @@ diff --git a/src/main.rs b/src/main.rs
         commit_all(dir.path(), "and again");
         let log = log_at(dir.path(), "HEAD~3..HEAD", None).unwrap();
         assert!(log.contains("symbols: 3 moved\n"), "{log}");
-    }
-
-    /// A move keeps its owner: `A::run` gone from one file and `B::run` new
-    /// in another are a deletion and an addition, while a top-level
-    /// function that changes file is a move.
-    #[test]
-    fn a_move_across_files_keeps_the_symbol_s_owner() {
-        let dir = repo_with(&[
-            (
-                "a.ts",
-                "class A {\n  run() {\n    return 1;\n  }\n}\n\nfunction helper() {\n  return 2;\n}\n",
-            ),
-            ("b.ts", "class B {\n  stop() {\n    return 3;\n  }\n}\n"),
-        ]);
-        write_files(
-            dir.path(),
-            &[
-                ("a.ts", "class A {\n}\n"),
-                (
-                    "b.ts",
-                    "class B {\n  stop() {\n    return 3;\n  }\n  run() {\n    return 1;\n  }\n}\n\nfunction helper() {\n  return 2;\n}\n",
-                ),
-            ],
-        );
-        let out = diff_at(dir.path(), Source::Uncommitted, None).unwrap();
-        assert!(out.contains("[-]      A::run"), "{out}");
-        assert!(out.contains("[+]      B::run"), "{out}");
-        assert!(out.contains("[↦]      helper"), "{out}");
     }
 
     /// The overview's lines after its `# Diff:` header, whose token count

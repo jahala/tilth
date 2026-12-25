@@ -1,27 +1,16 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use rayon::prelude::*;
-use tilth_core::program::lines::lines_between;
-use tilth_core::program::{conflict, source};
-use tilth_core::{
-    FileType, OutlineEntry, OutlineKind, Parsed, detect_file_type_with_content, outline_entries,
-};
+use tilth_core::{FileType, OutlineKind, detect_file_type_with_content};
 
-use super::change::{
-    ChangeType, Conflict, Edit, FileOverlay, LineCounts, MatchConfidence, OtherEnd, SymbolChange,
-    Versions,
-};
+use super::change::{ChangeType, FileOverlay, LineCounts, SymbolChange};
 use super::error::Unread;
 use super::gaps::{self, Region, ViewLine};
-use super::matching::{Keyed, edit_between, match_with_texts, same_text, similar_text};
+use super::matching::match_with_texts;
 use super::parse::{DiffLineKind, FileDiff, FileStatus, Hunk, parse_unified_diff};
 use super::sides::{Side, Sides, file_under, read_side};
 use super::symbols::{DiffSymbol, build_diff_symbols};
-
-// ---------------------------------------------------------------------------
-// Public API
-// ---------------------------------------------------------------------------
 
 /// One overlay per file of a patch, before moves are matched across files.
 pub(super) fn patch_overlays(raw: &str, sides: &Sides, repo: &Path) -> Vec<Unlinked> {
@@ -117,7 +106,7 @@ pub(crate) struct Unlinked {
     pub(super) overlay: FileOverlay,
     /// By index into the overlay's changes. An import or an export is not
     /// among them: such a line is written where it is needed and never moves.
-    alone: Vec<(usize, DiffSymbol)>,
+    pub(super) alone: Vec<(usize, DiffSymbol)>,
 }
 
 impl From<FileOverlay> for Unlinked {
@@ -126,181 +115,6 @@ impl From<FileOverlay> for Unlinked {
         let alone = Vec::new();
         Self { overlay, alone }
     }
-}
-
-/// A symbol change, by the index of its file and its index in that file.
-type At = (usize, usize);
-
-/// The deleted and the added symbols of one kind and name.
-#[derive(Default)]
-struct Namesakes<'a> {
-    deleted: Vec<Keyed<'a, At>>,
-    added: Vec<Keyed<'a, At>>,
-}
-
-/// What some deletions and additions of one name are to each other.
-enum Link {
-    Move {
-        from: At,
-        to: At,
-        edit: Option<Edit>,
-        confidence: MatchConfidence,
-    },
-    /// They fit each other equally well.
-    Ambiguous(Vec<At>),
-}
-
-/// Cross-file move detection. A symbol deleted in one file and added in
-/// another has moved when kind, qualified name and text agree, so a method
-/// moves only within its own type. Texts are judged as inside one file: the
-/// same structure is a move, and a similar text a move with an edit.
-pub(crate) fn cross_file_matching(files: Vec<Unlinked>) -> Vec<FileOverlay> {
-    let (mut overlays, alone): (Vec<_>, Vec<_>) = files
-        .into_iter()
-        .map(|file| (file.overlay, file.alone))
-        .unzip();
-    let mut namesakes: HashMap<(OutlineKind, String), Namesakes> = HashMap::new();
-    for (file, alone) in alone.iter().enumerate() {
-        for (at, symbol) in alone {
-            let change = &overlays[file].symbol_changes[*at];
-            let name = (change.kind, change.qualified_name());
-            let group = namesakes.entry(name).or_default();
-            let side = match change.spans {
-                Versions::Old(_) => &mut group.deleted,
-                _ => &mut group.added,
-            };
-            side.push(((file, *at), symbol));
-        }
-    }
-    // No change is in two links, so their order does not matter.
-    for link in namesakes.into_values().flat_map(links) {
-        match link {
-            // Inside one file `match_symbols` has decided.
-            Link::Move { from, to, .. } if from.0 == to.0 => {}
-            Link::Move {
-                from,
-                to,
-                edit,
-                confidence,
-            } => mark_moved(&mut overlays, from, to, edit, confidence),
-            Link::Ambiguous(candidates) => {
-                for (file, at) in candidates {
-                    overlays[file].symbol_changes[at].match_confidence = MatchConfidence::Ambiguous;
-                }
-            }
-        }
-    }
-    overlays
-}
-
-/// The links between symbols of one kind and name: first those with the same
-/// text, then the most alike.
-fn links(namesakes: Namesakes) -> Vec<Link> {
-    let Namesakes {
-        mut deleted,
-        mut added,
-    } = namesakes;
-    let mut links = Vec::new();
-    for (from, to) in same_text(&deleted, &added) {
-        deleted.retain(|(at, _)| !from.contains(at));
-        added.retain(|(at, _)| !to.contains(at));
-        links.push(match (&from[..], &to[..]) {
-            (&[from], &[to]) => Link::Move {
-                from,
-                to,
-                edit: None,
-                confidence: MatchConfidence::Structural,
-            },
-            _ => Link::Ambiguous([from, to].concat()),
-        });
-    }
-
-    let mut similar = similar_text(&deleted, &added);
-    while let Some(&((from, old), (to, new), score)) = similar.first() {
-        let mut ends: Vec<At> = similar
-            .iter()
-            .take_while(|rival| rival.2 >= score)
-            .map(|((from, _), (to, _), _)| [*from, *to])
-            .filter(|ends| ends[0] == from || ends[1] == to)
-            .flatten()
-            .collect();
-        ends.sort_unstable();
-        ends.dedup();
-        similar.retain(|((from, _), (to, _), _)| !ends.contains(from) && !ends.contains(to));
-        links.push(if ends.len() == 2 {
-            Link::Move {
-                from,
-                to,
-                edit: Some(edit_between(old, new)),
-                confidence: MatchConfidence::Fuzzy,
-            }
-        } else {
-            Link::Ambiguous(ends)
-        });
-    }
-    links
-}
-
-/// Marks the deletion `from` and the addition `to` as one move: each names
-/// the other's file, and both hold the symbol's old and new side.
-fn mark_moved(
-    files: &mut [FileOverlay],
-    from: At,
-    to: At,
-    edit: Option<Edit>,
-    confidence: MatchConfidence,
-) {
-    let old_file = files[from.0].path_before().to_path_buf();
-    let new_file = files[to.0].path.clone();
-    let old = &files[from.0].symbol_changes[from.1];
-    let old_sig = old.old_sig.clone();
-    let new = &files[to.0].symbol_changes[to.1];
-    let new_sig = new.new_sig.clone();
-    let spans = Versions::Both(old.span(), new.span());
-    for ((file, at), other) in [
-        (from, OtherEnd::To(new_file)),
-        (to, OtherEnd::From(old_file)),
-    ] {
-        let change = &mut files[file].symbol_changes[at];
-        change.change = ChangeType::Moved { other, edit };
-        change.match_confidence = confidence;
-        change.spans = spans;
-        change.old_sig.clone_from(&old_sig);
-        change.new_sig.clone_from(&new_sig);
-    }
-}
-
-/// The merge conflicts in the working-tree file at `path`, each with the
-/// function it lies in.
-pub(crate) fn detect_conflicts(path: &Path, repo: &Path) -> Vec<Conflict> {
-    let disk = repo.join(path);
-    let Ok(Some(content)) = source::read_source(&disk) else {
-        return Vec::new();
-    };
-    let found = conflict::find(&content);
-    if found.is_empty() {
-        return Vec::new();
-    }
-    let side = |range: &tree_sitter::Range| content[range.start_byte..range.end_byte].to_string();
-    let entries = match detect_file_type_with_content(path, &content) {
-        FileType::Code(lang) => Parsed::new(content.clone(), lang)
-            .as_ref()
-            .map_or_else(Vec::new, outline_entries),
-        _ => Vec::new(),
-    };
-    found
-        .iter()
-        .map(|conflict| {
-            let whole = lines_between(conflict.whole.start_point, conflict.whole.end_point);
-            let line = whole.first();
-            Conflict {
-                line,
-                ours: side(&conflict.ours),
-                theirs: side(&conflict.theirs),
-                enclosing_fn: find_enclosing_function(&entries, line),
-            }
-        })
-        .collect()
 }
 
 /// Added and removed lines in a file's patch.
@@ -312,10 +126,6 @@ pub(crate) fn count_changed_lines(hunks: &[Hunk]) -> LineCounts {
         removed: count(DiffLineKind::Removed),
     }
 }
-
-// ---------------------------------------------------------------------------
-// Symbols
-// ---------------------------------------------------------------------------
 
 /// Match the symbols of the old and new content of one file. Each side is
 /// read in its own language, from its own path and content: a rename can
@@ -436,68 +246,10 @@ fn file_contents(
     Ok((old, new))
 }
 
-// ---------------------------------------------------------------------------
-// Conflict helpers
-// ---------------------------------------------------------------------------
-
-/// Find the enclosing function for a given line number by walking the outline.
-fn find_enclosing_function(entries: &[OutlineEntry], line: u32) -> Option<String> {
-    for entry in entries {
-        if entry.lines().holds(line) {
-            // Check children first for more specific match.
-            if let Some(child_name) = find_enclosing_function(&entry.children, line) {
-                return Some(child_name);
-            }
-            if matches!(entry.kind, OutlineKind::Function) {
-                return Some(entry.name.clone());
-            }
-        }
-    }
-    None
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::diff::parse::DiffLine;
-
-    /// Each conflict of a file `name` that holds `content`: its line, its
-    /// function, and its two sides.
-    fn conflicts_of(name: &str, content: &str) -> Vec<(u32, Option<String>, String, String)> {
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join(name), content).unwrap();
-        detect_conflicts(Path::new(name), dir.path())
-            .into_iter()
-            .map(|c| (c.line, c.enclosing_fn, c.ours, c.theirs))
-            .collect()
-    }
-
-    /// Both conflicts are placed from one parse of the file.
-    #[test]
-    fn each_conflict_is_placed_in_its_own_function() {
-        let content = "fn one() {\n<<<<<<< ours\n    1;\n=======\n    2;\n>>>>>>> theirs\n}\n\
-                       fn two() {\n<<<<<<< ours\n    3;\n=======\n    4;\n>>>>>>> theirs\n}\n";
-        let conflict = |line, name: &str, ours: &str, theirs: &str| {
-            (line, Some(name.into()), ours.into(), theirs.into())
-        };
-        assert_eq!(
-            conflicts_of("a.rs", content),
-            [
-                conflict(2, "one", "    1;\n", "    2;\n"),
-                conflict(9, "two", "    3;\n", "    4;\n"),
-            ]
-        );
-        assert_eq!(tilth_core::program::parses::of(content), 1);
-    }
-
-    #[test]
-    fn the_base_of_a_conflict_is_on_neither_side() {
-        let content = "<<<<<<< ours\n1\n||||||| base\n0\n=======\n2\n>>>>>>> theirs\n";
-        assert_eq!(
-            conflicts_of("a.txt", content),
-            [(1, None, "1\n".into(), "2\n".into())]
-        );
-    }
 
     #[test]
     fn invalid_utf8_does_not_hide_changed_symbols() {
