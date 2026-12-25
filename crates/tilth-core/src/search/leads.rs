@@ -180,6 +180,8 @@ impl Openings {
                 let definition = defines.read(*around, lines, Reader::Search);
                 definition.is_some_and(|definition| definition.name == name)
             });
+            // An import gives the name to its file alone.
+            let definition = definition.filter(|_| !file.is_of_an_import(&mention));
             if let Some(definition) = definition {
                 openings.is_defined = true;
                 openings.open_by_trait(definition, file, lines);
@@ -1252,6 +1254,17 @@ mod tests {
             ),
         ];
         assert_eq!(lead_away(&files, "Getenv", None), [""; 0]);
+        // An import gives the name to a file, and defines nothing.
+        let user = (
+            "a.test.js",
+            "var assert = require('node:assert');\nassert(true);\n",
+        );
+        let other = ("b.test.js", user.1);
+        assert_eq!(lead_away(&[user, other], "assert", None), [""; 0]);
+        let target = Some("a.test.js");
+        assert_eq!(lead_away(&[user, other], "assert", target), [""; 0]);
+        let own = ("own.js", "export function assert(x) {}\n");
+        assert_eq!(lead_away(&[user, own], "assert", None), ["a.test.js:2"]);
     }
 
     /// A module of the project that defines the name leads there, unless it

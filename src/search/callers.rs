@@ -478,7 +478,7 @@ fn impact(
         }
         unique_total += functions.len();
     }
-    if unique_total == 0 && unattributed.is_empty() {
+    if unique_total == 0 && unattributed.is_empty() && elsewhere.is_empty() {
         return None;
     }
     listed.sort_by(|a, b| {
@@ -1196,5 +1196,19 @@ mod tests {
         assert!(out.contains("2 functions affected across 2 hops."), "{out}");
         assert!(out.contains(&elsewhere_note(1, ["New"]).unwrap()), "{out}");
         assert!(!out.contains("fail.go"), "{out}");
+
+        // They are counted when no call is left too.
+        write(
+            "gin.go",
+            "package gin\n\nfunc setup() {}\n\nfunc New() { setup() }\n",
+        );
+        let out = callers_of(
+            "setup",
+            Walk::new(dir.path(), WalkConfig::default()),
+            0,
+            false,
+        );
+        assert!(out.contains("1 function affected across 2 hops."), "{out}");
+        assert!(out.contains(&elsewhere_note(1, ["New"]).unwrap()), "{out}");
     }
 }
