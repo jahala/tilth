@@ -4,8 +4,9 @@
 //! the call is written through (`errors` in `errors.New()`), the import says
 //! whose `New` it is, and that can rule out every definition looked for.
 
-use std::cell::OnceCell;
+use std::cell::{OnceCell, RefCell};
 use std::collections::{HashMap, HashSet};
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 
@@ -309,7 +310,7 @@ where
     let (per_file, skipped_large) = walk_naming(live, walk, visit, bloom, |path, parsed, live| {
         let sites = call_sites_at(path, live, parsed);
         let owners = owners_in_file(parsed, sought.owners_of);
-        let mut file = CallingFile::new(path, parsed, &project);
+        let file = CallingFile::new(path, parsed, &project);
         let resolver = spec(parsed.lang()).imports.resolver.as_ref();
         if resolver.is_some_and(|resolver| resolver.outside.is_some()) {
             let called = sites.iter().map(|(node, ..)| node.start_byte()).collect();
@@ -356,16 +357,49 @@ struct Project<'a> {
     leads_on: DashMap<(Unit, Binding, Vec<String>), bool>,
 }
 
+/// A statement that imports, by the bytes it takes in its file.
+struct Statement {
+    at: Range<usize>,
+    /// The name that is declared to be what a `require` gives.
+    declares: Option<Range<usize>>,
+    /// The function or inline module around it, or the file: where the names
+    /// it binds stand.
+    scope: Range<usize>,
+    names: Vec<Reference>,
+}
+
+impl Statement {
+    fn new((at, names): (Node, Vec<Reference>)) -> Self {
+        let mut around = ancestors(at);
+        let declarator = around.find(|around| around.kind() == "variable_declarator");
+        let declares = declarator.and_then(|declarator| declarator.child_by_field_name("name"));
+        let scope = ancestors(at)
+            .find(|around| FUNCTION_KINDS.contains(&around.kind()) || around.kind() == "mod_item");
+        Self {
+            at: at.byte_range(),
+            declares: declares.map(|name| name.byte_range()),
+            scope: scope.map_or(0..usize::MAX, |scope| scope.byte_range()),
+            names,
+        }
+    }
+}
+
+fn is_in(inner: &Range<usize>, outer: &Range<usize>) -> bool {
+    outer.start <= inner.start && inner.end <= outer.end
+}
+
 /// A file that names what is sought, read for where its imports lead.
 struct CallingFile<'a, 't> {
     path: &'t Path,
     parsed: &'t Parsed,
     project: &'a Project<'a>,
-    /// Each import statement, with the modules it names.
-    imports: OnceCell<Vec<(Node<'t>, Vec<Reference>)>>,
+    imports: OnceCell<Vec<Statement>>,
     user: OnceCell<User<'t>>,
-    /// Where each path of names leads, by the scope it is written in.
-    leads: HashMap<(usize, Vec<&'t str>), Lead>,
+    /// Where each path of names leads, parted by `::` or not, by where the
+    /// scope starts whose import binds its first.
+    leads: RefCell<HashMap<(usize, bool, Vec<&'t str>), Option<Lead>>>,
+    /// The answers of `is_bound_again`.
+    bound_again: RefCell<HashMap<(String, bool), bool>>,
 }
 
 impl<'a, 't> CallingFile<'a, 't> {
@@ -376,75 +410,89 @@ impl<'a, 't> CallingFile<'a, 't> {
             project,
             imports: OnceCell::new(),
             user: OnceCell::new(),
-            leads: HashMap::new(),
+            leads: RefCell::default(),
+            bound_again: RefCell::default(),
         }
     }
 
     /// Where the call of the name at `callee` leads.
-    fn lead(&mut self, callee: Node<'t>) -> Lead {
+    fn lead(&self, callee: Node<'t>) -> Lead {
         if spec(self.parsed.lang()).imports.resolver.is_none() {
             return Lead::Open;
         }
         let call = Call::at(callee, self.parsed);
-        let Some(word) = call.word() else {
-            return Lead::Open;
-        };
-        let scope = scope_of(callee);
-        let key = (scope.map_or(0, |scope| scope.id()), word.path.clone());
-        if let Some(lead) = self.leads.get(&key) {
-            return lead.clone();
-        }
-        let lead = self.read(&word, call.is_scoped());
-        let lead = lead.unwrap_or(Lead::Open);
-        self.leads.insert(key, lead.clone());
-        lead
+        let word = call.word();
+        let lead = word.and_then(|word| self.read(&word, call.is_scoped()));
+        lead.unwrap_or(Lead::Open)
     }
 
-    /// The modules its imports name, each with the node of its statement.
-    fn references(&self) -> impl Iterator<Item = (Node<'t>, &Reference)> {
-        let imports = self.imports.get_or_init(|| statements(self.parsed));
-        let imports = imports.iter();
-        imports.flat_map(|(at, named)| named.iter().map(|reference| (*at, reference)))
+    fn imports(&self) -> &[Statement] {
+        self.imports.get_or_init(|| {
+            let imports = statements(self.parsed).into_iter();
+            // An inline module names no other, and is around code.
+            let imports = imports.filter(|(_, names)| !names.is_empty());
+            imports.map(Statement::new).collect()
+        })
+    }
+
+    /// The modules its imports name, each with its statement.
+    fn references(&self) -> impl Iterator<Item = (&Statement, &Reference)> {
+        let imports = self.imports().iter();
+        imports.flat_map(|import| import.names.iter().map(move |name| (import, name)))
     }
 
     /// Where every import that binds the first name of `word` leads it. `None`
     /// where they do not agree, or where the name may stand for something else.
     fn read(&self, word: &Word<'t>, is_scoped: bool) -> Option<Lead> {
-        let head = word.path[0];
-        let binds = |(_, reference): &(Node, &Reference)| reference.bound().any(|n| n == head);
-        let binders: Vec<(Node, &Reference)> = self.references().filter(binds).collect();
-        let around = binders.iter().map(|(at, _)| scope_of(*at));
-        let around = around.filter(|scope| is_in(word.node, *scope));
-        let nearest = around.max_by_key(|scope| scope.map(|scope| scope.start_byte()))?;
-        if self.may_be_of_a_glob(word.node, nearest) || self.is_bound_again(head, is_scoped) {
+        let (head, at) = (word.path[0], word.node.byte_range());
+        let binders = self
+            .references()
+            .filter(|(_, reference)| reference.bound().any(|name| name == head));
+        let binders: Vec<(&Statement, &Reference)> = binders.collect();
+        let around = binders.iter().map(|(import, _)| &import.scope);
+        let nearest = around
+            .filter(|scope| is_in(&at, scope))
+            .min_by_key(|scope| scope.len())?;
+        if self.may_be_of_a_glob(&at, nearest) {
             return None;
         }
-        let mut leads = binders
-            .iter()
-            .map(|(_, reference)| self.lead_by(reference, word, is_scoped));
-        let lead = leads.next()??;
-        leads
-            .all(|other| other.as_ref() == Some(&lead))
-            .then_some(lead)
+        let key = (nearest.start, is_scoped, word.path.clone());
+        if let Some(lead) = self.leads.borrow().get(&key) {
+            return lead.clone();
+        }
+        let lead = || {
+            if self.is_bound_again(head, is_scoped) {
+                return None;
+            }
+            let mut leads = binders
+                .iter()
+                .map(|(_, reference)| self.lead_by(reference, word, is_scoped));
+            let lead = leads.next()??;
+            leads
+                .all(|other| other.as_ref() == Some(&lead))
+                .then_some(lead)
+        };
+        let lead = lead();
+        self.leads.borrow_mut().insert(key, lead.clone());
+        lead
     }
 
-    /// Whether an import of every name of a module can give the code at `node`
-    /// a name that an import in the scope `named` binds.
-    fn may_be_of_a_glob(&self, node: Node, named: Option<Node>) -> bool {
+    /// Whether an import of every name of a module can give the code at the
+    /// bytes `at` a name that an import in the scope `named` binds.
+    fn may_be_of_a_glob(&self, at: &Range<usize>, named: &Range<usize>) -> bool {
         let lang = self.parsed.lang();
         // Where `::` parts names, an import that spells the name comes before
         // one of its scope that does not.
         let named_first = spec(lang).call_forms.dot_follows_value;
-        self.references().any(|(at, reference)| {
-            let import = reference.import();
-            let is_glob = import.is_some_and(|import| import.bindings.contains(&Binding::Glob));
-            let scope = scope_of(at);
-            is_glob
-                && is_in(node, scope)
-                && !(named_first
-                    && named.map_or_else(|| scope.is_none(), |named| is_in(named, scope)))
-                && !reference.takes_all_around()
-        })
+        self.references()
+            .any(|(Statement { scope, .. }, reference)| {
+                let import = reference.import();
+                let is_glob = import.is_some_and(|import| import.bindings.contains(&Binding::Glob));
+                is_glob
+                    && is_in(at, scope)
+                    && !(named_first && is_in(named, scope))
+                    && !reference.takes_all_around()
+            })
     }
 
     /// Whether the file gives `name` a meaning of its own next to that of an
@@ -452,6 +500,10 @@ impl<'a, 't> CallingFile<'a, 't> {
     /// assigned and a parameter do. In a path parted by `::`, where
     /// `is_scoped`, only a definition does. What is unclear counts.
     fn is_bound_again(&self, name: &str, is_scoped: bool) -> bool {
+        let key = (name.to_owned(), is_scoped);
+        if let Some(is_bound) = self.bound_again.borrow().get(&key) {
+            return *is_bound;
+        }
         let (text, lang) = (self.parsed.text(), self.parsed.lang());
         let lines = OnceCell::new();
         let is_definition = |node: Node| {
@@ -474,31 +526,23 @@ impl<'a, 't> CallingFile<'a, 't> {
                 .root()
                 .descendant_for_byte_range(at.start, at.end)?;
             let can_bind = is_name(node) || node.kind() == "shorthand_property_identifier_pattern";
-            (can_bind && !self.is_of_an_import(node)).then_some(node)
+            (can_bind && !self.is_of_an_import(&at)).then_some(node)
         });
-        found.any(|node| {
+        let is_bound = found.any(|node| {
             let after = text[node.end_byte()..].trim_start();
             let is_used = ["(", ".", "?.", "::"]
                 .iter()
                 .any(|on| after.starts_with(on));
             is_definition(node) || (!is_scoped && !is_used)
-        })
+        });
+        self.bound_again.borrow_mut().insert(key, is_bound);
+        is_bound
     }
 
-    /// Whether `node` is in an import, or in the name that is declared to be
-    /// what a `require` gives.
-    fn is_of_an_import(&self, node: Node) -> bool {
-        let holds = |outer: Node| {
-            let (outer, inner) = (outer.byte_range(), node.byte_range());
-            outer.start <= inner.start && inner.end <= outer.end
-        };
-        self.references().any(|(at, _)| {
-            let declares = || {
-                let mut around = ancestors(at);
-                let declarator = around.find(|around| around.kind() == "variable_declarator");
-                declarator.and_then(|declarator| declarator.child_by_field_name("name"))
-            };
-            holds(at) || declares().is_some_and(holds)
+    /// Whether the name at the bytes `at` is an import's own.
+    fn is_of_an_import(&self, at: &Range<usize>) -> bool {
+        self.imports().iter().any(|import| {
+            is_in(at, &import.at) || import.declares.as_ref().is_some_and(|name| is_in(at, name))
         })
     }
 
@@ -588,9 +632,8 @@ impl<'a, 't> CallingFile<'a, 't> {
     fn has_only(&self, place: &Place, name: &str) -> bool {
         let (text, lines) = (self.parsed.text(), self.parsed.lines());
         // Another module's can take its place, or join it as another trait's.
-        let mut imports = self
-            .references()
-            .map(|(at, _)| &text.as_bytes()[at.byte_range()]);
+        let imports = self.imports().iter();
+        let mut imports = imports.map(|import| &text.as_bytes()[import.at.clone()]);
         let openings = Openings::read(self, &lines, name, &HashSet::new());
         let is_alone = !imports.any(|import| mentions(import, name))
             && !openings.in_any_type
@@ -681,20 +724,6 @@ fn item(path: &[&str], import: &Import, is_scoped: bool) -> Option<Item> {
         && path.len() == module.len() + 1
         && path.starts_with(&module);
     is_of_module.then_some(Item::OfModule)
-}
-
-/// The nearest function or inline module around `node`, where the names an
-/// import binds stand. `None` for the file.
-fn scope_of(node: Node) -> Option<Node> {
-    ancestors(node)
-        .find(|around| FUNCTION_KINDS.contains(&around.kind()) || around.kind() == "mod_item")
-}
-
-fn is_in(node: Node, scope: Option<Node>) -> bool {
-    scope.is_none_or(|scope| {
-        let (inner, outer) = (node.byte_range(), scope.byte_range());
-        outer.start <= inner.start && inner.end <= outer.end
-    })
 }
 
 #[cfg(test)]
