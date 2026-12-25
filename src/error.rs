@@ -362,6 +362,8 @@ mod tests {
                     project.grok("nothing", CAP),
                     "not found: nothing".to_owned(),
                 ),
+                // A usage in a language without a grammar, and no definition.
+                (project.grok("build", CAP), "not found: build".to_owned()),
                 (
                     project.grok("main.rs:9", CAP),
                     format!("no definition encloses line 9 of {main}"),
@@ -428,7 +430,6 @@ mod tests {
                         + ": binary or non-text file (null bytes in first 512B) — grok needs source; "
                         + search,
                 ),
-                (project.grok("build", CAP), no_grammar.clone()),
                 (project.grok(&by_line, CAP), no_grammar),
                 (
                     deps::deps(&folder, &BloomFilterCache::new(), WalkConfig::default())

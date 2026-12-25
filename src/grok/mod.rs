@@ -161,7 +161,8 @@ fn resolve_by_name(name: &str, walk: Walk<'_>, config: &Config) -> Result<Resolv
     // enough; the count of the others comes from the exact total. Grok's own
     // caps come from `GrokCaps`.
     let result = crate::search::symbol::search(name, walk, None, false)?;
-    let Some(top) = result.matches.iter().find(|m| m.is_definition()) else {
+    let mut definitions = result.matches.iter();
+    let Some((top, range)) = definitions.find_map(|m| Some((m, m.range()?))) else {
         let suggestion = (!result.other_owners.is_empty())
             .then(|| crate::search::owner_candidates(name, &result.other_owners, walk.scope));
         return Err(if result.skipped.is_empty() {
@@ -179,9 +180,6 @@ fn resolve_by_name(name: &str, walk: Walk<'_>, config: &Config) -> Result<Resolv
         });
     };
     let other_def_count = result.candidates.saturating_sub(1);
-    let range = top.range().ok_or_else(|| Error::NoGrammar {
-        path: top.path.clone(),
-    })?;
     let def_name = top.name().unwrap_or(name).to_string();
     let mut resolved = enrich_from_outline(
         top.path.clone(),

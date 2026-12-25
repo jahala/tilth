@@ -12,7 +12,6 @@ use super::answer::{
     Part, Site,
 };
 use super::{ShownBody, print};
-use tilth_core::LineRange;
 
 /// One thing a fit keeps or leaves out.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -214,13 +213,10 @@ pub(super) fn parts<'a>(
 /// What `entry` shows below each of its hits.
 fn below(entry: &Entry<'_>) -> Vec<Below> {
     let first = match entry {
-        Entry::Definition { hit, body, .. } => {
-            let at = || {
-                (
-                    hit.path.clone(),
-                    hit.range().map_or(hit.line, LineRange::first),
-                )
-            };
+        Entry::Definition {
+            hit, range, body, ..
+        } => {
+            let at = || (hit.path.clone(), range.first());
             match body {
                 Some(Body::Source { .. }) => Below::Source(at()),
                 Some(Body::Above) => Below::Above(at()),
@@ -386,7 +382,7 @@ mod tests {
     use grep_regex::RegexMatcher;
     use rayon::prelude::*;
 
-    use tilth_core::{BloomFilterCache, Walk, WalkConfig};
+    use tilth_core::{BloomFilterCache, LineRange, Walk, WalkConfig};
 
     use super::*;
     use crate::search::answer::{Fence, FenceLine, Rows};
@@ -430,7 +426,7 @@ mod tests {
             .map(|i| {
                 let kind = HitKind::Definition {
                     name: "target".to_owned(),
-                    range: LineRange::new(1, 41),
+                    range: LineRange::new(1, 41).unwrap(),
                     weight: 100,
                 };
                 let path = match shapes[i] {
@@ -500,6 +496,7 @@ mod tests {
         };
         let one = |body| Entry::Definition {
             hit,
+            range: LineRange::new(1, 41).unwrap(),
             owner: None,
             section: None,
             body,

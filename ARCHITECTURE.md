@@ -135,7 +135,7 @@ crates/tilth-core/src/
 │   │                    where the imports of its file lead it
 │   ├── bloom_walk.rs    Shared walker preamble (size gating, bloom
 │   │                    filter) factored out of callers/callees
-│   ├── siblings.rs      resolve_siblings: the parent's members a
+│   ├── siblings.rs      resolve_siblings: the members of its type a
 │   │                    definition reaches through self, this or its
 │   │                    Go receiver
 │   └── scope.rs         `enclosing_definition_at` — walks up the AST
@@ -993,8 +993,8 @@ The biggest production-only file in the subsystem. Three layers stacked:
      nothing matches, the definitions other owners hold come back in
      `other_owners`; grok lists them, and search notes them when one of
      them has an owner.
-   - `find_defs_heuristic_buf` is a regex-free fallback for languages
-     without grammars (Dockerfile, Make).
+   - A language without a grammar (Dockerfile, Make) has no definitions:
+     every mention there is a usage.
    - `headings_naming` gives a `HitKind::Heading` for each heading of a
      Markdown file that holds the query as a whole word, with the lines
      of its section up to the last that is not blank.
@@ -1261,9 +1261,11 @@ machinery:
   method, an overload). What a language's calls look like is in its
   `CallForms`.
 - **Siblings** (`siblings.rs`, `tilth-core`) — `resolve_siblings`
-  lists the members of the expanded definition's parent that it uses
-  through `self`, `this` or its Go receiver, methods first. Drives the
-  `-- siblings --` footer.
+  lists the members of the expanded definition's own type that it uses
+  through `self`, `this` or its Go receiver, methods first: a Rust field
+  stands in the `struct` and a Go method beside its type, so it asks each
+  definition of the file for its owner. Drives the `-- siblings --` footer,
+  which leaves out what `-- calls --` shows.
 - **Deps** (`search/deps/` in `tilth-core`, `src/deps/` in the binary) — `analyze_deps` (`tilth-core`)
   is what `tilth_deps` runs. Returns a `DepsResult` with `Uses` (local
   + external) and every dependent in `Used by`. A dependent calls one

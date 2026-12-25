@@ -132,15 +132,16 @@ impl<'r> Reader<'r> {
             .chunk_by(|(a, around_a), (b, around_b)| {
                 !a.is_definition() && !b.is_definition() && a.path == b.path && around_a == around_b
             })
-            .map(|group| match group {
-                [(hit, _)] if hit.is_definition() => self.definition(hit, several_files),
-                _ => {
-                    let hits: Vec<&Hit> = group.iter().map(|&(hit, _)| hit).collect();
-                    Entry::Usages {
-                        around: self.around(&hits, several_files),
-                        scope: group[0].1.as_ref().map(|scope| scope.label.clone()),
-                        hits,
-                    }
+            .map(|group| {
+                let (first, scope) = &group[0];
+                if let Some(range) = first.range() {
+                    return self.definition(first, range, several_files);
+                }
+                let hits: Vec<&Hit> = group.iter().map(|&(hit, _)| hit).collect();
+                Entry::Usages {
+                    around: self.around(&hits, several_files),
+                    scope: scope.as_ref().map(|scope| scope.label.clone()),
+                    hits,
                 }
             })
             .collect()
@@ -158,25 +159,24 @@ impl<'r> Reader<'r> {
         }
     }
 
-    /// One definition: a heading's section, or while slots are left the
-    /// source.
-    fn definition<'a>(&mut self, hit: &'a Hit, several_files: bool) -> Entry<'a> {
+    /// The definition `hit`, on the lines of `range`: a heading's section, or
+    /// while slots are left the source.
+    fn definition<'a>(&mut self, hit: &'a Hit, range: LineRange, several_files: bool) -> Entry<'a> {
         // A section shows at a fixed cost that spends no slot.
         let section = section(hit);
-        let above = hit.range().is_some_and(|range| {
-            self.left > 0 && self.shown.contains(&(hit.path.clone(), range.first()))
-        });
+        let above = self.left > 0 && self.shown.contains(&(hit.path.clone(), range.first()));
         let body = if section.is_some() {
             None
         } else if above {
             Some(Body::Above)
         } else if self.slots(&hit.path, several_files) > 0 {
-            self.source(hit)
+            self.source(hit, range)
         } else {
             None
         };
         Entry::Definition {
             hit,
+            range,
             owner: owner(hit, self.cache),
             section,
             body,
@@ -209,10 +209,10 @@ impl<'r> Reader<'r> {
         fence(&content, &windows, &HashSet::new())
     }
 
-    /// The source of the definition `hit`, with what it calls and the members
-    /// of its parent it uses. Spends a slot; `None` when the file cannot be
-    /// read.
-    fn source(&mut self, hit: &Hit) -> Option<Body> {
+    /// The source of the definition `hit`, on the lines of `range`, with what
+    /// it calls and the members of its parent it uses. Spends a slot; `None`
+    /// when the file cannot be read.
+    fn source(&mut self, hit: &Hit, range: LineRange) -> Option<Body> {
         let parsed = parsed(&hit.path, self.cache);
         let content = match &parsed {
             Some(parsed) => Cow::Borrowed(parsed.text()),
@@ -225,17 +225,16 @@ impl<'r> Reader<'r> {
         let fence = fence(
             &content,
             &[shown_range(hit, &content)?],
-            &hidden(hit, &content),
+            &hidden(hit, range, &content),
         )?;
-        let ((calls, calls_by_name_only), siblings) = match (&parsed, hit.range()) {
-            (Some(parsed), Some(range)) => {
-                (self.calls(hit, parsed, range), siblings(hit, parsed, range))
-            }
-            _ => Default::default(),
-        };
-        if let Some(range) = hit.range() {
-            self.shown.insert((hit.path.clone(), range.first()));
-        }
+        let ((calls, calls_by_name_only), siblings) = parsed
+            .map(|parsed| {
+                let calls = self.calls(hit, &parsed, range);
+                let siblings = siblings(hit, &parsed, range, &calls.0.rows);
+                (calls, siblings)
+            })
+            .unwrap_or_default();
+        self.shown.insert((hit.path.clone(), range.first()));
         self.left -= 1;
         self.files.insert(hit.path.clone());
         Some(Body::Source {
@@ -285,12 +284,24 @@ impl<'r> Reader<'r> {
     }
 }
 
-/// The members of the parent of the definition `hit` that its `range` uses,
-/// methods first.
-fn siblings(hit: &Hit, parsed: &Parsed, range: LineRange) -> Capped<ResolvedSibling> {
-    let used = resolve_siblings(parsed, hit.line, range).into_iter();
-    let others = used.filter(|s| hit.name() != Some(s.name.as_str()));
-    Capped::first(others.collect(), SIBLINGS_SHOWN)
+/// The members of its own type that the definition `hit` uses on the lines of
+/// `range`, methods first, but for those its `calls` show already.
+fn siblings(
+    hit: &Hit,
+    parsed: &Parsed,
+    range: LineRange,
+    calls: &[ResolvedCalleeNode],
+) -> Capped<ResolvedSibling> {
+    let Some(name) = hit.name() else {
+        return Capped::default();
+    };
+    let mut used = resolve_siblings(parsed, name, hit.line, range);
+    let is_called = |sibling: &ResolvedSibling| {
+        let mut calls = calls.iter().map(|call| &call.callee);
+        calls.any(|callee| callee.file == hit.path && callee.lines == sibling.lines)
+    };
+    used.retain(|sibling| sibling.name != name && !is_called(sibling));
+    Capped::first(used, SIBLINGS_SHOWN)
 }
 
 /// The first lines of the section a Markdown heading `hit` opens. `None`
@@ -350,12 +361,12 @@ fn fence(content: &str, windows: &[LineRange], hidden: &HashSet<u32>) -> Option<
     })
 }
 
-/// The lines of the definition `hit` its fence leaves out: noise (comments
-/// and debug lines), and the less telling lines of a long definition.
-fn hidden(hit: &Hit, content: &str) -> HashSet<u32> {
-    let range = hit.range();
+/// The lines of the definition `hit`, on the lines of `range`, that its fence
+/// leaves out: noise (comments and debug lines), and the less telling lines of
+/// a long definition.
+fn hidden(hit: &Hit, range: LineRange, content: &str) -> HashSet<u32> {
     let mut hidden = strip::strip_noise(content, &hit.path, range);
-    if let (Some(range), FileType::Code(_)) = (range, detect_file_type(&hit.path))
+    if let FileType::Code(_) = detect_file_type(&hit.path)
         && let Some(keep) = truncate::select_diverse_lines(content, range, boost_query(hit))
     {
         let keep: HashSet<u32> = keep.into_iter().collect();
@@ -692,7 +703,7 @@ mod tests {
         std::fs::write(&p, src).unwrap();
         let kind = HitKind::Definition {
             name: "exit_code".to_string(),
-            range: LineRange::new(4, 6),
+            range: LineRange::new(4, 6).unwrap(),
             weight: 100,
         };
         let line = "    pub fn exit_code(&self) -> i32 {";
@@ -881,7 +892,7 @@ mod tests {
         // Plain definition: the searched token is the symbol name.
         let plain = hit(HitKind::Definition {
             name: "handle_request".to_string(),
-            range: LineRange::new(1, 200),
+            range: LineRange::new(1, 200).unwrap(),
             weight: 0,
         });
         assert_eq!(boost_query(&plain), Some("handle_request"));

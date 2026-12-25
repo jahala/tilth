@@ -20,6 +20,18 @@ pub const WRAPPER_KINDS: &[&str] = &[
 /// annotation or a TypeScript class decorator is inside its declaration.)
 pub(crate) const DECORATOR_KINDS: &[&str] = &["decorator", "attribute_item"];
 
+/// `root` and every node under it, in the order of the source.
+pub(crate) fn nodes(root: tree_sitter::Node) -> impl Iterator<Item = tree_sitter::Node> {
+    let mut cursor = root.walk();
+    std::iter::successors(Some(root), move |_| {
+        let mut moved = cursor.goto_first_child() || cursor.goto_next_sibling();
+        while !moved && cursor.goto_parent() {
+            moved = cursor.goto_next_sibling();
+        }
+        moved.then(|| cursor.node())
+    })
+}
+
 /// Where the decorators or attributes beside definition `node` start
 /// (the decorators of a Python `decorated_definition`, a TypeScript
 /// member's, a Rust item's attributes), with comments between them. `None`

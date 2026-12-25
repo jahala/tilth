@@ -5,7 +5,6 @@ use std::time::SystemTime;
 
 use super::file_metadata;
 use tilth_core::program::definitions::{Definitions, Name, Reader, Thing};
-use tilth_core::program::lang::outline_language;
 use tilth_core::program::lines::{line_of, lines_between};
 use tilth_core::program::markdown::Markdown;
 use tilth_core::program::scope::{
@@ -297,8 +296,7 @@ fn walk_scope(
 /// Single-read design: reads the file once, checks for the symbol via
 /// `memchr::memmem` (SIMD), then decodes it once by the text rule of
 /// `tilth_core::program::source::into_text` for both the tree-sitter
-/// definition pass and the word-boundary usage pass. Definitions fall back
-/// to a keyword heuristic for code without a grammar.
+/// definition pass and the word-boundary usage pass.
 ///
 /// `None` for a file that adds nothing, and [`Skip`] for one that was not
 /// searched although the name occurs in it.
@@ -393,46 +391,17 @@ fn definitions_in(
     file_lines: u32,
     mtime: SystemTime,
 ) -> FileDefs {
-    // Try tree-sitter structural detection
-    let file_type = detect_file_type_with_content(path, content);
-    if let FileType::Code(lang) = file_type
-        && outline_language(lang).is_some()
-    {
-        return Parsed::new(content.to_owned(), lang)
+    match detect_file_type_with_content(path, content) {
+        // A language without a grammar has no tree, and no definitions.
+        FileType::Code(lang) => Parsed::new(content.to_owned(), lang)
             .map(|parsed| find_defs_treesitter(path, wanted, &parsed, file_lines, mtime))
-            .unwrap_or_default();
-    }
-
-    // Without a syntax tree no definition has a known owner, so the query is
-    // matched as written.
-    let query = wanted.query;
-
-    // Per-file-type fallback dispatch. The semantics of "definition"
-    // differ by file kind, so handle them separately:
-    //
-    // * Code without a tree-sitter grammar: keyword heuristic (looks
-    //   for lines starting with `function`/`const`/`class`/etc.).
-    // * Markdown / RST: heading-as-definition. A heading whose text
-    //   contains the query (`## parseCitations` in a doc) marks that
-    //   section AS being about the symbol — that is the documentation
-    //   analogue of a code definition. Quoted code blocks inside
-    //   docs are NOT treated as definitions; they're usages. A
-    //   heading ranks with the lowest weight, and display ordering
-    //   puts headings below every code definition, regardless of
-    //   weight.
-    // * Structured data / tabular / log / other: no fallback.
-    //   Mentions are config values, data, or noise — not definitions.
-    //   (A future patch could treat top-level config keys matching
-    //   the query as soft definitions, but that's ambiguous enough
-    //   to skip for now.)
-    let matches = match file_type {
-        FileType::Code(_) => find_defs_heuristic_buf(path, query, content, file_lines, mtime),
-        FileType::Markdown => headings_naming(query, path, content, file_lines, mtime),
-        _ => Vec::new(),
-    };
-    FileDefs {
-        matches,
-        ..FileDefs::default()
+            .unwrap_or_default(),
+        // A heading has no owner, so the query is matched as written.
+        FileType::Markdown => FileDefs {
+            matches: headings_naming(wanted.query, path, content, file_lines, mtime),
+            ..FileDefs::default()
+        },
+        _ => FileDefs::default(),
     }
 }
 
@@ -566,7 +535,7 @@ impl DefinitionWalk<'_> {
         }
         let kind = HitKind::Definition {
             name: query.to_string(),
-            range: Some(range(node, wrapper_start)),
+            range: range(node, wrapper_start),
             weight: definition.weight(),
         };
         self.found.matches.push(self.hit(name.line, kind));
@@ -702,38 +671,6 @@ fn last_segment(name: &str) -> &str {
     split_qualified(name).1
 }
 
-/// Keyword heuristic fallback for files without tree-sitter grammars.
-/// Operates on pre-read buffer — no redundant file read.
-fn find_defs_heuristic_buf(
-    path: &Path,
-    query: &str,
-    content: &str,
-    file_lines: u32,
-    mtime: SystemTime,
-) -> Vec<Hit> {
-    let mut defs = Vec::new();
-
-    for (i, line) in content.lines().enumerate() {
-        if line.contains(query) && is_definition_line(line) {
-            defs.push(Hit::new(
-                path,
-                (i + 1) as u32,
-                line,
-                true,
-                file_lines,
-                mtime,
-                HitKind::Definition {
-                    name: query.to_string(),
-                    range: None,
-                    weight: 60,
-                },
-            ));
-        }
-    }
-
-    defs
-}
-
 /// The headings of a Markdown text that hold `query` as a whole word, each a
 /// definition of what its section is about.
 fn headings_naming(
@@ -768,43 +705,6 @@ fn without_trailing_blanks(section: LineRange, lines: &[&str]) -> LineRange {
     let trailing = section.of(lines).iter().rev().take_while(blank).count();
     let last = section.last().saturating_sub(trailing as u32);
     LineRange::new(section.first(), last).unwrap_or_else(|| LineRange::one(section.first()))
-}
-
-/// Keyword heuristic fallback — only used when tree-sitter grammar unavailable.
-fn is_definition_line(line: &str) -> bool {
-    let trimmed = line.trim();
-    trimmed.starts_with("fn ")
-        || trimmed.starts_with("pub fn ")
-        || trimmed.starts_with("pub(crate) fn ")
-        || trimmed.starts_with("async fn ")
-        || trimmed.starts_with("pub async fn ")
-        || trimmed.starts_with("function ")
-        || trimmed.starts_with("export function ")
-        || trimmed.starts_with("export default function ")
-        || trimmed.starts_with("export async function ")
-        || trimmed.starts_with("async function ")
-        || trimmed.starts_with("const ")
-        || trimmed.starts_with("export const ")
-        || trimmed.starts_with("let ")
-        || trimmed.starts_with("export let ")
-        || trimmed.starts_with("var ")
-        || trimmed.starts_with("export var ")
-        || trimmed.starts_with("class ")
-        || trimmed.starts_with("export class ")
-        || trimmed.starts_with("interface ")
-        || trimmed.starts_with("export interface ")
-        || trimmed.starts_with("type ")
-        || trimmed.starts_with("export type ")
-        || trimmed.starts_with("struct ")
-        || trimmed.starts_with("pub struct ")
-        || trimmed.starts_with("enum ")
-        || trimmed.starts_with("pub enum ")
-        || trimmed.starts_with("trait ")
-        || trimmed.starts_with("pub trait ")
-        || trimmed.starts_with("impl ")
-        || trimmed.starts_with("def ")
-        || trimmed.starts_with("async def ")
-        || trimmed.starts_with("func ")
 }
 
 #[cfg(test)]
@@ -864,7 +764,7 @@ pub(crate) fn dispatch_tool(tool: &str) -> Result<String, String> {
         );
         assert!(!defs.is_empty(), "should find 'hello' definition");
         assert!(defs[0].is_definition());
-        assert!(defs[0].range().is_some());
+        assert_eq!(defs[0].range(), LineRange::new(1, 3));
 
         let defs = ts_defs(
             std::path::Path::new("test.rs"),
@@ -910,7 +810,7 @@ const unexported = "hello";
             "should find 'UNTAGGED_REQUESTS_SQL' definition"
         );
         assert!(defs[0].is_definition());
-        assert!(defs[0].range().is_some());
+        assert_eq!(defs[0].range(), LineRange::new(1, 1));
 
         // Non-exported const also detected
         let defs = ts_defs(
@@ -1373,15 +1273,14 @@ Body to end.
         }
     }
 
-    /// The order and the definition shape must agree on a line the keyword
-    /// heuristic would call a definition. In a grammarless code file it is
-    /// one; in Markdown the heuristic never runs, so the same line is a usage
-    /// and only the heading defines.
+    /// In Markdown and in a language without a grammar, a line shaped like a
+    /// definition is a usage.
     #[test]
-    fn a_definition_shaped_line_in_markdown_is_a_usage_below_its_heading() {
+    fn only_a_tree_or_a_heading_defines_a_name() {
         let dir = tempfile::tempdir().expect("tempdir");
         let files = [
-            ("Makefile", "var parseThing = 1\n"),
+            ("Dockerfile", "FROM scratch\nfunction parseThing() {\n"),
+            ("Makefile", "parseThing: main.o\nvar parseThing = 1\n"),
             ("lib.rs", "fn parseThing() {}\n"),
             ("notes.md", "# parseThing\n\nfunction parseThing() {}\n"),
         ];
@@ -1396,7 +1295,7 @@ Body to end.
             false,
         )
         .expect("search");
-        let mut hits: Vec<(&str, u32, &str)> = result
+        let hits: Vec<(&str, u32, &str)> = result
             .matches
             .iter()
             .map(|m| {
@@ -1409,13 +1308,14 @@ Body to end.
                 (m.path.file_name().unwrap().to_str().unwrap(), m.line, kind)
             })
             .collect();
-        hits[..2].sort_unstable();
         assert_eq!(
             hits,
             [
-                ("Makefile", 1, "definition"),
                 ("lib.rs", 1, "definition"),
                 ("notes.md", 1, "heading"),
+                ("Dockerfile", 2, "usage"),
+                ("Makefile", 1, "usage"),
+                ("Makefile", 2, "usage"),
                 ("notes.md", 3, "usage"),
             ]
         );

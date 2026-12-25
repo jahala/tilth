@@ -4,7 +4,8 @@ use tree_sitter::Node;
 
 use crate::lang::definitions::{Definitions, Difference, Row, Thing};
 use crate::lang::spec::{
-    CallForms, EntryRules, LangSpec, NameRule, OutlineWords, StdlibRule, StripFamily, TestRules,
+    CallForms, EntryRules, LangSpec, NameRule, OutlineWords, OwnObject, SiblingRules, StdlibRule,
+    StripFamily, TestRules,
 };
 use crate::lang::treesitter::{
     PASS_THROUGH_KINDS, declarators, declared_name, declares_function, extract_definition_name,
@@ -14,6 +15,8 @@ use crate::types::Lang;
 
 /// Every plain and member name; `callee_is_call` keeps the ones a call calls.
 const CALLEE_QUERY: &str = concat!("(identifier) @callee\n", "(field_identifier) @callee\n");
+
+const SIBLING_QUERY: &str = "(field_expression argument: (this) field: (field_identifier) @ref)\n";
 
 /// Keep a name that is what a call's `function` names. C++ wraps that name
 /// in a node per way of reaching it: `Ledger::forge()` and `a::b::f()` in
@@ -128,7 +131,10 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     compile_target: false,
     grammar: Some(tree_sitter_cpp::LANGUAGE),
     callee_query: Some(CALLEE_QUERY),
-    siblings: None,
+    siblings: Some(SiblingRules {
+        query: SIBLING_QUERY,
+        own: OwnObject::InQuery,
+    }),
     stdlib: StdlibRule::None,
     manifests: &[],
     defines: DEFINES,

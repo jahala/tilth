@@ -1,47 +1,101 @@
-//! Sibling members: the fields and methods of a definition's parent type
-//! that the definition reaches through `self`, `this` or its Go receiver.
+//! Sibling members: the fields and methods of a definition's own type that
+//! the definition reaches through `self`, `this` or its Go receiver.
 
 use streaming_iterator::StreamingIterator;
+use tree_sitter::Node;
 
+use super::scope::{definition_at, definition_owner};
+use crate::lang::definitions::{Definition, Reader};
 use crate::lang::outline_language;
 use crate::lang::spec::OwnObject;
 use crate::lang::table::spec;
-use crate::lang::treesitter::compiled_query;
-use crate::lines::{LineRange, line_of};
-use crate::outline::outline_entries;
+use crate::lang::treesitter::{compiled_query, nodes};
+use crate::lines::{LineRange, line_of, lines_of};
 use crate::parsed::Parsed;
-use crate::types::{OutlineEntry, OutlineKind};
+use crate::types::OutlineKind;
 
-/// A sibling field or method resolved from the same parent struct/class/impl.
+/// A field or a method of the type that holds a definition.
 #[derive(Debug, Clone)]
 pub struct ResolvedSibling {
     /// The name it is declared with.
     pub name: String,
-    pub(crate) kind: OutlineKind,
-    /// Its signature, or its name when it has none.
+    is_method: bool,
+    /// Its declaration as far as its body or its value, or its name when it
+    /// has no header.
     pub signature: String,
     /// The lines of its definition.
     pub lines: LineRange,
 }
 
-/// The members of the parent of the definition starting on `line` that the
-/// lines of `range` reference, methods first, then by
-/// name. Empty when the definition has no parent.
+/// The members of its own type that the definition `name` on `line` of
+/// `parsed` reaches in the lines of `range`, methods first, then by name:
+/// those the file holds, wherever they stand in it. Empty when nothing owns
+/// the definition.
 #[must_use]
-pub fn resolve_siblings(parsed: &Parsed, line: u32, range: LineRange) -> Vec<ResolvedSibling> {
-    let entries = outline_entries(parsed);
-    let Some(parent) = entries
-        .iter()
-        .find(|entry| entry.children.iter().any(|c| c.start_line == line))
-    else {
+pub fn resolve_siblings(
+    parsed: &Parsed,
+    name: &str,
+    line: u32,
+    range: LineRange,
+) -> Vec<ResolvedSibling> {
+    let (lines, lang) = (parsed.lines(), parsed.lang());
+    let member = definition_at(parsed.root(), &lines, lang, line, name);
+    let owner = member.and_then(|member| Some((member, definition_owner(member, &lines, lang)?)));
+    let Some((member, owner)) = owner else {
         return Vec::new();
     };
-    resolve(&references(parsed, range), &parent.children)
+    let mut wanted = references(parsed, member, range);
+    let mut found = Vec::new();
+    for node in nodes(parsed.root()) {
+        if wanted.is_empty() {
+            break;
+        }
+        let Some(definition) = spec(lang).defines.read(node, &lines, Reader::Search) else {
+            continue;
+        };
+        let defined = definition.names().map(|name| name.text.as_str());
+        let named: Vec<&str> = defined.filter(|name| wanted.contains(name)).collect();
+        if named.is_empty()
+            || definition.is_local(&lines)
+            || definition_owner(node, &lines, lang).as_ref() != Some(&owner)
+        {
+            continue;
+        }
+        wanted.retain(|name| !named.contains(name));
+        found.extend(
+            named
+                .iter()
+                .map(|name| sibling(name, node, &definition, parsed, &lines)),
+        );
+    }
+    found.sort_by(|a, b| (!a.is_method, &a.name).cmp(&(!b.is_method, &b.name)));
+    found
 }
 
-/// The member names accessed through the language's own object within
-/// `range`, sorted and deduplicated.
-fn references(parsed: &Parsed, range: LineRange) -> Vec<String> {
+/// The member `name` that `definition`, the node `node`, declares.
+fn sibling(
+    name: &str,
+    node: Node,
+    definition: &Definition,
+    parsed: &Parsed,
+    lines: &[&str],
+) -> ResolvedSibling {
+    let rules = &spec(parsed.lang()).entries;
+    // An outline lists no field, whose header is a property's.
+    let kind = definition.outlined().unwrap_or(OutlineKind::Property);
+    let header_end = (rules.header_end)(node, kind, rules.bodies, lines);
+    let signature = header_end.map(|end| (rules.signature)(node, end, lines));
+    ResolvedSibling {
+        name: name.to_owned(),
+        is_method: kind == OutlineKind::Function,
+        signature: signature.unwrap_or_else(|| name.to_owned()),
+        lines: lines_of(node),
+    }
+}
+
+/// The names of the members that the lines of `range` in `member` reach
+/// through the language's own object, each once.
+fn references<'t>(parsed: &'t Parsed, member: Node, range: LineRange) -> Vec<&'t str> {
     let lang = parsed.lang();
     let (Some(grammar), Some(rules)) = (outline_language(lang), &spec(lang).siblings) else {
         return Vec::new();
@@ -56,87 +110,46 @@ fn references(parsed: &Parsed, range: LineRange) -> Vec<String> {
     // language's own object counts: `self.x`, not `other.x`.
     let own = match rules.own {
         OwnObject::InQuery => None,
-        OwnObject::Named(name) => Some(name.to_owned()),
-        OwnObject::Receiver(name) => match name(parsed.root(), parsed.text()) {
-            // A file with no method has no receiver to reach a member through.
+        OwnObject::Named(name) => Some(name),
+        OwnObject::Receiver(name) => match name(member) {
+            // A method can leave its receiver without a name.
             None => return Vec::new(),
-            receiver => receiver,
+            Some(receiver) => Some(&parsed.text()[receiver.byte_range()]),
         },
     };
     let obj_idx = query.capture_index_for_name("obj");
 
-    let bytes = parsed.text().as_bytes();
+    let text = |node: Node| &parsed.text()[node.byte_range()];
     let mut cursor = tree_sitter::QueryCursor::new();
-    let mut matches = cursor.matches(query, parsed.root(), bytes);
+    let mut matches = cursor.matches(query, member, parsed.text().as_bytes());
     let mut names = Vec::new();
     while let Some(m) = matches.next() {
-        if let (Some(own), Some(obj_idx)) = (&own, obj_idx) {
-            let on_own = m
-                .captures()
-                .iter()
-                .any(|c| c.index == obj_idx && c.node.utf8_text(bytes).is_ok_and(|t| t == own));
-            if !on_own {
+        if let (Some(own), Some(obj_idx)) = (own, obj_idx) {
+            let mut objects = m.captures().iter().filter(|c| c.index == obj_idx);
+            if !objects.any(|c| text(c.node) == own) {
                 continue;
             }
         }
-        for cap in m.captures().iter().filter(|c| c.index == ref_idx) {
-            if range.holds(line_of(cap.node))
-                && let Ok(text) = cap.node.utf8_text(bytes)
-            {
-                names.push(text.to_owned());
-            }
-        }
+        let refs = m.captures().iter().filter(|c| c.index == ref_idx);
+        names.extend(
+            refs.filter(|c| range.holds(line_of(c.node)))
+                .map(|c| text(c.node)),
+        );
     }
-    names.sort();
+    names.sort_unstable();
     names.dedup();
     names
-}
-
-/// The first child of the parent named by each of `names`, methods first,
-/// then by name.
-fn resolve(names: &[String], children: &[OutlineEntry]) -> Vec<ResolvedSibling> {
-    let mut resolved: Vec<ResolvedSibling> = names
-        .iter()
-        .filter_map(|name| Some((name, children.iter().find(|child| child.defines(name))?)))
-        .map(|(name, child)| ResolvedSibling {
-            name: name.clone(),
-            kind: child.kind,
-            signature: child.signature.clone().unwrap_or_else(|| name.clone()),
-            lines: child.lines(),
-        })
-        .collect();
-    resolved.sort_by(|a, b| {
-        let a_is_fn = matches!(a.kind, OutlineKind::Function);
-        let b_is_fn = matches!(b.kind, OutlineKind::Function);
-        b_is_fn.cmp(&a_is_fn).then_with(|| a.name.cmp(&b.name))
-    });
-    resolved
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::outline::outline_entries;
     use crate::types::Lang;
 
-    fn child(kind: OutlineKind, name: &str, sig: Option<&str>, line: u32) -> OutlineEntry {
-        OutlineEntry {
-            kind,
-            name: name.to_string(),
-            binds: Vec::new(),
-            implements: None,
-            start_line: line,
-            end_line: line,
-            signature: sig.map(str::to_string),
-            children: Vec::new(),
-            doc: None,
-            bodiless: false,
-            local_name: None,
-        }
-    }
-
-    /// The sibling names of the method `method` in `src`, found as a search
-    /// hit finds them: by the method's first line and its range.
-    fn siblings_of(src: &str, lang: Lang, method: &str) -> Vec<String> {
+    /// The siblings of the method `method` in `src`, found as a search hit
+    /// finds them: by the method's name, first line and range.
+    fn siblings(src: &str, lang: Lang, method: &str) -> Vec<ResolvedSibling> {
         let parsed = Parsed::new(src.to_owned(), lang).unwrap();
         let entries = outline_entries(&parsed);
         let def = entries
@@ -144,36 +157,87 @@ mod tests {
             .flat_map(|e| std::iter::once(e).chain(&e.children))
             .find(|e| e.name == method)
             .unwrap();
-        resolve_siblings(&parsed, def.start_line, def.lines())
-            .into_iter()
-            .map(|s| s.name)
-            .collect()
+        resolve_siblings(&parsed, method, def.start_line, def.lines())
     }
 
-    #[test]
-    fn rust_siblings_are_the_self_members_a_method_uses() {
-        let src = "struct S { a: u32, b: u32 }\n\nimpl S {\n    fn get(&self) -> u32 {\n        self.a + self.helper()\n    }\n\n    fn helper(&self) -> u32 {\n        self.b\n    }\n}\n";
-        assert_eq!(siblings_of(src, Lang::Rust, "get"), ["helper"]);
+    fn siblings_of(src: &str, lang: Lang, method: &str) -> Vec<String> {
+        let siblings = siblings(src, lang, method).into_iter();
+        siblings.map(|s| s.name).collect()
     }
 
+    /// The members stand in a struct, in another `impl` of it, or in a class,
+    /// and only those on the method's own object count.
     #[test]
-    fn python_siblings_count_self_and_not_another_object() {
-        let src = "class C:\n    def run(self, other):\n        self.step()\n        other.halt()\n\n    def step(self):\n        pass\n\n    def halt(self):\n        pass\n";
-        assert_eq!(siblings_of(src, Lang::Python, "run"), ["step"]);
-    }
-
-    /// `this` is no keyword to the Scala grammar, so the rule compares it.
-    #[test]
-    fn scala_siblings_count_this_and_not_another_object() {
-        let src = "class C {\n  def run(other: C): Unit = {\n    this.step()\n    other.halt()\n  }\n\n  def step(): Unit = {}\n\n  def halt(): Unit = {}\n}\n";
-        assert_eq!(siblings_of(src, Lang::Scala, "run"), ["step"]);
-    }
-
-    #[test]
-    fn go_member_references_go_through_the_receiver() {
-        let src = "package p\n\ntype S struct{}\n\nfunc (s *S) Run(o *S) {\n\ts.step()\n\to.halt()\n}\n\nfunc (s *S) step() {}\n\nfunc (s *S) halt() {}\n";
-        let parsed = Parsed::new(src.to_owned(), Lang::Go).unwrap();
-        assert_eq!(references(&parsed, LineRange::new(5, 8).unwrap()), ["step"]);
+    fn siblings_are_the_own_members_a_method_uses_in_each_language() {
+        let cases = [
+            (
+                Lang::Rust,
+                "struct S { a: u32, b: u32 }\nimpl S {\n    fn helper(&self) {}\n}\nimpl Run for S {\n    fn run(&self, other: S) {\n        self.a;\n        self.helper();\n        other.b;\n    }\n}\n",
+                &["helper", "a"][..],
+            ),
+            (
+                Lang::Go,
+                "package p\n\ntype T struct{ a int }\n\ntype S struct {\n\ta int\n\tb int\n}\n\nfunc (t *T) Open() {}\n\nfunc (s *S) run(o *S) {\n\ts.step()\n\ts.a = o.b\n}\n\nfunc (s *S) step() {}\n",
+                &["step", "a"],
+            ),
+            (
+                Lang::TypeScript,
+                "class S {\n  a = 1;\n  b = 2;\n  run(other: S) {\n    this.step(this.a, other.b);\n  }\n  step() {}\n}\n",
+                &["step", "a"],
+            ),
+            (
+                Lang::Java,
+                "class S {\n  private int a;\n  int b;\n  void run(S other) {\n    this.step(this.a, other.b);\n  }\n  void step() {}\n}\n",
+                &["step", "a"],
+            ),
+            (
+                Lang::Python,
+                "class S:\n    a = 1\n    b = 2\n    def run(self, other):\n        self.step(self.a)\n        other.b\n\n    def step(self):\n        pass\n",
+                &["step", "a"],
+            ),
+            // `this` is no keyword to the Scala grammar, so the rule compares it.
+            (
+                Lang::Scala,
+                "class S {\n  val a = 1\n  val b = 2\n  def run(other: S): Unit = {\n    this.step(this.a)\n    other.b\n  }\n\n  def step(): Unit = {}\n}\n",
+                &["step", "a"],
+            ),
+            (
+                Lang::Swift,
+                "class S {\n  var a = 1\n  var b = 2\n  func run(other: S) {\n    self.step(self.a)\n    other.b\n  }\n  func step() {}\n}\n",
+                &["step", "a"],
+            ),
+            (
+                Lang::CSharp,
+                "class S {\n  int a;\n  int b;\n  void run(S other) {\n    this.step(this.a, other.b);\n  }\n  void step() {}\n}\n",
+                &["step", "a"],
+            ),
+            (
+                Lang::Php,
+                "<?php\nclass S {\n  private int $a = 1;\n  public $b;\n  function run(S $other) {\n    $this->step($this->a, $other->b);\n  }\n  function step() {}\n}\n",
+                &["step", "a"],
+            ),
+            (
+                Lang::Cpp,
+                "class S {\n  int a = 1;\n  int b;\n  void run(S* other) {\n    this->step(this->a, other->b);\n  }\n  void step(int x, int y) {}\n};\n",
+                &["step", "a"],
+            ),
+            (
+                Lang::Kotlin,
+                "class S {\n  val a = 1\n  val b = 2\n  fun run(other: S) {\n    this.step(this.a, other.b)\n  }\n  fun step(x: Int, y: Int) {}\n}\n",
+                &["step", "a"],
+            ),
+        ];
+        for (lang, src, expected) in cases {
+            assert_eq!(siblings_of(src, lang, "run"), expected, "{lang:?}");
+        }
+        for lang in Lang::ALL
+            .iter()
+            .filter(|lang| spec(**lang).siblings.is_some())
+        {
+            let is_shared = matches!(lang, Lang::JavaScript | Lang::Tsx);
+            let is_tried = cases.iter().any(|(tried, ..)| tried == lang);
+            assert!(is_tried || is_shared, "no case for {lang:?}");
+        }
     }
 
     #[test]
@@ -183,79 +247,34 @@ mod tests {
     }
 
     #[test]
-    fn a_method_resolves_against_its_own_parent_only() {
+    fn a_method_resolves_against_its_own_type_only() {
         let src = "struct A;\nstruct B;\n\nimpl A {\n    fn shared(&self) {}\n}\n\nimpl B {\n    fn run(&self) {\n        self.shared();\n    }\n}\n";
         assert_eq!(siblings_of(src, Lang::Rust, "run"), Vec::<String>::new());
     }
 
+    /// A field shows its type, and a method its header, each with its lines.
     #[test]
-    fn resolve_copies_matched_child_fields() {
-        let children = vec![child(
-            OutlineKind::Function,
-            "helper",
-            Some("fn helper(&self)"),
-            42,
-        )];
-        let resolved = resolve(&["helper".to_string()], &children);
-        assert_eq!(resolved.len(), 1);
-        assert_eq!(resolved[0].name, "helper");
-        assert_eq!(resolved[0].kind, OutlineKind::Function);
-        assert_eq!(resolved[0].signature, "fn helper(&self)");
-        assert_eq!(resolved[0].lines, LineRange::one(42));
-    }
-
-    #[test]
-    fn resolve_falls_back_to_name_when_signature_missing() {
-        let children = vec![child(OutlineKind::Property, "count", None, 10)];
-        let resolved = resolve(&["count".to_string()], &children);
-        assert_eq!(resolved[0].signature, "count");
-    }
-
-    #[test]
-    fn resolve_skips_names_with_no_matching_child() {
-        let children = vec![child(OutlineKind::Function, "known", None, 5)];
-        let resolved = resolve(&["known".to_string(), "unknown".to_string()], &children);
-        assert_eq!(
-            resolved.len(),
-            1,
-            "unmatched name must not appear: {resolved:?}"
-        );
-        assert_eq!(resolved[0].name, "known");
-    }
-
-    #[test]
-    fn resolve_orders_functions_before_fields() {
-        // Fields listed first in the input; functions must still sort first.
-        let children = vec![
-            child(OutlineKind::Property, "z_field", None, 1),
-            child(OutlineKind::Function, "a_method", None, 2),
-        ];
-        let resolved = resolve(&["z_field".to_string(), "a_method".to_string()], &children);
-        let names: Vec<&str> = resolved.iter().map(|s| s.name.as_str()).collect();
-        assert_eq!(names, vec!["a_method", "z_field"]);
-    }
-
-    #[test]
-    fn resolve_breaks_ties_alphabetically_within_kind() {
-        let children = vec![
-            child(OutlineKind::Function, "zeta", None, 1),
-            child(OutlineKind::Function, "alpha", None, 2),
-            child(OutlineKind::Function, "mid", None, 3),
-        ];
-        let resolved = resolve(
-            &["zeta".to_string(), "alpha".to_string(), "mid".to_string()],
-            &children,
-        );
-        let names: Vec<&str> = resolved.iter().map(|s| s.name.as_str()).collect();
-        assert_eq!(names, vec!["alpha", "mid", "zeta"]);
-    }
-
-    #[test]
-    fn resolve_keeps_every_match_for_the_footer_to_count() {
-        let children: Vec<OutlineEntry> = (0..9)
-            .map(|i| child(OutlineKind::Function, &format!("m{i}"), None, i))
+    fn a_sibling_says_how_it_is_declared_and_where() {
+        let src = "struct S {\n    /// Kept.\n    a: Vec<u32>,\n}\nimpl S {\n    fn run(&self) {\n        self.step(self.a);\n    }\n    fn step(\n        &self,\n    ) -> u8 {\n        1\n    }\n}\n";
+        let siblings = siblings(src, Lang::Rust, "run");
+        let shown: Vec<_> = siblings
+            .iter()
+            .map(|s| (s.signature.as_str(), s.lines.first(), s.lines.last()))
             .collect();
-        let names: Vec<String> = children.iter().map(|c| c.name.clone()).collect();
-        assert_eq!(resolve(&names, &children).len(), 9);
+        assert_eq!(
+            shown,
+            [("fn step(&self) -> u8", 9, 13), ("a: Vec<u32>", 3, 3)]
+        );
+    }
+
+    /// Methods come first, each kind by name, and none is left out: the
+    /// footer counts what it does not show.
+    #[test]
+    fn siblings_are_methods_first_and_then_by_name() {
+        let src = "class S {\n  z = 1;\n  run() {\n    this.zeta(this.z, this.gone);\n    this.mid();\n    this.alpha();\n    this.b();\n    this.c();\n    this.d();\n    this.e();\n    this.f();\n  }\n  zeta() {}\n  mid() {}\n  alpha() {}\n  b() {}\n  c() {}\n  d() {}\n  e() {}\n  f() {}\n}\n";
+        assert_eq!(
+            siblings_of(src, Lang::TypeScript, "run"),
+            ["alpha", "b", "c", "d", "e", "f", "mid", "zeta", "z"]
+        );
     }
 }
