@@ -153,6 +153,16 @@ pub(super) fn owners_around<'a>(
 /// namespace. The other is `::`.
 const NAME_SEPARATORS: [char; 2] = ['.', '\\'];
 
+/// Whether `c` is of what separates the segments of a qualified name.
+fn separates(c: char) -> bool {
+    c == ':' || NAME_SEPARATORS.contains(&c)
+}
+
+/// What follows the last separator in `name`, whatever stands before it.
+pub(super) fn after_qualifier(name: &str) -> &str {
+    name.rsplit(separates).next().unwrap_or(name)
+}
+
 /// Split a qualified name into its owner and its bare name, at the last `::`,
 /// `.` or `\`: `B::run` and `B.run` give `(Some("B"), "run")`, and
 /// `crate::m::B::run` gives `(Some("B"), "run")` too, since the owner is the
@@ -161,7 +171,6 @@ const NAME_SEPARATORS: [char; 2] = ['.', '\\'];
 /// owner.
 #[must_use]
 pub fn split_qualified(name: &str) -> (Option<&str>, &str) {
-    let separates = |c| c == ':' || NAME_SEPARATORS.contains(&c);
     let Some(cut) = name.rfind(separates) else {
         return (None, name);
     };
@@ -173,7 +182,7 @@ pub fn split_qualified(name: &str) -> (Option<&str>, &str) {
     } else {
         return (None, name);
     };
-    let owner = head.rsplit(separates).next().unwrap_or(head);
+    let owner = after_qualifier(head);
     if is_word(owner) && is_member_name(bare) && !head.ends_with(':') {
         (Some(owner), bare)
     } else {

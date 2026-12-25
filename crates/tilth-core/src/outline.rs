@@ -272,10 +272,8 @@ pub fn header_end(node: tree_sitter::Node, lang: Lang) -> tree_sitter::Point {
     entries::header_end(node, OutlineKind::Function, spec(lang).entries.bodies)
 }
 
-/// What starts the name of an entry the source gives none: `unnamed enum`.
-pub(crate) const UNNAMED: &str = "unnamed ";
-
-/// What the entry of `node`, a definition the source gives no name, is called.
+/// What the entry of `node`, a definition the source gives no name, is called:
+/// `unnamed enum`.
 fn unnamed(node: tree_sitter::Node, lines: &[&str]) -> String {
     // A syntax error after Kotlin's `val x` leaves `x` alone in its
     // declaration.
@@ -285,7 +283,7 @@ fn unnamed(node: tree_sitter::Node, lines: &[&str]) -> String {
     // A definition's kind starts with its keyword: `enum_specifier`.
     let kind = node.kind();
     let keyword = kind.split_once('_').map_or(kind, |(keyword, _)| keyword);
-    format!("{UNNAMED}{keyword}")
+    format!("unnamed {keyword}")
 }
 
 /// What a declaration that can bind several names binds, on one line: `a, b`,
