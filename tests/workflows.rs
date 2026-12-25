@@ -1,4 +1,5 @@
-//! GitHub's machines are held no longer than the work needs.
+//! GitHub's machines are held no longer than the work needs, and run every
+//! fuzz target.
 //!
 //! A job with no limit of its own may hang for GitHub's six hours, and a pull
 //! request's older run tests a commit nobody will merge.
@@ -8,8 +9,9 @@
     reason = "by design: tests read the files they check directly"
 )]
 
-use std::fs;
-use std::path::Path;
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+use std::{fs, io};
 
 use tilth_core::{DataFormat, DataOutline};
 
@@ -81,4 +83,41 @@ fn every_job_has_a_time_limit_and_a_new_push_ends_the_run_before_it() {
         }
     }
     assert!(faults.is_empty(), "{}", faults.join("\n"));
+}
+
+/// The files and folders in `folder`, by name without an extension.
+fn names_in(folder: &Path) -> io::Result<BTreeSet<String>> {
+    let name = |path: PathBuf| {
+        path.with_extension("")
+            .file_name()?
+            .to_str()
+            .map(str::to_owned)
+    };
+    let paths = fs::read_dir(folder)?.map(|entry| Ok(entry?.path()));
+    paths
+        .filter_map(|path| path.map(name).transpose())
+        .collect()
+}
+
+/// A fuzz target that the workflow leaves out never runs, and neither does a
+/// past finding whose folder is no target's.
+#[test]
+fn every_fuzz_target_runs_with_its_past_findings() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let targets = names_in(&root.join("fuzz/fuzz_targets")).unwrap();
+    let read = |file: &str| fs::read_to_string(root.join(file)).unwrap();
+
+    let workflow = read(".github/workflows/fuzz.yml");
+    let matrix = workflow.split_once("target: [").unwrap().1;
+    let matrix = matrix.split_once(']').unwrap().0.split(", ");
+    assert_eq!(matrix.map(str::to_owned).collect::<BTreeSet<_>>(), targets);
+
+    let guide = read("fuzz/README.md");
+    let rows = guide.lines().filter_map(|line| line.strip_prefix("| `"));
+    let rows = rows.map(|row| row.split_once('`').unwrap().0.to_owned());
+    assert_eq!(rows.collect::<BTreeSet<_>>(), targets);
+
+    let mut seeds = names_in(&root.join("fuzz/seeds")).unwrap();
+    seeds.remove("README");
+    assert!(seeds.is_subset(&targets), "{seeds:?}");
 }
