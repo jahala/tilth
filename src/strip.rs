@@ -1,168 +1,123 @@
-//! Which lines of a source text are noise: plain comments, debug logs and
+//! Which lines of a code file are noise: plain comments, debug logs and
 //! repeated blank lines. The stripped view of a file and a search's expanded
-//! body leave them out. It tells them line by line, without a parse.
+//! body leave them out. What a program prints is no noise: it is what the
+//! program does.
 
 use std::collections::HashSet;
 use std::path::Path;
 
+use tree_sitter::{Node, Point};
+
 use tilth_core::program::spec::StripFamily;
 use tilth_core::program::table::spec;
-use tilth_core::{FileType, LineRange, detect_file_type};
+use tilth_core::program::treesitter::is_comment;
+use tilth_core::{LineRange, Parsed};
 
-/// How a language writes what is stripped.
-#[derive(Clone, Copy)]
-struct Syntax {
-    family: StripFamily,
-    line_comment: &'static str,
-}
-
-/// The syntax of the language `path`'s ending names, where stripping knows
-/// it. A file without an ending, such as `.bashrc`, is not stripped.
-fn syntax_of(path: &Path) -> Option<Syntax> {
-    let FileType::Code(lang) = detect_file_type(path) else {
-        return None;
-    };
-    path.extension()?;
-    let spec = spec(lang);
-    Some(Syntax {
-        family: spec.strip_family?,
-        line_comment: spec.line_comment,
-    })
-}
-
-/// Returns the set of 1-based line numbers to skip when rendering an expanded
-/// function body. Only lines within `range` are considered. Empty for a file
-/// whose language is not supported.
-pub(crate) fn strip_noise(content: &str, path: &Path, range: LineRange) -> HashSet<u32> {
+/// The lines of `range`, 1-based, that the view of the file at `path` leaves
+/// out. Empty for a language stripping does not know, and for a file without
+/// an ending, such as `.bashrc`.
+pub(crate) fn strip_noise(parsed: &Parsed, path: &Path, range: LineRange) -> HashSet<u32> {
     let mut skip = HashSet::new();
-
-    let Some(syntax) = syntax_of(path) else {
+    let spec = spec(parsed.lang());
+    let (Some(family), Some(_)) = (spec.strip_family, path.extension()) else {
         return skip;
     };
-
-    let lines: Vec<&str> = content.lines().collect();
-    let mut consecutive_blanks: u32 = 0;
-
-    for line_num in range.numbers() {
-        let idx = (line_num - 1) as usize;
-        let line = match lines.get(idx) {
-            Some(l) => *l,
-            None => break,
-        };
-
-        let trimmed = line.trim();
-
+    let mut is_after_blank = false;
+    let from = range.first() as usize - 1;
+    for (number, line) in range.numbers().zip(parsed.text().lines().skip(from)) {
+        let code = line.trim();
         // The first of several blank lines stays.
-        if trimmed.is_empty() {
-            consecutive_blanks += 1;
-            if consecutive_blanks >= 2 {
-                skip.insert(line_num);
-            }
-            continue;
-        }
-        consecutive_blanks = 0;
-
-        if is_debug_log(trimmed, syntax.family) {
-            skip.insert(line_num);
-            continue;
-        }
-
-        if is_strippable_comment(trimmed, syntax) {
-            skip.insert(line_num);
+        let is_noise = if code.is_empty() {
+            is_after_blank
+        } else {
+            let is_on_line = |reads: fn(Node, &str) -> bool| {
+                let row = number as usize - 1;
+                let start = line.len() - line.trim_start().len();
+                let (start, next) = (Point::new(row, start), Point::new(row, start + 1));
+                let node = parsed.root().descendant_for_point_range(start, next);
+                node.is_some_and(|node| reads(node, code))
+            };
+            (is_debug_log(code, family) && is_on_line(is_whole))
+                || (is_plain_comment(code, spec.line_comment, family)
+                    && is_on_line(|node, _| in_comment(node)))
+        };
+        is_after_blank = code.is_empty();
+        if is_noise {
+            skip.insert(number);
         }
     }
-
     skip
 }
 
-/// Returns `true` if the line is a debug/trace logging statement that should
-/// be stripped. Only matches lines that are *only* a log call (not part of a
-/// larger expression).
-fn is_debug_log(trimmed: &str, lang: StripFamily) -> bool {
-    match lang {
-        StripFamily::Rust => {
-            trimmed.starts_with("log::debug!")
-                || trimmed.starts_with("log::trace!")
-                || trimmed.starts_with("tracing::debug!")
-                || trimmed.starts_with("tracing::trace!")
-                || trimmed.starts_with("debug!(")
-                || trimmed.starts_with("trace!(")
-                || trimmed.starts_with("dbg!(")
-        }
-        StripFamily::Python => {
-            trimmed.starts_with("logger.debug(")
-                || trimmed.starts_with("logging.debug(")
-                || trimmed.starts_with("print(")
-                || trimmed.starts_with("pprint(")
-                || trimmed.starts_with("pprint.pprint(")
-        }
-        StripFamily::Go => {
-            trimmed.starts_with("log.Printf(")
-                || trimmed.starts_with("log.Println(")
-                || trimmed.starts_with("log.Print(")
-                || trimmed.starts_with("fmt.Printf(")
-                || trimmed.starts_with("fmt.Println(")
-                || trimmed.starts_with("fmt.Print(")
-        }
-        StripFamily::JsTs => {
-            trimmed.starts_with("console.log(")
-                || trimmed.starts_with("console.debug(")
-                || trimmed.starts_with("console.trace(")
-        }
-        StripFamily::JavaKotlinCSharp => {
-            // Java: System.out.println, logger.debug, log.debug
-            trimmed.starts_with("System.out.print")
-                || trimmed.starts_with("logger.debug(")
-                || trimmed.starts_with("log.debug(")
-                || trimmed.starts_with("Log.d(")
-                || trimmed.starts_with("println(") // Kotlin, Scala
-        }
-        StripFamily::CppC => {
-            trimmed.starts_with("printf(")
-                || trimmed.starts_with("std::cout")
-                || trimmed.starts_with("cout ")
-                || trimmed.starts_with("cout<<")
-        }
-        // Only strip echo lines explicitly labelled DEBUG — plain echo is functional output.
-        StripFamily::Bash => {
-            trimmed.starts_with("echo \"DEBUG") || trimmed.starts_with("echo 'DEBUG")
-        }
-    }
+/// Whether `node` is a comment or, as Rust's `//` is, a part of one.
+fn in_comment(node: Node) -> bool {
+    std::iter::successors(Some(node), Node::parent).any(is_comment)
+}
+
+/// Whether the statement `node` starts is all of `line`, and ends there.
+fn is_whole(node: Node, line: &str) -> bool {
+    let start = node.start_position();
+    let starts_here = |node: &Node| node.start_position() == start;
+    let on_line = |node: &Node| starts_here(node) && node.end_position().row == start.row;
+    let around = std::iter::successors(Some(node), Node::parent).take_while(on_line);
+    let length = around.map(|node| node.byte_range().len()).max();
+    length.is_some_and(|length| {
+        line.get(length..)
+            .is_some_and(|rest| matches!(rest, "" | ";"))
+    })
+}
+
+/// Whether `line` starts with a call that logs for one who debugs, and says so
+/// by its name.
+fn is_debug_log(line: &str, family: StripFamily) -> bool {
+    let calls: &[&str] = match family {
+        StripFamily::Rust => &[
+            "log::debug!",
+            "log::trace!",
+            "tracing::debug!",
+            "tracing::trace!",
+            "debug!(",
+            "trace!(",
+        ],
+        StripFamily::Python => &["logger.debug(", "logging.debug("],
+        StripFamily::JsTs => &["console.debug(", "console.trace("],
+        StripFamily::JavaKotlinCSharp => &["logger.debug(", "log.debug(", "Log.d("],
+        StripFamily::Bash => &["echo \"DEBUG", "echo 'DEBUG"],
+        StripFamily::Go | StripFamily::CppC => &[],
+    };
+    calls.iter().any(|call| line.starts_with(call))
+        // Without its `;` it is the value of the block it ends.
+        || (matches!(family, StripFamily::Rust) && line.starts_with("dbg!(") && line.ends_with(';'))
 }
 
 /// Annotations that protect a comment from being stripped.
 const KEEP_MARKERS: &[&str] = &["TODO", "FIXME", "NOTE", "HACK", "SAFETY", "WARN"];
 
-/// Returns `true` if the line is a plain comment that should be stripped.
-/// Preserves: doc comments, a shebang, comments containing keep-markers.
-///
-/// Scope: line-comment stripping only. `/* */` block comments are NOT removed
-/// in any language: matching is per-line on the trimmed prefix, so a block
-/// comment's interior lines have no comment prefix and survive. Stripping them
-/// needs multi-line state tracking across lines, which this pass does not do.
-fn is_strippable_comment(trimmed: &str, syntax: Syntax) -> bool {
-    let kept: &[&str] = match syntax.family {
+/// Whether `line` is written as a comment that documents nothing, tells no
+/// tool what to do and holds no keep-marker. A block comment is none: only
+/// line comments are stripped, in any language.
+fn is_plain_comment(line: &str, opener: &str, family: StripFamily) -> bool {
+    let kept: &[&str] = match family {
         StripFamily::Rust | StripFamily::CppC => &["///", "//!"],
-        StripFamily::JavaKotlinCSharp => &["///"],
+        StripFamily::JavaKotlinCSharp | StripFamily::JsTs => &["///"],
+        StripFamily::Go => &["//go:", "//export "],
         StripFamily::Bash => &["#!"],
-        StripFamily::Python | StripFamily::Go | StripFamily::JsTs => &[],
+        StripFamily::Python => &[],
     };
-    let is_comment = trimmed.starts_with(syntax.line_comment)
-        && !kept.iter().any(|opener| trimmed.starts_with(opener));
-
-    if !is_comment {
+    if !line.starts_with(opener) || kept.iter().any(|kept| line.starts_with(kept)) {
         return false;
     }
-
-    // Keep comments containing important markers
-    let upper = trimmed.to_ascii_uppercase();
-    !KEEP_MARKERS.iter().any(|m| upper.contains(m))
+    let upper = line.to_ascii_uppercase();
+    !KEEP_MARKERS.iter().any(|marker| upper.contains(marker))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use std::path::PathBuf;
+
+    use tilth_core::LineRange;
+
+    use crate::__fuzz::strip_noise;
 
     fn path(ext: &str) -> PathBuf {
         PathBuf::from(format!("test.{ext}"))
@@ -170,6 +125,14 @@ mod tests {
 
     fn range(first: u32, last: u32) -> LineRange {
         LineRange::new(first, last).unwrap()
+    }
+
+    /// The lines left out of all of `code`, rising.
+    fn stripped(ending: &str, code: &str) -> Vec<u32> {
+        let all = range(1, code.lines().count() as u32);
+        let mut lines: Vec<u32> = strip_noise(code, &path(ending), all).into_iter().collect();
+        lines.sort_unstable();
+        lines
     }
 
     #[test]
@@ -192,29 +155,62 @@ mod tests {
     }
 
     #[test]
-    fn js_console_log_stripped() {
-        let content = "function foo() {\n  console.log('hi');\n  console.error('bad');\n}\n";
+    fn a_log_that_says_it_is_for_debugging_is_stripped() {
+        let code = "function foo() {\n  console.debug('hi');\n  console.error('bad');\n}\n";
         for ending in ["ts", "mjs", "cts"] {
-            let skip = strip_noise(content, &path(ending), range(1, 4));
-            assert!(skip.contains(&2)); // console.log
-            assert!(!skip.contains(&3)); // console.error kept
+            assert_eq!(stripped(ending, code), [2], "{ending}");
+        }
+        let python = "def foo():\n    logger.debug(x)\n    logger.error('bad')\n";
+        assert_eq!(stripped("py", python), [2]);
+    }
+
+    /// What a program prints is what it does. It was left out, so a
+    /// function that prints a report showed no line that did.
+    #[test]
+    fn what_a_program_prints_is_kept() {
+        for (ending, code) in [
+            ("py", "def f():\n    print(x)\n    pprint(x)\n"),
+            ("go", "func f() {\n\tfmt.Println(x)\n\tlog.Printf(x)\n}\n"),
+            ("js", "function f() {\n  console.log(x);\n}\n"),
+            (
+                "java",
+                "class A {\n  void f() {\n    System.out.println(x);\n  }\n}\n",
+            ),
+            ("kt", "fun f() {\n    println(x)\n}\n"),
+            ("c", "void f() {\n  printf(x);\n}\n"),
+            ("cpp", "void f() {\n  std::cout << x;\n}\n"),
+        ] {
+            assert_eq!(stripped(ending, code), [0; 0], "{ending}");
         }
     }
 
+    /// One line of a longer statement leaves the rest without a start.
     #[test]
-    fn python_print_stripped() {
-        let content = "def foo():\n    print(x)\n    logger.error('bad')\n";
-        let skip = strip_noise(content, &path("py"), range(1, 3));
-        assert!(skip.contains(&2)); // print
-        assert!(!skip.contains(&3)); // logger.error kept
+    fn a_debug_log_goes_only_where_it_is_all_of_its_line() {
+        let python = "def f():\n    logger.debug(\n        x)\n    logger.debug(x); g()\n    logger.debug(')')\n";
+        assert_eq!(stripped("py", python), [5]);
+        let rust =
+            "fn f() -> u8 {\n    debug!(\"{}\",\n        x);\n    dbg!(x);\n    dbg!(y)\n}\n";
+        assert_eq!(stripped("rs", rust), [4]);
     }
 
     #[test]
-    fn go_fmt_println_stripped() {
-        let content = "func foo() {\n\tfmt.Println(\"debug\")\n\tlog.Fatalf(\"fatal\")\n}\n";
-        let skip = strip_noise(content, &path("go"), range(1, 4));
-        assert!(skip.contains(&2)); // fmt.Println
-        assert!(!skip.contains(&3)); // log.Fatalf kept
+    fn a_line_of_a_string_is_no_comment() {
+        let python = "def f():\n    \"\"\"\n    # Usage\n    \"\"\"\n    # plain\n";
+        assert_eq!(stripped("py", python), [5]);
+        let js = "const a = `\n// kept\n`;\n// plain\n";
+        assert_eq!(stripped("js", js), [4]);
+        let bash = "cat <<EOF\n# kept\nEOF\n# plain\n";
+        assert_eq!(stripped("sh", bash), [4]);
+    }
+
+    #[test]
+    fn a_comment_that_tells_the_compiler_what_to_do_is_kept() {
+        let go =
+            "package a\n\n//go:embed a.txt\nvar a string\n\n//export F\nfunc F() {} \n// plain\n";
+        assert_eq!(stripped("go", go), [8]);
+        let ts = "/// <reference path=\"a.d.ts\" />\n// plain\nlet a = 1;\n";
+        assert_eq!(stripped("ts", ts), [2]);
     }
 
     #[test]

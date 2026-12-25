@@ -2,6 +2,7 @@
 //! text without plain comments and debug logs. Each reads the file once
 //! into its answer; `print` writes it.
 
+use std::collections::HashSet;
 use std::path::Path;
 
 use super::answer::{Body, FileAnswer, Whole, answered};
@@ -47,9 +48,9 @@ pub(super) fn signature(path: &Path, cache: &OutlineCache) -> Result<FileAnswer,
 /// alone where that is all of them.
 pub(super) fn stripped(path: &Path, cache: &OutlineCache) -> Result<FileAnswer, Error> {
     // Any file that is not code gets its default view, streamed.
-    if !matches!(detect_file_type(path), FileType::Code(_)) {
+    let FileType::Code(lang) = detect_file_type(path) else {
         return default_view(path, cache);
-    }
+    };
     // An empty or a binary file, and a pipe, socket or device, show as a read
     // shows them.
     let Some((mut text, byte_len, lossy)) = read_text(path)? else {
@@ -59,7 +60,11 @@ pub(super) fn stripped(path: &Path, cache: &OutlineCache) -> Result<FileAnswer, 
     text.drain(..text.len() - strip_bom(&text).len());
     let total_lines = u32::try_from(text.lines().count()).unwrap_or(u32::MAX);
     let whole = LineRange::one(1).joined(LineRange::one(total_lines));
-    let skip = crate::strip::strip_noise(&text, path, whole);
+    let lang = tilth_core::program::lang::refine_lang(lang, path, &text);
+    let parsed = cache.parsed(path, &text, lang);
+    let skip = parsed.map_or_else(HashSet::new, |parsed| {
+        crate::strip::strip_noise(&parsed, path, whole)
+    });
     let mut lines = (1..).zip(text.lines());
     let body = if lines.any(|(n, line)| !skip.contains(&n) && !line.trim().is_empty()) {
         Body::Stripped { text, skip }

@@ -8,12 +8,12 @@ use tilth_core::program::definitions::{Definitions, Name, Reader, Thing};
 use tilth_core::program::lines::{line_of, lines_between};
 use tilth_core::program::markdown::Markdown;
 use tilth_core::program::scope::{
-    base_type_name, definition_owner, names_definition, names_module, split_qualified,
+    base_type_name, builds_on, definition_owner, names_definition, names_module, split_qualified,
 };
 use tilth_core::program::table::spec;
 use tilth_core::program::treesitter::{
-    PASS_THROUGH_KINDS, WRAPPER_KINDS, decorators_start, extract_impl_type,
-    extract_implemented_interfaces, is_body_of, is_or_body_of, rebinds,
+    PASS_THROUGH_KINDS, WRAPPER_KINDS, decorators_start, extract_impl_type, is_body_of,
+    is_or_body_of, rebinds,
 };
 use tilth_core::{FileType, Lang, LineRange, Parsed, detect_file_type_with_content};
 
@@ -83,6 +83,7 @@ pub(super) fn find_defs_treesitter(
         let mut walk = DefinitionWalk {
             wanted,
             path,
+            text: parsed.text(),
             lines: &parsed.text().lines().collect::<Vec<_>>(),
             lang: parsed.lang(),
             file_lines,
@@ -108,6 +109,7 @@ pub(super) fn find_defs_treesitter(
 struct DefinitionWalk<'a> {
     wanted: Wanted<'a>,
     path: &'a Path,
+    text: &'a str,
     lines: &'a [&'a str],
     lang: Lang,
     file_lines: u32,
@@ -208,40 +210,35 @@ impl DefinitionWalk<'_> {
         self.found.constructors += usize::from(definition.thing() == Thing::Constructor);
     }
 
-    /// Record `node` when it implements the wanted trait or interface: an
-    /// `impl Trait for Type`, or a `class X implements Interface`.
+    /// Record `node` when it implements the wanted trait or type: an `impl
+    /// Trait for Type`, or a type that builds on it.
     fn add_implementation(
         &mut self,
         node: tree_sitter::Node,
         wrapper_start: Option<tree_sitter::Point>,
     ) {
         let query = self.wanted.name;
-        let (line, label) = match node.kind() {
-            "impl_item" => {
-                let implemented = node
-                    .child_by_field_name("trait")
-                    .and_then(|path| base_type_name(path, self.lines));
-                if implemented.as_deref() != Some(query) {
-                    return;
-                }
-                let implementor = extract_impl_type(node, self.lines);
-                let implementor = implementor.as_deref().unwrap_or("<unknown>");
-                (line_of(node), format!("impl {query} for {implementor}"))
+        let defines = &spec(self.lang).defines;
+        let (line, label) = if node.kind() == "impl_item" {
+            let implemented = node
+                .child_by_field_name("trait")
+                .and_then(|path| base_type_name(path, self.lines));
+            if implemented.as_deref() != Some(query) {
+                return;
             }
-            "class_declaration" | "class_definition" | "abstract_class_declaration" => {
-                let interfaces = extract_implemented_interfaces(node, self.lines);
-                if !interfaces.iter().any(|interface| interface == query) {
-                    return;
-                }
-                let defines = &spec(self.lang).defines;
-                let class = defines.read(node, self.lines, Reader::Search);
-                let class = class.as_ref().and_then(|class| class.names().next());
-                class.map_or_else(
-                    || (line_of(node), format!("<anonymous> implements {query}")),
-                    |class| (class.line, format!("{} implements {query}", class.text)),
-                )
-            }
-            _ => return,
+            let implementor = extract_impl_type(node, self.lines);
+            let implementor = implementor.as_deref().unwrap_or("<unknown>");
+            (line_of(node), format!("impl {query} for {implementor}"))
+        } else if builds_on(node, self.text, self.lang, query) && defines.is_type(node, self.lines)
+        {
+            let class = defines.read(node, self.lines, Reader::Search);
+            let class = class.as_ref().and_then(|class| class.names().next());
+            class.map_or_else(
+                || (line_of(node), format!("<anonymous> implements {query}")),
+                |class| (class.line, format!("{} implements {query}", class.text)),
+            )
+        } else {
+            return;
         };
         let kind = HitKind::Impl {
             label,

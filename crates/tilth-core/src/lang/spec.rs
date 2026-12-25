@@ -34,16 +34,31 @@ pub(crate) struct CallForms {
     /// Reads the type whose values a definition is called on though it stands
     /// outside of it: `Path` of Kotlin's `fun Path.open()`.
     pub(crate) extended_type: Option<for<'t> fn(Node, &'t str) -> Option<&'t str>>,
-    /// The nodes of a type that name what it builds on. Empty where the code
-    /// writes no types for its values, so that a type it does not name can
-    /// still be the one a member is called on.
-    pub(crate) bases: &'static [&'static str],
+    pub(crate) bases: Bases,
     /// What stands after the name of a macro where it is called, and after no
     /// other name that is.
     pub(crate) macro_mark: Option<char>,
     /// The word before the name of a type where a value of it is made, and
     /// before no other name that is called.
     pub(crate) type_mark: Option<&'static str>,
+}
+
+/// The nodes of a type that name what it builds on.
+#[derive(Clone, Copy)]
+pub(crate) enum Bases {
+    /// In a language that writes the types of its values.
+    Typed(&'static [&'static str]),
+    /// In one that does not, so that a type the code does not name can still
+    /// be the one a member is called on.
+    Untyped(&'static [&'static str]),
+}
+
+impl Bases {
+    pub(crate) const fn kinds(self) -> &'static [&'static str] {
+        match self {
+            Self::Typed(kinds) | Self::Untyped(kinds) => kinds,
+        }
+    }
 }
 
 impl CallForms {
@@ -54,7 +69,7 @@ impl CallForms {
         dot_follows_value: false,
         macros_open_scopes: false,
         extended_type: None,
-        bases: &[],
+        bases: Bases::Untyped(&[]),
         macro_mark: None,
         type_mark: None,
     };

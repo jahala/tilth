@@ -1882,6 +1882,114 @@ fn an_implementation_is_found_by_the_last_name_of_its_trait() {
     );
 }
 
+/// A type that names the wanted one among those it builds on implements it,
+/// in every language with types that do.
+#[test]
+fn a_type_that_builds_on_the_wanted_one_implements_it() {
+    let sources = [
+        (
+            "a.ts",
+            "class A implements Store {}\n\
+             export class B extends Base implements a.Other, x.Store<Item> {}\n\
+             export default class extends Store {}\n\
+             const D = class implements Store {};\n\
+             class No implements Shelf<Store>, Store.Inner {}\n\
+             class Neither { store = new Store(); }\n",
+            &[1, 2, 3, 4][..],
+        ),
+        ("a.tsx", "class A extends Store<Props> {}\n", &[1]),
+        (
+            "a.js",
+            "class A extends Store {}\n\
+             class B extends lib.Store {}\n\
+             class No extends mixin(Store) {}\n",
+            &[1, 2],
+        ),
+        (
+            "a.java",
+            "class A implements Other, Store<Item> {}\n\
+             class B extends x.Store {}\n\
+             enum C implements Store { ONE }\n\
+             record D(int a) implements Store {}\n\
+             class No implements Shelf<Store>, Store.Inner {}\n",
+            &[1, 2, 3, 4],
+        ),
+        (
+            "a.php",
+            "<?php\n\
+             class A implements Other, Store {}\n\
+             class B extends \\X\\Store {}\n\
+             enum C: string implements Store {}\n\
+             class No implements Store\\Inner {}\n",
+            &[2, 3, 4],
+        ),
+        (
+            "a.kt",
+            "class A : Store {}\n\
+             object B : Base(1), x.Store<Item> {}\n\
+             class C(s: Store) : Other(s), Store by s\n\
+             class No(s: Store) : Shelf<Store>(Store()), Other by Store {}\n",
+            &[1, 2, 3],
+        ),
+        (
+            "a.cs",
+            "class A : Base, Store {}\n\
+             struct B : X.Store<Item> {}\n\
+             record C(int A) : Store(A);\n\
+             class No : Shelf<Store>, Store.Inner {}\n",
+            &[1, 2, 3],
+        ),
+        (
+            "a.scala",
+            "class A extends Store\n\
+             object B extends Base(1) with x.Store[Item] {}\n\
+             case class C(a: Int) extends Other, Store\n\
+             class No(s: Store) extends Shelf[Store](new Store)\n",
+            &[1, 2, 3],
+        ),
+        (
+            "a.swift",
+            "class A: Base, Store {}\n\
+             struct B: X.Store {}\n\
+             extension C: Store {}\n\
+             class No: Shelf<Store> {}\n",
+            &[1, 2, 3],
+        ),
+        (
+            "a.cpp",
+            "class A : public Store {};\n\
+             struct B : Base, private x::Store<Item> {};\n\
+             class No : public Shelf<Store>, Store::Inner {};\n",
+            &[1, 2],
+        ),
+        (
+            "a.py",
+            "class A(Store): pass\n\
+             class B(Base, x.Store[Item], metaclass=Meta): pass\n\
+             class No(Shelf[Store], metaclass=Store): pass\n\
+             print(Store)\n",
+            &[1, 2],
+        ),
+        (
+            "a.rb",
+            "class A < Store\nend\nclass B < X::Store\nend\n\
+             class No < Shelf.new(Store)\nend\nclass No2 < Store::Inner\nend\n",
+            &[1, 3],
+        ),
+    ];
+    for (file, code, lines) in sources {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(dir.path().join(file), code).expect("write fixture");
+        let walk = Walk::new(dir.path(), WalkConfig::default());
+        let result = search("Store", walk, None, false).expect("search");
+        let found = result.matches.iter();
+        let found = found.filter(|hit| matches!(hit.kind, HitKind::Impl { .. }));
+        let mut found: Vec<_> = found.map(|hit| hit.line).collect();
+        found.sort_unstable();
+        assert_eq!(found, lines, "{file}");
+    }
+}
+
 /// The grammar ends a `#define` after its newline.
 #[test]
 fn a_macro_ends_on_its_own_last_line() {

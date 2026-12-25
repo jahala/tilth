@@ -282,7 +282,7 @@ impl<'r> Reader<'r> {
         let fence = fence(
             &content,
             &[shown_range(hit, &content)?],
-            &hidden(hit, range, &content),
+            &hidden(hit, range, &content, parsed.as_deref()),
         )?;
         let uses = self.uses(hit, range, parsed.as_deref());
         // What the fence of a small file leaves out is its imports.
@@ -438,8 +438,10 @@ fn fence(content: &str, windows: &[LineRange], hidden: &HashSet<u32>) -> Option<
 /// The lines of the definition `hit`, on the lines of `range`, that its fence
 /// leaves out: noise (comments and debug lines), and the less telling lines of
 /// a long definition.
-fn hidden(hit: &Hit, range: LineRange, content: &str) -> HashSet<u32> {
-    let mut hidden = strip::strip_noise(content, &hit.path, range);
+fn hidden(hit: &Hit, range: LineRange, content: &str, parsed: Option<&Parsed>) -> HashSet<u32> {
+    let mut hidden = parsed.map_or_else(HashSet::new, |parsed| {
+        strip::strip_noise(parsed, &hit.path, range)
+    });
     if let FileType::Code(_) = detect_file_type(&hit.path)
         && let Some(keep) = truncate::select_diverse_lines(content, range, boost_query(hit))
     {

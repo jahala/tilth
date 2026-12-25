@@ -664,7 +664,8 @@ ignore file (#381).
      (`treesitter::decorators_start`), so its name line is not also a
      usage and an expanded result shows its decorators. A Rust `impl`
      implements the trait its path ends with, `Store` in
-     `impl a::Store<u8> for B {}`.
+     `impl a::Store<u8> for B {}`, and in any other language a type
+     implements each type it names as a base (`scope::builds_on`).
    - A qualified query (`B::run`, `B.run`, `crate::m::B::run`) is split
      by `scope::split_qualified` into an owner and a bare name. Its
      definitions are those of the bare name that
@@ -781,8 +782,7 @@ so: definitions by their `Place`, then headings, then usages.
 implementations, tests, usages in the primary definition's package,
 other usages. A usage is a test when its file is a test file below the
 search's scope (`tilth_core::is_test_file`, the rule ranking, grok
-and blast use too) or its line holds a test marker (`#[test]`,
-`def test_`, `it("`). "Local" means same package root as the primary
+and blast use too). "Local" means same package root as the primary
 definition (`lang::package_root`). Faceting applies above 5 matches.
 It partitions the matches the search kept, so the display cap is the
 search's match cap (10, or 100 with `full`), not a limit per facet.
@@ -794,13 +794,12 @@ display behaviors worth knowing:
 - No line under a facet counts what it leaves out: the location list
   under them all says where every match is.
 
-`src/strip.rs` ("cognitive load stripping") prunes line-level noise from
-expanded source bodies — logging statements, redundant comments,
-consecutive blank lines — to fit more useful content in the same
-budget. What opens a comment is the language's `line_comment`, which the
-ranking asks too. The logging calls and the doc comments it keeps follow each
-language's `StripFamily` in `tilth-core`'s `lang/spec.rs` (Rust, Python, Go,
-JS/TS, Java/Kotlin/C#, C/C++, Bash).
+`src/strip.rs` leaves noise out of expanded source: plain comments, calls
+named for debugging or tracing, and repeated blank lines. What a program
+prints stays, for that is what it does. A log goes only where it is all of
+its line. The syntax tree says whether a line is a comment, so a line of a
+string that starts like one stays. The calls and the comments each language
+keeps follow its `StripFamily`.
 
 `truncate.rs` is a separate step: an expanded body over 80 lines keeps
 at most 40 of them, chosen for variety and for holding the query
@@ -942,8 +941,8 @@ machinery:
     type in reach has the member: a body counts before a declaration,
     and a type the file names before one it does not. The type around
     the call counts only when the code names it. A member of a type with
-    a base (`CallForms::bases`, empty for a language whose code writes no
-    types for its values) needs the type or its base named too, since
+    a base (`CallForms::bases`, in a language whose code writes the
+    types of its values: `Bases::Typed`) needs the type or its base named too, since
     the other types of that base have the member. What is left out is
     counted.
 

@@ -8,7 +8,7 @@ use tree_sitter::Node;
 use crate::lang::definitions::{Definitions, Difference, Row, Thing};
 use crate::lang::entries::header_end;
 use crate::lang::spec::{
-    CallForms, EntryRules, InSourceTests, LangSpec, NameRule, OutlineWords, OwnObject,
+    Bases, CallForms, EntryRules, InSourceTests, LangSpec, NameRule, OutlineWords, OwnObject,
     SiblingRules, StdlibRule, StripFamily, TestRules,
 };
 use crate::types::Lang;
@@ -175,7 +175,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     calls_into: &[Lang::C],
     call_forms: CallForms {
         dot_follows_value: true,
-        bases: &["for"],
+        bases: Bases::Typed(&["for"]),
         macro_mark: Some('!'),
         ..CallForms::PLAIN
     },

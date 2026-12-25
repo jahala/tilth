@@ -8,8 +8,8 @@ use tree_sitter::Node;
 use crate::lang::definitions::{Definitions, Difference, Row, Thing};
 use crate::lang::import_rules::is_under;
 use crate::lang::spec::{
-    CallForms, EntryRules, LangSpec, NameRule, OutlineWords, OwnObject, SiblingRules, StdlibRule,
-    StripFamily, TestRules,
+    Bases, CallForms, EntryRules, LangSpec, NameRule, OutlineWords, OwnObject, SiblingRules,
+    StdlibRule, StripFamily, TestRules,
 };
 use crate::lang::treesitter::name_fields;
 use crate::types::{Lang, OutlineKind};
@@ -466,7 +466,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     calls_into: &[Lang::Java, Lang::Kotlin],
     call_forms: CallForms {
         members_bare: true,
-        bases: &["extends_clause"],
+        bases: Bases::Typed(&["extends_clause"]),
         type_mark: Some("new"),
         ..CallForms::PLAIN
     },

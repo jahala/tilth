@@ -5,8 +5,8 @@ mod imports;
 
 use crate::lang::definitions::{Definitions, Row, Thing};
 use crate::lang::spec::{
-    CallForms, EntryRules, LangSpec, NameRule, OutlineWords, OwnObject, SiblingRules, StdlibRule,
-    StripFamily, TestRules,
+    Bases, CallForms, EntryRules, LangSpec, NameRule, OutlineWords, OwnObject, SiblingRules,
+    StdlibRule, StripFamily, TestRules,
 };
 use crate::lang::treesitter::{assigned, opens_assignment};
 
@@ -108,7 +108,10 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     strip_family: Some(StripFamily::Python),
     callee_filter: None,
     calls_into: &[],
-    call_forms: CallForms::PLAIN,
+    call_forms: CallForms {
+        bases: Bases::Untyped(&["argument_list"]),
+        ..CallForms::PLAIN
+    },
     tests: TESTS,
     words: OutlineWords::COMMON,
 };

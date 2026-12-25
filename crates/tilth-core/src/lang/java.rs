@@ -8,8 +8,8 @@ use crate::lang::import_rules::{
     last_name, module_by_stem, one_package, source_by_shape, text,
 };
 use crate::lang::spec::{
-    CallForms, EntryRules, LangSpec, NameRule, OutlineWords, OwnObject, SiblingRules, StdlibRule,
-    StripFamily, TestRules,
+    Bases, CallForms, EntryRules, LangSpec, NameRule, OutlineWords, OwnObject, SiblingRules,
+    StdlibRule, StripFamily, TestRules,
 };
 use crate::lang::treesitter::{declarators, is_bodiless};
 use crate::types::Lang;
@@ -78,7 +78,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     calls_into: &[Lang::Kotlin, Lang::Scala],
     call_forms: CallForms {
         members_bare: true,
-        bases: &["superclass", "super_interfaces"],
+        bases: Bases::Typed(&["superclass", "super_interfaces"]),
         type_mark: Some("new"),
         ..CallForms::PLAIN
     },

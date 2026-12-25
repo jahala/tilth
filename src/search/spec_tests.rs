@@ -119,8 +119,8 @@ impl Tree {
         );
         self.write(
             "tools/ledger.py",
-            "def settle(ledger):\n    total = sum(ledger)\n    print(\"total\", total)\n    \
-             print(\"entries\", len(ledger))\n    print(\"first\", ledger[0])\n    print(\"last\", ledger[-1])\n",
+            "def settle(ledger):\n    total = sum(ledger)\n    logger.debug(total)\n    \
+             logger.debug(len(ledger))\n    logger.debug(ledger[0])\n    logger.debug(ledger[-1])\n",
         );
         let jobs = lines(17, |k| {
             format!("\n\ndef job_{k:02}():\n    return submit({k})\n")
@@ -857,7 +857,7 @@ fn placed_queries() -> impl Iterator<Item = Query> {
             full: true,
             ..Query::new("submit", Kind::Symbol)
         },
-        Query::new("print", Kind::Regex),
+        Query::new("logger", Kind::Regex),
         Query::new("nested", Kind::Symbol),
         Query::new("nested(", Kind::Content),
         Query::new(r"^nested\(", Kind::Regex),
