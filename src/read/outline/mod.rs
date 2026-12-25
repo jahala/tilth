@@ -29,14 +29,14 @@ pub(crate) fn max_lines(capped: bool) -> usize {
 /// without entries, show as a file of unknown type does.
 pub fn generate(path: &Path, file_type: FileType, content: &str, max_lines: usize) -> String {
     match View::of(path, file_type) {
-        View::Code(lang) => match Parsed::new(content.to_owned(), lang) {
-            Some(parsed) => {
+        View::Code(lang) => Parsed::new(content.to_owned(), lang).map_or_else(
+            || EndsView::Other.outline_of_text(content),
+            |parsed| {
                 let outline = tilth_core::Outline::of(&parsed, path);
                 let rows = code::Rows::new(&outline, max_lines).full;
                 rows + &unread_note(&outline)
-            }
-            None => EndsView::Other.outline_of_text(content),
-        },
+            },
+        ),
         View::Markdown => markdown::outline(content, max_lines),
         View::Data(format) => data::Rows::of(content, format).map_or_else(
             || EndsView::Other.outline_of_text(content),
