@@ -17,6 +17,7 @@ mod fingerprint;
 mod imports;
 mod index;
 mod lang;
+mod lines;
 mod manifests;
 mod outline;
 mod parsed;
@@ -42,6 +43,7 @@ pub use imports::{
 pub use index::bloom::BloomFilterCache;
 pub use lang::import_rules::{Binding, Import, ModDecl};
 pub use lang::{detect_file_type, detect_file_type_with_content, is_test_file};
+pub use lines::LineRange;
 pub use outline::{Outline, outline_entries};
 pub use parsed::Parsed;
 pub use search::callers::{CallerMatch, CallerWalk, find_callers_batch};

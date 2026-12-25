@@ -17,7 +17,7 @@ use tilth_core::program::test_readers::set_modified;
 
 use serde_json::{Value, json};
 
-use super::{Services, dispatch_tool};
+use super::calls::{Services, dispatch_tool};
 use crate::config::Config;
 use crate::scope::ServerRoot;
 

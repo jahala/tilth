@@ -5,6 +5,7 @@
 use tree_sitter::{Node, Point};
 
 use crate::lang::treesitter::{DECORATOR_KINDS, PASS_THROUGH_KINDS, WRAPPER_KINDS};
+use crate::lines::{line_of, lines_of};
 use crate::types::OutlineKind;
 
 /// The signature of the entry of `kind` that `node` is. Only functions and
@@ -202,7 +203,7 @@ pub(crate) fn rows<'a>(
     end: Point,
     lines: &'a [&'a str],
 ) -> impl Iterator<Item = &'a str> {
-    let rows = lines.iter().enumerate().take(end.row + 1).skip(start.row);
+    let rows = (start.row..=end.row).filter_map(|row| Some((row, lines.get(row)?)));
     rows.map(move |(row, line)| {
         let from = if row == start.row { start.column } else { 0 };
         let to = if row == end.row {
@@ -236,17 +237,6 @@ fn join_rows<'a>(text: &mut String, rows: impl Iterator<Item = &'a str>) {
     }
 }
 
-/// The last row `node` holds text on. A Rust line comment and a C `#define`
-/// end after their newline, at column 0 of the next row.
-pub(crate) fn last_row(node: Node) -> usize {
-    let end = node.end_position();
-    if end.column == 0 && end.row > node.start_position().row {
-        end.row - 1
-    } else {
-        end.row
-    }
-}
-
 /// The doc comment above `node`: the comment right before it, and the
 /// comments directly above that one, line after line. Line comments (`//`,
 /// `///`, `#`) are one node per line, so a doc written in them is several
@@ -268,7 +258,7 @@ pub(crate) fn doc_comment(node: Node, lines: &[&str]) -> Option<String> {
             .is_some_and(|before| before.trim().is_empty())
     };
     // `above` ends on the line before `below` starts.
-    let touches = |above: Node, below: Node| last_row(above) + 1 == below.start_position().row;
+    let touches = |above: Node, below: Node| lines_of(above).last() + 1 == line_of(below);
     let nearest = node
         .prev_sibling()
         .filter(|p| is_comment(*p) && starts_its_line(*p))?;

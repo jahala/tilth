@@ -12,6 +12,7 @@ use crate::lang::table::spec;
 use crate::lang::treesitter::{
     DECORATOR_KINDS, NodeTextMode, PASS_THROUGH_KINDS, WRAPPER_KINDS, node_text_simple,
 };
+use crate::lines::line_of;
 use crate::parsed::Parsed;
 use crate::types::Lang;
 
@@ -440,7 +441,7 @@ pub fn decorated_definition_line(parsed: &Parsed, line: u32) -> Option<u32> {
                     break;
                 }
             }
-            return next.map(|d| d.start_position().row as u32 + 1);
+            return next.map(line_of);
         }
         node = n.parent();
     }
@@ -631,7 +632,7 @@ pub fn enclosing_definition_at(parsed: &Parsed, line: u32) -> Option<EnclosingSc
 
     let (definition, thing, path) = walk_to_enclosing_definition(node, &lines, lang)?;
     Some(EnclosingScope {
-        line: definition.start_position().row as u32 + 1,
+        line: line_of(definition),
         kind: thing.label(),
         path,
     })

@@ -1,6 +1,5 @@
-use std::ops::RangeInclusive;
-
 use crate::lang::outline_language;
+use crate::lines::LineRange;
 use crate::parser::{tree, unread_sides};
 use crate::types::Lang;
 
@@ -43,7 +42,7 @@ impl Parsed {
     /// left out in place of the one it read, and the lines of those sides.
     /// `None` where it left no side out.
     #[must_use]
-    pub fn unread_sides(&self) -> Option<(Self, Vec<RangeInclusive<u32>>)> {
+    pub fn unread_sides(&self) -> Option<(Self, Vec<LineRange>)> {
         let grammar = outline_language(self.lang)?;
         let (tree, lines) = unread_sides(&grammar, &self.text, &self.tree)?;
         let (text, lang) = (self.text.clone(), self.lang);

@@ -6,6 +6,7 @@ use std::fmt::Write;
 use std::path::{Path, PathBuf};
 
 use grep_regex::RegexMatcher;
+use tilth_core::LineRange;
 use tilth_core::program::callees::{ResolvedCallee, ResolvedCalleeNode};
 use tilth_core::program::shown;
 use tilth_core::program::siblings::ResolvedSibling;
@@ -266,10 +267,7 @@ fn entries(out: &mut String, entries: &[Entry<'_>], facts: &SearchResult) {
                 body,
             } => {
                 let path = rel(&hit.path, &facts.scope);
-                let lines = match hit.range() {
-                    Some((start, end)) => format!("{start}-{end}"),
-                    None => hit.line.to_string(),
-                };
+                let lines = hit.range().map_or_else(|| hit.line.to_string(), ends);
                 let noun = match hit.kind {
                     HitKind::Impl { .. } => "impl",
                     _ => "definition",
@@ -382,16 +380,20 @@ fn body_lines(out: &mut String, body: &Body, hit: &Hit, path: &str, facts: &Sear
 }
 
 /// The pointer to the source of `range` in the file at `path`.
-fn shown_above(path: &str, (start, end): (u32, u32)) -> String {
-    format!("[shown above] {path}:{start}-{end}")
+fn shown_above(path: &str, range: LineRange) -> String {
+    format!("[shown above] {path}:{}", ends(range))
+}
+
+/// The first and last of `lines`, as in `7-8`, and as in `7-7` for one line.
+fn ends(lines: LineRange) -> String {
+    format!("{}-{}", lines.first(), lines.last())
 }
 
 /// `code` as a code block labelled `path:start-end`, each line numbered.
 /// With `call`, the line it names is marked `>` and the others are indented
 /// to match.
 fn fence(out: &mut String, code: &Fence, path: &str, hits: &RegexMatcher, call: Option<u32>) {
-    let (start, end) = code.range;
-    let _ = write!(out, "\n```{path}:{start}-{end}");
+    let _ = write!(out, "\n```{path}:{}", ends(code.range));
     for line in &code.lines {
         let mark = match (call, line) {
             (None, _) => "",
@@ -435,11 +437,10 @@ fn calls(out: &mut String, calls: &Capped<ResolvedCalleeNode>, by_name_only: usi
 fn callee(out: &mut String, lead: &str, callee: &ResolvedCallee, root: &Path) {
     let _ = write!(
         out,
-        "{lead}{}  {}:{}-{}",
+        "{lead}{}  {}:{}",
         callee.name,
         rel(&callee.file, root),
-        callee.start_line,
-        callee.end_line
+        ends(callee.lines)
     );
     if let Some(signature) = &callee.signature {
         let _ = write!(out, "  {signature}");
@@ -459,8 +460,10 @@ fn siblings(out: &mut String, siblings: &Capped<ResolvedSibling>, path: &str) {
     for s in &siblings.rows {
         let _ = write!(
             out,
-            "\n  {}  {path}:{}-{}  {}",
-            s.name, s.start_line, s.end_line, s.signature,
+            "\n  {}  {path}:{}  {}",
+            s.name,
+            ends(s.lines),
+            s.signature,
         );
     }
     if let Some(more) = format::and_more(siblings.found, siblings.rows.len()) {
@@ -471,19 +474,20 @@ fn siblings(out: &mut String, siblings: &Capped<ResolvedSibling>, path: &str) {
 /// Line numbers, comma-separated, a run of three or more as a range and a
 /// repeated one once: `[50, 55, 56, 57, 57, 58, 63]` is `50,55-58,63`.
 fn line_list(lines: &[u32]) -> String {
-    let mut runs: Vec<(u32, u32)> = Vec::new();
+    let mut runs: Vec<LineRange> = Vec::new();
     for &line in lines {
+        let alone = LineRange::one(line);
         match runs.last_mut() {
-            Some((_, end)) if line == *end || line == *end + 1 => *end = line,
-            _ => runs.push((line, line)),
+            Some(run) if line == run.last() || line == run.last() + 1 => *run = run.joined(alone),
+            _ => runs.push(alone),
         }
     }
     let parts: Vec<String> = runs
         .into_iter()
-        .map(|(start, end)| match end - start {
-            0 => format!("{start}"),
-            1 => format!("{start},{end}"),
-            _ => format!("{start}-{end}"),
+        .map(|run| match run.count() {
+            1 => run.first().to_string(),
+            2 => format!("{},{}", run.first(), run.last()),
+            _ => ends(run),
         })
         .collect();
     parts.join(",")
@@ -917,6 +921,12 @@ pub(crate) mod tests {
         assert_eq!(out, "\n\n### a.ts:2-4,9 [4 usages in function host]");
     }
 
+    #[test]
+    fn lines_out_of_order_are_no_run() {
+        assert_eq!(line_list(&[114, 125, 123]), "114,125,123");
+        assert_eq!(line_list(&[241, 235]), "241,235");
+    }
+
     /// The message for `target`, whose `name` has no call site.
     fn no_callers(target: &str, name: &Uncalled, glob: bool) -> String {
         let root = Path::new("/repo");
@@ -982,7 +992,7 @@ pub(crate) mod tests {
         let def = |line: u32, weight: u16, name: &str| {
             let kind = HitKind::Definition {
                 name: name.to_string(),
-                range: Some((line, line)),
+                range: LineRange::new(line, line),
                 weight,
             };
             Hit::new(

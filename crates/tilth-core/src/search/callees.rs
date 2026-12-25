@@ -15,6 +15,7 @@ use crate::lang::outline_language;
 use crate::lang::spec::LangSpec;
 use crate::lang::table::spec;
 use crate::lang::treesitter::compiled_query;
+use crate::lines::{LineRange, line_of};
 use crate::manifests::Manifests;
 use crate::outline::outline_entries;
 use crate::parsed::Parsed;
@@ -28,10 +29,8 @@ pub struct ResolvedCallee {
     pub name: String,
     /// The file that defines it.
     pub file: PathBuf,
-    /// The 1-based line its definition starts on.
-    pub start_line: u32,
-    /// The 1-based line its definition ends on, inclusive.
-    pub end_line: u32,
+    /// The lines of its definition.
+    pub lines: LineRange,
     /// Its outline entry's signature.
     pub signature: Option<String>,
     /// It is called on a value whose type nothing here tells, and is the only
@@ -123,9 +122,9 @@ impl<'t> Call<'t> {
     }
 }
 
-/// The calls on the lines `start..=end` (1-based) of `parsed`, each way of
+/// The calls on the lines of `range` in `parsed`, each way of
 /// writing one once, in the order of the names.
-fn calls(parsed: &Parsed, (start, end): (u32, u32)) -> Vec<Call<'_>> {
+fn calls(parsed: &Parsed, range: LineRange) -> Vec<Call<'_>> {
     let LangSpec {
         callee_query,
         callee_filter,
@@ -144,16 +143,15 @@ fn calls(parsed: &Parsed, (start, end): (u32, u32)) -> Vec<Call<'_>> {
     let text = parsed.text();
     let row = |line: u32| Point::new(line.saturating_sub(1) as usize, 0);
     let mut cursor = QueryCursor::new();
-    cursor.set_point_range(row(start)..row(end + 1));
+    cursor.set_point_range(row(range.first())..row(range.last() + 1));
     let mut matches = cursor.matches(query, parsed.root(), text.as_bytes());
     let mut seen = HashSet::new();
     let mut calls = Vec::new();
     while let Some(found) = matches.next() {
         for capture in found.captures().iter().filter(|c| c.index == callee) {
             let node = capture.node;
-            let line = node.start_position().row as u32 + 1;
             let name = &text[node.byte_range()];
-            if !(start..=end).contains(&line) || is_callee_keyword(name) {
+            if !range.holds(line_of(node)) || is_callee_keyword(name) {
                 continue;
             }
             let way = (name, receiver_of(node, text));
@@ -223,7 +221,7 @@ struct Reach<'r, 't> {
     path: &'r Path,
     source: &'t Parsed,
     text: Vec<&'t str>,
-    lines: (u32, u32),
+    lines: LineRange,
     manifests: &'r Manifests,
     user: &'r User<'t>,
     uses: &'r Uses<'r>,
@@ -290,7 +288,7 @@ impl<'r, 't: 'r> Reach<'r, 't> {
             let entries = outline_entries(&read_code(&file)?);
             Some((
                 at + 1,
-                row(&entries, &file, call.name, &[(line, line)], false),
+                row(&entries, &file, call.name, &[LineRange::one(line)], false),
             ))
         })
     }
@@ -507,11 +505,10 @@ impl<'r, 't: 'r> Reach<'r, 't> {
         let Some(own) = self.holder(call) else {
             return;
         };
-        let line = call.node.start_position().row as u32 + 1;
+        let line = line_of(call.node);
         let mut same = self.user.own().places(call.name).iter();
-        let calls_itself = same.any(|place| {
-            place.held.by() == Some(&own) && (place.lines.0..=place.lines.1).contains(&line)
-        });
+        let calls_itself =
+            same.any(|place| place.held.by() == Some(&own) && place.lines.holds(line));
         let is_named = self.is_named_around(&own) || self.is_named_around("Self");
         if calls_itself || !is_named {
             members.retain(|(.., on)| *on != Some(&own));
@@ -520,8 +517,7 @@ impl<'r, 't: 'r> Reach<'r, 't> {
 
     /// Whether the definition whose calls these are mentions `name`.
     fn is_named_around(&self, name: &str) -> bool {
-        let (start, end) = (self.lines.0 as usize - 1, self.lines.1 as usize);
-        let mut around = self.text[start..end.min(self.text.len())].iter();
+        let mut around = self.lines.of(&self.text).iter();
         around.any(|line| mentions(line.as_bytes(), name))
     }
 
@@ -541,7 +537,7 @@ impl<'r, 't: 'r> Reach<'r, 't> {
     fn holder(&self, call: &Call<'t>) -> Option<String> {
         let owner = self.owners(call).into_iter().next();
         owner.or_else(|| {
-            let line = call.node.start_position().row as u32 + 1;
+            let line = line_of(call.node);
             self.user.own().holder_around(line).map(str::to_owned)
         })
     }
@@ -601,7 +597,7 @@ fn are_of_one_type(members: &[(usize, &Place, Option<&str>)]) -> bool {
 pub fn resolve_callees(
     source_path: &Path,
     source: &Parsed,
-    lines: (u32, u32),
+    lines: LineRange,
     bloom: &BloomFilterCache,
 ) -> Callees {
     let calls = calls(source, lines);
@@ -672,10 +668,10 @@ pub fn resolve_callees(
     }
     let mut rows = rows(&found);
     rows.extend(passed_on);
-    rows.sort_by_key(|(unit, row)| (row.by_name, *unit, row.start_line));
+    rows.sort_by_key(|(unit, row)| (row.by_name, *unit, row.lines.first()));
     let mut seen = HashSet::new();
     let resolved = rows.into_iter().map(|(_, row)| row);
-    let resolved = resolved.filter(|row| seen.insert((row.file.clone(), row.start_line)));
+    let resolved = resolved.filter(|row| seen.insert((row.file.clone(), row.lines.first())));
     let resolved: Vec<ResolvedCallee> = resolved.collect();
     names.retain(|name| !resolved.iter().any(|row| row.name == *name));
     let (unclear, unresolved): (Vec<&str>, Vec<&str>) =
@@ -704,7 +700,7 @@ fn rows(found: &[Found]) -> Vec<(usize, ResolvedCallee)> {
     let rows = found.iter().map(|found| {
         let outline = outlines.entry(found.path);
         let entries = outline.or_insert_with(|| outline_entries(found.parsed));
-        let lines: Vec<(u32, u32)> = found.places.iter().map(|place| place.lines).collect();
+        let lines: Vec<LineRange> = found.places.iter().map(|place| place.lines).collect();
         let row = row(entries, found.path, found.name, &lines, found.by_name);
         (found.unit, row)
     });
@@ -718,7 +714,7 @@ fn row(
     entries: &[OutlineEntry],
     file: &Path,
     name: &str,
-    lines: &[(u32, u32)],
+    lines: &[LineRange],
     by_name: bool,
 ) -> ResolvedCallee {
     fn entry_at<'e>(
@@ -726,9 +722,7 @@ fn row(
         name: &str,
         line: u32,
     ) -> Option<&'e OutlineEntry> {
-        let around = entries
-            .iter()
-            .filter(|e| (e.start_line..=e.end_line).contains(&line));
+        let around = entries.iter().filter(|e| e.lines().holds(line));
         around.into_iter().find_map(|entry| {
             let inner = entry_at(&entry.children, name, line);
             inner.or_else(|| (entry.name == name).then_some(entry))
@@ -738,18 +732,16 @@ fn row(
     lines.sort_unstable();
     let listed: Vec<&OutlineEntry> = lines
         .iter()
-        .filter_map(|(start, _)| entry_at(entries, name, *start))
+        .filter_map(|lines| entry_at(entries, name, lines.first()))
         .collect();
     let entry = listed
         .iter()
         .find(|entry| !entry.bodiless)
         .or_else(|| listed.first());
-    let (start_line, end_line) = entry.map_or(lines[0], |entry| (entry.start_line, entry.end_line));
     ResolvedCallee {
         name: name.to_owned(),
         file: file.to_owned(),
-        start_line,
-        end_line,
+        lines: entry.map_or(lines[0], |entry| entry.lines()),
         signature: entry.and_then(|entry| entry.signature.clone()),
         by_name,
     }
@@ -774,7 +766,7 @@ pub fn resolve_second_hops(
 ) -> Vec<ResolvedCalleeNode> {
     let mut visited: HashSet<(PathBuf, u32)> = first_hop
         .iter()
-        .map(|c| (c.file.clone(), c.start_line))
+        .map(|c| (c.file.clone(), c.lines.first()))
         .collect();
     let mut budget_remaining = budget;
     let mut nodes = Vec::with_capacity(parents.len());
@@ -790,7 +782,7 @@ pub fn resolve_second_hops(
         let children_found = children.len();
         children.truncate(budget_remaining);
         budget_remaining -= children.len();
-        visited.extend(children.iter().map(|c| (c.file.clone(), c.start_line)));
+        visited.extend(children.iter().map(|c| (c.file.clone(), c.lines.first())));
         nodes.push(ResolvedCalleeNode {
             callee: parent,
             children,
@@ -821,14 +813,13 @@ fn resolve_second_hop(
     bloom: &crate::index::bloom::BloomFilterCache,
     visited: &HashSet<(PathBuf, u32)>,
 ) -> Vec<ResolvedCallee> {
-    let lines = (parent.start_line, parent.end_line);
-    let mut resolved = resolve_callees(&parent.file, parsed, lines, bloom).resolved;
+    let mut resolved = resolve_callees(&parent.file, parsed, parent.lines, bloom).resolved;
 
     // Filter: skip self-recursive calls and already-visited callees
     resolved.retain(|c| {
-        let key = (c.file.clone(), c.start_line);
+        let key = (c.file.clone(), c.lines.first());
         // Skip if same definition as parent
-        if c.file == parent.file && c.start_line == parent.start_line {
+        if c.file == parent.file && c.lines.first() == parent.lines.first() {
             return false;
         }
         // Skip if already visited (cycle detection)
@@ -848,9 +839,12 @@ mod tests {
     use crate::types::Lang;
 
     /// The names called on the lines of `range`, or in all of `parsed`.
-    fn extract_callee_names(parsed: &Parsed, range: Option<(u32, u32)>) -> Vec<String> {
+    fn extract_callee_names(parsed: &Parsed, range: Option<LineRange>) -> Vec<String> {
         let last = parsed.lines().len() as u32 + 1;
-        let calls = calls(parsed, range.unwrap_or((1, last)));
+        let calls = calls(
+            parsed,
+            range.unwrap_or_else(|| LineRange::new(1, last).unwrap()),
+        );
         let mut names: Vec<String> = calls.iter().map(|call| call.name.to_owned()).collect();
         names.dedup();
         names
@@ -865,10 +859,10 @@ mod tests {
     /// `name file:line`, with those found by name marked, then how many names
     /// are left out, and the names nothing defines.
     fn callees_of(function: &str, files: &[(&str, &str)]) -> Vec<String> {
-        fn lines_of(function: &str, entries: &[OutlineEntry]) -> Option<(u32, u32)> {
+        fn lines_of(function: &str, entries: &[OutlineEntry]) -> Option<LineRange> {
             entries.iter().find_map(|entry| {
                 if entry.name == function {
-                    Some((entry.start_line, entry.end_line))
+                    Some(entry.lines())
                 } else {
                     lines_of(function, &entry.children)
                 }
@@ -888,7 +882,7 @@ mod tests {
             let file = row.file.strip_prefix(tmp.path()).unwrap();
             let file = file.to_str().unwrap().replace('\\', "/");
             let mark = if row.by_name { " by name" } else { "" };
-            format!("{} {file}:{}{mark}", row.name, row.start_line)
+            format!("{} {file}:{}{mark}", row.name, row.lines.first())
         });
         let left_out = callees.by_name_only;
         let left_out = (left_out > 0).then(|| format!("{left_out} left out"));
@@ -1429,11 +1423,16 @@ function run(s: Store, l: Log) {
 ";
         let ts = parse(ts, Lang::TypeScript);
         let bloom = BloomFilterCache::new();
-        let callees = resolve_callees(Path::new("store.ts"), &ts, (10, 13), &bloom);
+        let callees = resolve_callees(
+            Path::new("store.ts"),
+            &ts,
+            LineRange::new(10, 13).unwrap(),
+            &bloom,
+        );
         let resolved: Vec<(String, u32)> = callees
             .resolved
             .into_iter()
-            .map(|c| (c.name, c.start_line))
+            .map(|c| (c.name, c.lines.first()))
             .collect();
         assert_eq!(
             resolved,
@@ -1557,11 +1556,11 @@ function run(s: Store, l: Log) {
                       \x20 def build(x), do: x\n\
                       end\n";
         assert_eq!(
-            extract_callee_names(&parse(elixir, Lang::Elixir), Some((2, 4))),
+            extract_callee_names(&parse(elixir, Lang::Elixir), LineRange::new(2, 4)),
             ["build", "is_map", "run"]
         );
         assert_eq!(
-            extract_callee_names(&parse(elixir, Lang::Elixir), Some((5, 5))),
+            extract_callee_names(&parse(elixir, Lang::Elixir), LineRange::new(5, 5)),
             Vec::<String>::new()
         );
     }
@@ -1668,7 +1667,12 @@ end
         write("b.txt", "package p\n\nfunc noted() {}\n");
         let parsed = parse(source, Lang::Go);
         let bloom = BloomFilterCache::new();
-        let found = resolve_callees(&tmp.path().join("a.go"), &parsed, (1, 7), &bloom);
+        let found = resolve_callees(
+            &tmp.path().join("a.go"),
+            &parsed,
+            LineRange::new(1, 7).unwrap(),
+            &bloom,
+        );
         let built: Vec<&str> = found.resolved.iter().map(|row| row.name.as_str()).collect();
         assert_eq!(built, ["built"]);
         assert_eq!(found.unresolved, ["noted", "tested"]);
@@ -1772,7 +1776,7 @@ end
 }
 ";
         assert_eq!(
-            extract_callee_names(&parse(scala, Lang::Scala), Some((5, 9))),
+            extract_callee_names(&parse(scala, Lang::Scala), LineRange::new(5, 9)),
             ["List", "map", "subtotal", "tax"]
         );
     }

@@ -12,6 +12,7 @@ use super::answer::{
     Part, Site,
 };
 use super::{ShownBody, print};
+use tilth_core::LineRange;
 
 /// One thing a fit keeps or leaves out.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -217,7 +218,7 @@ fn below(entry: &Entry<'_>) -> Vec<Below> {
             let at = || {
                 (
                     hit.path.clone(),
-                    hit.range().map_or(hit.line, |(start, _)| start),
+                    hit.range().map_or(hit.line, LineRange::first),
                 )
             };
             match body {
@@ -342,8 +343,8 @@ pub(super) fn callers<'a>(mut answer: Callers<'a>, budget: u64) -> Callers<'a> {
 fn below_site(site: &Site) -> Below {
     let at = |start| (site.path.clone(), start);
     match &site.body {
-        Some(CallerBody::Source(fence)) => Below::Source(at(fence.range.0)),
-        Some(CallerBody::Above((start, _))) => Below::Above(at(*start)),
+        Some(CallerBody::Source(fence)) => Below::Source(at(fence.range.first())),
+        Some(CallerBody::Above(range)) => Below::Above(at(range.first())),
         None => Below::Nothing,
     }
 }
@@ -427,7 +428,7 @@ mod tests {
             .map(|i| {
                 let kind = HitKind::Definition {
                     name: "target".to_owned(),
-                    range: Some((1, 41)),
+                    range: LineRange::new(1, 41),
                     weight: 100,
                 };
                 let path = match shapes[i] {
@@ -486,7 +487,7 @@ mod tests {
         let hit = &facts.matches[i];
         let source = |lines: u32| Body::Source {
             fence: Fence {
-                range: (1, 41),
+                range: LineRange::new(1, 41).unwrap(),
                 lines: (1..=lines)
                     .map(|n| FenceLine::Code(n, format!("    let step_{n} = {n};")))
                     .collect(),

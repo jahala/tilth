@@ -43,7 +43,8 @@ const PROGRAM: Order = &[
 
 /// `tilth-core`, from plain data up to the questions asked across files.
 const LIBRARY: Order = &[
-    // They use nothing of the library.
+    // Lines and ranges of them, which the plain data is told in.
+    &["lines"],
     &["types", "canonical", "shown", "conflict", "fingerprint"],
     &["error", "source"],
     // A text and a grammar give a tree.

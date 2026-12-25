@@ -19,12 +19,15 @@ use ends::EndsCollector;
 use outline::FileOutline;
 use tilth_core::program::cache::OutlineCache;
 use tilth_core::program::lang::refine_lang;
+use tilth_core::program::lines::{line_of, lines_between};
 use tilth_core::program::outline::{heading_level, heading_text, parse_markdown};
 use tilth_core::program::source::{
     OpenFile, STREAM_CHUNK, is_binary, read_chunks, strip_bom, strip_bom_bytes,
 };
 use tilth_core::program::{detection, shown};
-use tilth_core::{FileType, Unit, detect_file_type, detect_file_type_with_content, resolve_units};
+use tilth_core::{
+    FileType, LineRange, Unit, detect_file_type, detect_file_type_with_content, resolve_units,
+};
 
 pub(crate) const TOKEN_THRESHOLD: u64 = 6_000;
 /// Minimum compression ratio required to prefer the outline over full content.
@@ -280,7 +283,7 @@ fn answer_batch(
     let mut files = Vec::with_capacity(paths.len());
     for path in paths {
         // The deadline is checked between files, so a single massive file can
-        // still exceed it. The per-request timeout (handle_tool_call) catches
+        // still exceed it. The per-request timeout (mcp::calls) catches
         // that case.
         if deadline.is_some_and(|end| Instant::now() > end) {
             break;
@@ -822,7 +825,6 @@ fn open_file(path: &Path) -> Result<Option<OpenFile>, Error> {
 }
 
 /// Resolve a heading address to a line range in a markdown file.
-/// Returns `(start_line, end_line)` as 1-indexed inclusive range.
 /// Returns `None` if heading not found.
 ///
 /// Walks the `tree-sitter-md` `section` tree: each ATX heading owns a
@@ -832,7 +834,7 @@ fn open_file(path: &Path) -> Result<Option<OpenFile>, Error> {
 /// indented code blocks aren't emitted as `atx_heading` nodes, so the
 /// fence-state tracking the previous hand-rolled scanner needed is now
 /// the parser's responsibility.
-fn resolve_heading(content: &str, heading: &str) -> Option<(usize, usize)> {
+fn resolve_heading(content: &str, heading: &str) -> Option<LineRange> {
     let heading_trimmed = heading.trim_end();
     let query_level = heading_trimmed.chars().take_while(|&c| c == '#').count();
     if query_level == 0 || query_level > 6 {
@@ -864,7 +866,7 @@ fn find_section(
     lines: &[&str],
     target_level: u8,
     target_text: &str,
-) -> Option<(usize, usize)> {
+) -> Option<LineRange> {
     let mut cursor = node.walk();
     for child in node.children(&mut cursor) {
         match child.kind() {
@@ -893,7 +895,7 @@ fn match_section(
     lines: &[&str],
     target_level: u8,
     target_text: &str,
-) -> Option<(usize, usize)> {
+) -> Option<LineRange> {
     let mut cursor = section.walk();
     let heading = section
         .children(&mut cursor)
@@ -904,21 +906,10 @@ fn match_section(
     if heading_text(heading, lines) != target_text {
         return None;
     }
-    let start_line = heading.start_position().row + 1;
-    let end_line = section_end_line(section);
-    Some((start_line, end_line))
-}
-
-/// 1-indexed inclusive last line of a tree-sitter `section` node.
-/// `end_position` is exclusive; col 0 means we landed on the next line's
-/// row, so the section's last line is `end.row` itself.
-fn section_end_line(section: tree_sitter::Node) -> usize {
-    let end = section.end_position();
-    if end.column == 0 {
-        end.row
-    } else {
-        end.row + 1
-    }
+    Some(lines_between(
+        heading.start_position(),
+        section.end_position(),
+    ))
 }
 
 /// Return up to `top_n` markdown headings ranked by edit distance to `query`.
@@ -977,8 +968,8 @@ fn collect_atx_headings(
                     continue;
                 }
                 let dist = edit_distance(q_lower, &h_clean.to_ascii_lowercase());
-                let row = child.start_position().row;
-                let line_text = lines.get(row).copied().unwrap_or("").trim_end().to_string();
+                let line = lines.get(line_of(child) as usize - 1);
+                let line_text = line.copied().unwrap_or("").trim_end().to_string();
                 out.push((dist, line_text));
             }
             "fenced_code_block" | "indented_code_block" | "html_block" => {}
@@ -988,9 +979,8 @@ fn collect_atx_headings(
 }
 
 /// Resolve a single range string (line range like "45-89", line number like
-/// "45", or heading like "## Architecture") to a 1-indexed inclusive
-/// `(start, end)` pair.
-fn resolve_range(content: &str, range: &str) -> Result<(usize, usize), Error> {
+/// "45", or heading like "## Architecture") to its lines.
+fn resolve_range(content: &str, range: &str) -> Result<LineRange, Error> {
     if range.starts_with('#') {
         resolve_heading(content, range).ok_or_else(|| Error::InvalidSection {
             section: range.to_string(),
@@ -1004,7 +994,7 @@ fn resolve_range(content: &str, range: &str) -> Result<(usize, usize), Error> {
 }
 
 /// A line range or line number, or the error that names the accepted forms.
-fn line_range(range: &str) -> Result<(usize, usize), Error> {
+fn line_range(range: &str) -> Result<LineRange, Error> {
     parse_range(range).ok_or_else(|| Error::InvalidSection {
         section: range.to_string(),
         reason: SectionFault::Malformed,
@@ -1013,8 +1003,8 @@ fn line_range(range: &str) -> Result<(usize, usize), Error> {
 
 /// One resolved range and its lines.
 struct Block {
-    start: usize, // 1-indexed inclusive
-    end: usize,   // 1-indexed inclusive (clamped to file length)
+    /// None of them past the end of the file.
+    lines: LineRange,
     text: String,
 }
 
@@ -1052,7 +1042,7 @@ fn collect_blocks(path: &Path, ranges: &[&str]) -> Result<Option<(Vec<Block>, He
         reason = "by design: a section shows the lines asked for, binary or not"
     )]
     let decoded = text.as_deref().map(String::from_utf8_lossy);
-    let resolved: Vec<Result<(usize, usize), Error>> = ranges
+    let resolved: Vec<Result<LineRange, Error>> = ranges
         .iter()
         .map(|range| {
             decoded
@@ -1070,29 +1060,30 @@ fn collect_blocks(path: &Path, ranges: &[&str]) -> Result<Option<(Vec<Block>, He
     }
     .map_err(|e| path_error(path, e))?;
     let (selected, total) = selector.finish();
+    let file_lines = u32::try_from(total).unwrap_or(u32::MAX);
 
     let mut blocks: Vec<Block> = Vec::with_capacity(ranges.len());
     for ((range, resolved), selected) in ranges.iter().zip(resolved).zip(selected) {
-        let (start, end) = resolved?;
-        if start > total {
+        let asked = resolved?;
+        // An end past the last line clamps to it.
+        let last = asked.last().min(file_lines);
+        let Some(lines) = LineRange::new(asked.first(), last) else {
             return Err(Error::InvalidSection {
                 section: (*range).to_string(),
                 reason: SectionFault::PastEnd { lines: total },
             });
-        }
-        // An end past the last line clamps to it.
-        let end = end.min(total);
+        };
         #[expect(
             clippy::disallowed_methods,
             reason = "by design: a section shows the lines asked for, binary or not"
         )]
         let text = String::from_utf8_lossy(&selected).into_owned();
-        blocks.push(Block { start, end, text });
+        blocks.push(Block { lines, text });
     }
     let head = Head {
         path: path.to_path_buf(),
         bytes: file.len(),
-        lines: u32::try_from(total).unwrap_or(u32::MAX),
+        lines: file_lines,
         lossy,
     };
     Ok(Some((blocks, head)))
@@ -1104,9 +1095,9 @@ fn collect_blocks(path: &Path, ranges: &[&str]) -> Result<Option<(Vec<Block>, He
 /// only where one starts or ends: a stretch of lines between two such
 /// points is copied at once to the ranges open over it, or, when none is,
 /// only counted. Past the last requested line the rest of the file is only
-/// counted, so the header can give the file's length. Each range is a
-/// valid `(start, end)` or the error that rejected it; only valid ranges
-/// select, and with none valid feeding stops at once.
+/// counted, so the header can give the file's length. Each range is valid or
+/// the error that rejected it; only valid ranges select, and with none valid
+/// feeding stops at once.
 struct LineSelector {
     /// The valid ranges no line has reached yet, as `(start, end, index)`,
     /// latest start first, so the next to open is the last.
@@ -1123,11 +1114,14 @@ struct LineSelector {
 }
 
 impl LineSelector {
-    fn new(ranges: &[Result<(usize, usize), Error>]) -> Self {
+    fn new(ranges: &[Result<LineRange, Error>]) -> Self {
         let mut waiting: Vec<(usize, usize, usize)> = ranges
             .iter()
             .enumerate()
-            .filter_map(|(index, range)| range.as_ref().ok().map(|&(s, e)| (s, e, index)))
+            .filter_map(|(index, range)| {
+                let range = range.as_ref().ok()?;
+                Some((range.first() as usize, range.last() as usize, index))
+            })
             .collect();
         waiting.sort_unstable_by_key(|&(start, ..)| std::cmp::Reverse(start));
         let last = waiting.iter().map(|&(_, end, _)| end).max().unwrap_or(0);
@@ -1199,16 +1193,15 @@ impl LineSelector {
     }
 }
 
-/// Parse `"45-89"` into `(45, 89)`, and one line number `"45"` into
-/// `(45, 45)`. 1-indexed.
-fn parse_range(s: &str) -> Option<(usize, usize)> {
-    let (a, b) = s.split_once('-').unwrap_or((s, s));
-    let start: usize = a.trim().parse().ok()?;
-    let end: usize = b.trim().parse().ok()?;
-    if start == 0 || end < start {
-        return None;
-    }
-    Some((start, end))
+/// Parse `"45-89"` into the lines 45 to 89, and one line number `"45"` into
+/// that line. A number past any line a file has is taken for the largest.
+fn parse_range(s: &str) -> Option<LineRange> {
+    let line = |number: &str| {
+        let number: usize = number.trim().parse().ok()?;
+        Some(u32::try_from(number).unwrap_or(u32::MAX))
+    };
+    let (first, last) = s.split_once('-').unwrap_or((s, s));
+    LineRange::new(line(first)?, line(last)?)
 }
 
 /// A directory's entries, sorted by name, each as its line shows it.
@@ -1369,7 +1362,7 @@ pub(crate) mod tests {
         let input = "# Title\nSome content\n## Section\nSection content\n";
         let result = resolve_heading(input, "## Section");
 
-        assert_eq!(result, Some((3, 4)));
+        assert_eq!(result, LineRange::new(3, 4));
     }
 
     #[test]
@@ -1395,7 +1388,7 @@ pub(crate) mod tests {
         let result = resolve_heading(input, "## First");
 
         // Should return the first occurrence
-        assert_eq!(result, Some((1, 2)));
+        assert_eq!(result, LineRange::new(1, 2));
     }
 
     #[test]
@@ -1404,7 +1397,7 @@ pub(crate) mod tests {
         let result = resolve_heading(input, "## End");
 
         // Last heading should extend to total_lines (4)
-        assert_eq!(result, Some((3, 4)));
+        assert_eq!(result, LineRange::new(3, 4));
     }
 
     #[test]
@@ -1414,7 +1407,7 @@ pub(crate) mod tests {
 
         // ## A should include ### B, ending when ## C starts (line 5)
         // So range is [1, 4]
-        assert_eq!(result, Some((1, 4)));
+        assert_eq!(result, LineRange::new(1, 4));
     }
 
     #[test]
@@ -1680,8 +1673,8 @@ pub(crate) mod tests {
     /// `InvalidSection`, which names the argument.
     #[test]
     fn a_section_of_one_number_is_that_line() {
-        assert_eq!(parse_range("3"), Some((3, 3)));
-        assert_eq!(parse_range(" 3 "), Some((3, 3)));
+        assert_eq!(parse_range("3"), LineRange::new(3, 3));
+        assert_eq!(parse_range(" 3 "), LineRange::new(3, 3));
         assert_eq!(parse_range("0"), None);
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("a.rs");
@@ -2080,11 +2073,12 @@ pub(crate) mod tests {
         assert!(header_of(&out).contains(" (lines 5-8 of 11, ~"), "{out}");
     }
 
+    fn lines(first: u32, last: u32) -> LineRange {
+        LineRange::new(first, last).unwrap()
+    }
+
     /// Run a [`LineSelector`] over `reader` the way `collect_blocks` streams.
-    fn select(
-        reader: impl Read,
-        ranges: &[Result<(usize, usize), Error>],
-    ) -> (Vec<Vec<u8>>, usize) {
+    fn select(reader: impl Read, ranges: &[Result<LineRange, Error>]) -> (Vec<Vec<u8>>, usize) {
         let mut selector = LineSelector::new(ranges);
         let mut buf = vec![0u8; STREAM_CHUNK];
         read_chunks(reader, &mut buf, |chunk| selector.feed(chunk)).unwrap();
@@ -2099,10 +2093,10 @@ pub(crate) mod tests {
     fn a_range_read_counts_the_lines_after_the_last_requested_line() {
         use tilth_core::program::test_readers::OneByte;
         let text = b"a\nb\nc\nd\ne";
-        let (selected, total) = select(&text[..], &[Ok((2, 3))]);
+        let (selected, total) = select(&text[..], &[Ok(lines(2, 3))]);
         assert_eq!(selected[0], b"b\nc\n");
         assert_eq!(total, 5);
-        assert_eq!(select(OneByte(text), &[Ok((2, 3))]), (selected, total));
+        assert_eq!(select(OneByte(text), &[Ok(lines(2, 3))]), (selected, total));
     }
 
     /// With no valid range, the read fails on the first invalid one, so
@@ -2127,7 +2121,7 @@ pub(crate) mod tests {
     fn a_range_read_is_the_same_one_byte_at_a_time() {
         use tilth_core::program::test_readers::OneByte;
         let text = b"one\ntwo\n\nfour\nfive";
-        let ranges = [Ok((2, 4)), Ok((5, 9)), Ok((1, 1))];
+        let ranges = [Ok(lines(2, 4)), Ok(lines(5, 9)), Ok(lines(1, 1))];
         let mut whole = LineSelector::new(&ranges);
         let _ = whole.feed(text);
         let (whole, whole_total) = whole.finish();
@@ -2140,15 +2134,15 @@ pub(crate) mod tests {
         assert_eq!(split[2], b"one\n");
     }
 
-    /// The spec for [`LineSelector`]: lines `start..=end` of `text`, sliced
+    /// The spec for [`LineSelector`]: the lines `range` of `text`, sliced
     /// by line offsets the way the mapped read did.
-    fn sliced(text: &[u8], start: usize, end: usize) -> Vec<u8> {
+    fn sliced(text: &[u8], range: LineRange) -> Vec<u8> {
         let mut offsets = vec![0];
         offsets.extend(memchr::memchr_iter(b'\n', text).map(|at| at + 1));
         let total = count_lines(text) as usize;
-        let end = end.min(total);
+        let end = total.min(range.last() as usize);
         let to = offsets.get(end).copied().unwrap_or(text.len());
-        text[offsets[start - 1]..to].to_vec()
+        text[offsets[range.first() as usize - 1]..to].to_vec()
     }
 
     /// Ranges in any order, overlapping, repeated, one line long, running
@@ -2167,9 +2161,9 @@ pub(crate) mod tests {
             (4, 7),
             (10, 10),
             (3, 8),
-        ];
-        let wrapped: Vec<Result<(usize, usize), Error>> =
-            ranges.iter().map(|&range| Ok(range)).collect();
+        ]
+        .map(|(first, last)| lines(first, last));
+        let wrapped = ranges.map(Ok);
         for piece in [1, 2, 3, 7, text.len()] {
             let mut selector = LineSelector::new(&wrapped);
             for chunk in text.chunks(piece) {
@@ -2179,12 +2173,8 @@ pub(crate) mod tests {
             }
             let (selected, count) = selector.finish();
             assert_eq!(count, total, "piece {piece}");
-            for (&(start, end), got) in ranges.iter().zip(&selected) {
-                assert_eq!(
-                    got,
-                    &sliced(text, start, end),
-                    "{start}-{end}, piece {piece}"
-                );
+            for (range, got) in ranges.into_iter().zip(&selected) {
+                assert_eq!(got, &sliced(text, range), "{range:?}, piece {piece}");
             }
         }
     }
@@ -2202,8 +2192,12 @@ pub(crate) mod tests {
         }
         std::fs::write(&path, &text).unwrap();
         let out = read_ranges(&path, &["1-18446744073709551615", "5-6"], false).unwrap();
-        let header =
-            format::section_header(&path, (text.len() + 14) as u64, &[(1, 20), (5, 6)], 20);
+        let header = format::section_header(
+            &path,
+            (text.len() + 14) as u64,
+            &[lines(1, 20), lines(5, 6)],
+            20,
+        );
         let expected = format!(
             "{header}\n\n─── lines 1-20 ───\n{}\n\n─── lines 5-6 ───\n{}",
             format::number_lines(&text, 1),
@@ -2797,10 +2791,10 @@ pub(crate) mod tests {
     /// A Go file shaped like gin's `context.go`, and where its entries are.
     struct GoFile {
         src: String,
-        /// The line range of its struct.
-        context: (usize, usize),
-        /// Each method's name and line range.
-        methods: Vec<(String, usize, usize)>,
+        /// The lines of its struct.
+        context: LineRange,
+        /// Each method's name and lines.
+        methods: Vec<(String, LineRange)>,
     }
 
     /// A [`GoFile`]: a struct, then `methods` methods on it, each with a doc
@@ -2817,7 +2811,7 @@ pub(crate) mod tests {
                 "\n// {name} returns the value bound to key, or the default when the key holds nothing."
             )
             .unwrap();
-            let start = src.lines().count() + 1;
+            let start = count_lines(src.as_bytes()) + 1;
             writeln!(
                 src,
                 "func (c *Context) {name}(key string, defaultValue any, options ...RequestOption) (value any, found bool) {{"
@@ -2825,11 +2819,11 @@ pub(crate) mod tests {
             .unwrap();
             src.push_str(&"\tvalue, found = c.Keys[key]\n".repeat(6));
             src.push_str("\treturn\n}\n");
-            ranges.push((name, start, src.lines().count()));
+            ranges.push((name, lines(start, count_lines(src.as_bytes()))));
         }
         GoFile {
             src,
-            context: (3, 6),
+            context: lines(3, 6),
             methods: ranges,
         }
     }
@@ -2860,8 +2854,8 @@ pub(crate) mod tests {
                 body.len(),
                 src.len()
             );
-            for (method, start, end) in &methods {
-                let range = format!("[{start}-{end}]");
+            for (method, range) in &methods {
+                let range = format!("[{}]", format::span(*range));
                 assert!(
                     body.lines().any(|line| line.starts_with(&range)
                         && (line.ends_with(&format!(" {method}"))
@@ -2880,7 +2874,7 @@ pub(crate) mod tests {
     fn an_outline_ends_with_the_call_that_reads_its_lines() {
         let GoFile {
             src,
-            context: (struct_start, struct_end),
+            context,
             methods,
         } = go_methods(80);
         let dir = tempfile::tempdir().unwrap();
@@ -2893,9 +2887,8 @@ pub(crate) mod tests {
             &OutlineCache::new(),
         )
         .unwrap();
-        let (_, start, end) = &methods[0];
-        let first = format!("\"{struct_start}-{struct_end}\"");
-        let second = format!("\"{start}-{end}\"");
+        let first = format!("\"{}\"", format::span(context));
+        let second = format!("\"{}\"", format::span(methods[0].1));
         let last = out.lines().last().unwrap();
         assert!(
             last.ends_with(&format!(

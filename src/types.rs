@@ -1,7 +1,8 @@
-use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::SystemTime;
+
+use tilth_core::LineRange;
 
 /// What the output contains — shown in the header bracket.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -51,7 +52,7 @@ pub struct Hit {
     pub kind: HitKind,
 }
 
-/// What a hit's line is to the query. Ranges are 1-indexed and inclusive.
+/// What a hit's line is to the query.
 #[derive(Debug, Clone)]
 pub enum HitKind {
     Usage,
@@ -59,7 +60,7 @@ pub enum HitKind {
     /// a file with no grammar.
     Definition {
         name: String,
-        range: Option<(u32, u32)>,
+        range: Option<LineRange>,
         weight: u16,
     },
     /// `impl Trait for T` or `class C implements I`, found by the trait:
@@ -67,12 +68,12 @@ pub enum HitKind {
     Impl {
         label: String,
         target: String,
-        range: (u32, u32),
+        range: LineRange,
     },
     /// A Markdown heading that names the query, and its section's lines.
     Heading {
         name: String,
-        section: (u32, u32),
+        section: LineRange,
     },
 }
 
@@ -115,7 +116,7 @@ impl Hit {
     }
 
     /// The lines a definition spans: its node, or a heading's section.
-    pub fn range(&self) -> Option<(u32, u32)> {
+    pub fn range(&self) -> Option<LineRange> {
         match self.kind {
             HitKind::Usage => None,
             HitKind::Definition { range, .. } => range,
@@ -164,7 +165,7 @@ pub enum Skip {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UnreadSide {
     pub path: PathBuf,
-    pub lines: RangeInclusive<u32>,
+    pub lines: LineRange,
     pub defines: String,
 }
 

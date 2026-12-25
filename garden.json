@@ -2,7 +2,7 @@
   "name": "tilth",
   "summary": "Answers questions about code from its syntax tree: where a symbol is defined, who calls it, what depends on a file, what changed by function.",
   "kind": ["capability", "channel"],
-  "version": "0.17.0",
+  "version": "0.18.0",
   "install": {
     "cargo": "tilth",
     "npm": "tilth"

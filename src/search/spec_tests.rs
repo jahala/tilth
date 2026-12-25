@@ -9,7 +9,7 @@ use std::sync::OnceLock;
 use tilth_core::program::cache::OutlineCache;
 use tilth_core::program::scope::enclosing_definition_at;
 use tilth_core::program::{canonical, shown};
-use tilth_core::{Walk, WalkConfig};
+use tilth_core::{LineRange, Walk, WalkConfig};
 
 use crate::budget::DEFAULT_BUDGET;
 use crate::config::Config;
@@ -290,7 +290,7 @@ impl Entry<'_> {
         if self.lines.len() == self.hits {
             return self.lines.iter().map(ToString::to_string).collect();
         }
-        runs.flat_map(|(from, to)| from..=to)
+        runs.flat_map(LineRange::numbers)
             .map(|n| n.to_string())
             .collect()
     }
@@ -522,16 +522,15 @@ fn left_out(line: &str) -> Option<[usize; 4]> {
     Some(counts)
 }
 
-/// The first and last line of `a-b` or `a`.
-fn span_of(run: &str) -> Option<(u32, u32)> {
+/// The lines of `a-b` or `a`.
+fn span_of(run: &str) -> Option<LineRange> {
     let (start, end) = run.split_once('-').unwrap_or((run, run));
-    Some((start.parse().ok()?, end.parse().ok()?))
+    LineRange::new(start.parse().ok()?, end.parse().ok()?)
 }
 
 /// How many lines `a-b` or `a` spans.
 fn span_len(run: &str) -> Option<usize> {
-    let (start, end) = span_of(run)?;
-    Some(end.checked_sub(start)? as usize + 1)
+    Some(span_of(run)?.count() as usize)
 }
 
 /// `[shown above] path:12-40 text`: the range it points up at.
@@ -542,18 +541,17 @@ fn shown_above(line: &str) -> Option<&str> {
 /// Whether a fence labelled `path:a-b` holds `path:c-d`.
 fn covers(fence: &str, target: &str) -> bool {
     match (span(fence), span(target)) {
-        (Some((path, start, end)), Some((at, from, to))) => {
-            path == at && start <= from && to <= end
-        }
+        (Some((path, shown)), Some((at, wanted))) => path == at && shown.holds_all(wanted),
         _ => false,
     }
 }
 
-/// `path:a-b` as its path and its first and last line.
-fn span(at: &str) -> Option<(&str, u32, u32)> {
+/// `path:a-b` as its path and its lines.
+fn span(at: &str) -> Option<(&str, LineRange)> {
     let (path, lines) = at.rsplit_once(':')?;
     let (start, end) = lines.split_once('-')?;
-    Some((path, start.parse().ok()?, end.parse().ok()?))
+    let lines = LineRange::new(start.parse().ok()?, end.parse().ok()?)?;
+    Some((path, lines))
 }
 
 /// P1: the answer fits its budget, or it is its floor: each part's header
@@ -719,11 +717,11 @@ fn p7_lists(answer: &str) -> Vec<String> {
         if heading.starts_with(EVERY) {
             let listed: Vec<_> = rows.iter().flat_map(|row| places(row)).collect();
             for entry in &part.entries {
-                for (from, to) in entry.lines.iter().filter_map(|run| span_of(run)) {
-                    if !listed
-                        .iter()
-                        .any(|&(path, start, end)| path == entry.path && start <= to && from <= end)
-                    {
+                for run in entry.lines.iter().filter_map(|run| span_of(run)) {
+                    if !listed.iter().any(|&(path, listed)| {
+                        path == entry.path && run.numbers().any(|line| listed.holds(line))
+                    }) {
+                        let from = run.first();
                         found.push(format!("{}:{from} is shown, not listed", entry.path));
                     }
                 }
@@ -742,7 +740,7 @@ const EVERY: &str = "## Every location";
 /// hits, no two of them on one line.
 fn heading_is_true(heading: &str, rows: &[&str], total: usize) -> bool {
     let lines = rows.iter().flat_map(|row| places(row));
-    let lines: u32 = lines.map(|(_, start, end)| end + 1 - start).sum();
+    let lines: u32 = lines.map(|(_, run)| run.count()).sum();
     let counts: Vec<usize> = rows.iter().filter_map(|row| count(row)).collect();
     let all_count = counts.len() == rows.len();
     if let Some((_, first)) = heading.split_once("irst ") {
@@ -757,12 +755,12 @@ fn heading_is_true(heading: &str, rows: &[&str], total: usize) -> bool {
 }
 
 /// A list row `path:12,40-42` as its path and each run of lines.
-fn places(row: &str) -> Vec<(&str, u32, u32)> {
+fn places(row: &str) -> Vec<(&str, LineRange)> {
     let Some((path, lines)) = row.rsplit_once(':') else {
         return Vec::new();
     };
     let runs = lines.split(',').filter_map(span_of);
-    runs.map(|(start, end)| (path, start, end)).collect()
+    runs.map(|run| (path, run)).collect()
 }
 
 /// A list row `path (37)`: how many hits the file has.
@@ -789,19 +787,20 @@ fn p8_matched_lines(query: Query, answer: &str, scope: &Path) -> Vec<String> {
         let defines = ["[definition", "[impl"]
             .iter()
             .any(|kind| entry.label.starts_with(kind));
-        for (from, to) in entry.lines.iter().filter_map(|run| span_of(run)) {
+        for run in entry.lines.iter().filter_map(|run| span_of(run)) {
             let shows = |n: u32| entry.source.iter().any(|(at, _)| *at == n);
             let names = |line: &str| {
                 let mut words = query.text.split([',', ':']).filter(|w| !w.is_empty());
                 words.any(|word| line.contains(word))
             };
             let held = if defines {
-                (from..=to).any(|n| shows(n) && names(file[n as usize - 1]))
+                run.numbers()
+                    .any(|n| shows(n) && names(file[n as usize - 1]))
             } else {
-                (from..=to).all(shows)
+                run.numbers().all(shows)
             };
             if !held {
-                found.push(format!("{}:{from}-{to} has no line", entry.path));
+                found.push(format!("{}:{run:?} has no line", entry.path));
             }
         }
     };
@@ -828,7 +827,7 @@ fn p9_labels(answer: &str, scope: &Path) -> Vec<String> {
         let runs = entry.lines.iter().filter_map(|run| span_of(run));
         let parsed = enrich::parsed(&scope.join(entry.path), &cache);
         let scopes: Vec<_> = runs
-            .flat_map(|(from, to)| from..=to)
+            .flat_map(LineRange::numbers)
             .map(|n| enclosing_definition_at(parsed.as_ref()?, n))
             .collect();
         for around in &scopes {

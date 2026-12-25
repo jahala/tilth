@@ -62,6 +62,12 @@ crates/tilth-core/src/
 │                    it and it prints as a path Windows takes back.
 │                    normalize_path collapses `.` and `..` by the text
 │                    alone
+├── lines.rs         LineRange: the lines from a first to a last, from 1,
+│                    both included. line_of, lines_of and lines_between
+│                    make one of a node or two points, and lines_through
+│                    one that takes in the line a definition ends on;
+│                    no other file turns a row into a line
+│                    (tests/structure/lines.rs)
 ├── parser.rs        The one parser: a text and a grammar give a tree,
 │                    bounded by the work it does and the levels of its
 │                    tree (clippy.toml forbids tree_sitter::Parser::new
@@ -173,7 +179,14 @@ src/
 │                    flags, then passed down; env_var, the one read of
 │                    the environment
 ├── mcp/             MCP server
-│   ├── mod.rs           JSON-RPC stdio loop, roots, tool dispatch
+│   ├── mod.rs           run(): the loop over stdin; the instructions
+│   ├── message.rs       Request, Response: what goes over the wire
+│   ├── connection.rs    Connection: one client's session, message by
+│   │                    message
+│   ├── roots.rs         The project root a client names, and the one of a
+│   │                    server without
+│   ├── calls.rs         One tool call: its time limit, dispatch_tool, and
+│   │                    the Services every call shares
 │   └── tools/           One tool_* per tool; the schemas
 │                        (definitions.rs); argument reading (args.rs);
 │                        unknown argument names (unknown.rs)
@@ -318,18 +331,19 @@ mind and nothing else. What two tools share goes below both: wording to
 
 The library's is `LIBRARY`, from the bottom up:
 
-1. `types`, `canonical`, `shown`, `conflict`: plain data, and rules about a
+1. `lines`: a range of lines, and the step from a tree's rows to lines.
+2. `types`, `canonical`, `shown`, `conflict`: plain data, and rules about a
    path or a text.
-2. `error`, `source`: what fails, and how a file is read.
-3. `parser`: a grammar and a text give a tree. It knows no language.
-4. `manifests`: what a project's manifests say, which import rules read.
-5. `lang`: what is true of each language, and the table that finds it.
-6. `parsed`: a text with its language and its tree.
-7. `test_structure`, `imports`, `index`: one question each about one file.
-8. `outline`: the entries, the imports and the tests of a file together.
-9. `cache`: the parses and outlines kept between questions.
-10. `search`: the questions asked across files.
-11. `program`: the list of what the binary uses beyond the API.
+3. `error`, `source`: what fails, and how a file is read.
+4. `parser`: a grammar and a text give a tree. It knows no language.
+5. `manifests`: what a project's manifests say, which import rules read.
+6. `lang`: what is true of each language, and the table that finds it.
+7. `parsed`: a text with its language and its tree.
+8. `test_structure`, `imports`, `index`: one question each about one file.
+9. `outline`: the entries, the imports and the tests of a file together.
+10. `cache`: the parses and outlines kept between questions.
+11. `search`: the questions asked across files.
+12. `program`: the list of what the binary uses beyond the API.
 
 Two of its folders have an order of their own. In `lang` (`LANG`) the shared
 pieces come first, then `spec`, which is made of them, then the languages,
@@ -448,7 +462,7 @@ Invoked as `tilth --mcp` (or `tilth --mcp --edit` for edit mode). The
 binary becomes a JSON-RPC server speaking newline-delimited messages
 over stdio. The body is a hand-rolled loop, not a framework.
 
-Startup (`mcp::run`) resolves a project root in priority order:
+Startup (`Connection::new`) resolves a project root in priority order:
 explicit `--scope` argument > MCP `roots/list` response > nearest
 `package_root(cwd)` > `cwd`. The root is a value in `Services`: a call
 with no `root` argument resolves its relative paths against it, and one
@@ -498,11 +512,9 @@ levels down and at most 10,000 entries, so it never names a directory a
 search would skip.
 
 The request loop in `mcp::run` takes each line from a thread that reads
-stdin, and a `Connection` parses it as JSON and acts on it. The connection
-answers `initialize` and `tools/call` itself, since only it knows whether
-the root is settled, and hands the rest to `handle_request`, which
-recognises `tools/list` and `ping`; anything else returns a JSON-RPC
-`method not found` error. The two methods worth describing in detail:
+stdin, and a `Connection` parses it as JSON and acts on it. It answers
+`initialize`, `tools/call`, `tools/list` and `ping`; anything else returns a
+JSON-RPC `method not found` error. The methods worth describing in detail:
 
 - `initialize` — emits `protocolVersion`, capabilities, `serverInfo`,
   and an `instructions` string. The instructions are the
@@ -524,8 +536,10 @@ recognises `tools/list` and `ping`; anything else returns a JSON-RPC
   answer the host is to show whole (`anthropic/maxResultSizeChars` in its
   `_meta`): without it Claude Code replaces an answer of over 50,000
   characters by a short preview, where the default budget allows 96,000
-  bytes (#537). `tools/call` is the workhorse and goes through
-  `handle_tool_call`.
+  bytes (#537).
+- `tools/call` — the workhorse. `Connection::answer_call` runs it through
+  `calls::call` and opens the result with what changed its root, if
+  anything did.
 
 Tool dispatch is routed by name through `dispatch_tool` to
 `tool_read` / `tool_search` / `tool_list` / `tool_deps` / `tool_grok` /
@@ -2418,7 +2432,7 @@ Concrete "if you wanted to change X, edit Y":
   `classify::classify` (place by precedence) → its arm in
   `search::answer` → handler in `search/`.
 - **Add a new MCP tool.** Schema in `mcp/tools/definitions.rs`
-  (`tool_definitions(edit_mode)`) → dispatch arm in `mcp::dispatch_tool`
+  (`tool_definitions(edit_mode)`) → dispatch arm in `mcp::calls::dispatch_tool`
   → `tool_*` function in its own file under `mcp/tools/`, which reads its
   arguments into a `Request` through `tools/args.rs` → a row in the
   `requests()` table of the schema test. If the tool needs cross-call state, take it from

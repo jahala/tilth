@@ -8,7 +8,7 @@
 
 use libfuzzer_sys::fuzz_target;
 use std::path::Path;
-use tilth::__fuzz::strip_noise;
+use tilth::__fuzz::{LineRange, strip_noise};
 
 const PATHS: &[&str] = &[
     "a.rs", "a.py", "a.go", "a.js", "a.ts", "a.txt", // falls through to None lang
@@ -24,8 +24,8 @@ fuzz_target!(|data: &[u8]| {
     }
     for p in PATHS {
         // Exercise a few representative def_range shapes.
-        let _ = strip_noise(content, Path::new(p), Some((1, line_count)));
-        let _ = strip_noise(content, Path::new(p), Some((1, line_count.min(5))));
+        let _ = strip_noise(content, Path::new(p), LineRange::new(1, line_count));
+        let _ = strip_noise(content, Path::new(p), LineRange::new(1, line_count.min(5)));
         let _ = strip_noise(content, Path::new(p), None);
     }
 });

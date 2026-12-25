@@ -130,8 +130,8 @@ pub(super) mod tests {
     use crate::types::estimate_tokens;
     use tilth_core::program::callees::ResolvedCallee;
     use tilth_core::{
-        BloomFilterCache, Caller, CallerMatch, OutlineKind, SymbolPath, Walk, WalkConfig,
-        find_callers_batch,
+        BloomFilterCache, Caller, CallerMatch, LineRange, OutlineKind, SymbolPath, Walk,
+        WalkConfig, find_callers_batch,
     };
 
     /// The answer for `f`, a function nothing is known of but its lines.
@@ -140,15 +140,14 @@ pub(super) mod tests {
             target: ResolvedTarget {
                 name: "f".into(),
                 path: PathBuf::from("/r/a.rs"),
-                start_line: 1,
-                end_line: 90,
+                lines: LineRange::new(1, 90).unwrap(),
                 kind: OutlineKind::Function,
                 signature: None,
                 doc: None,
                 other_def_count: 0,
                 unread_sides: Vec::new(),
             },
-            body: Body::slice("", 1, 1, 0),
+            body: Body::slice("", LineRange::one(1), 0),
             callees_internal: Vec::new(),
             callees_external: Vec::new(),
             callees_by_name_only: 0,
@@ -202,6 +201,7 @@ pub(super) mod tests {
         let file = |i: usize, files: usize| PathBuf::from(format!("/r/{}.rs", i % files));
         let named = |name: String| Caller::Definition(SymbolPath { owner: None, name });
         let line = |i: usize| u32::try_from(i + 1).unwrap();
+        let lines = |i: usize| LineRange::one(line(i));
         let body = |held: usize| {
             let lines: Vec<String> = (0..held + capped)
                 .map(|i| {
@@ -213,13 +213,13 @@ pub(super) mod tests {
                 })
                 .chain(["}".to_owned()])
                 .collect();
-            Body::slice(&lines.join("\n"), 1, 1000, held + 1)
+            let whole = LineRange::new(1, 1000).unwrap();
+            Body::slice(&lines.join("\n"), whole, held + 1)
         };
         let callee = |i: usize| ResolvedCallee {
             name: format!("callee{i}"),
             file: file(i, 2),
-            start_line: line(i),
-            end_line: line(i),
+            lines: lines(i),
             signature: None,
             by_name: false,
         };
@@ -245,8 +245,7 @@ pub(super) mod tests {
         answer.siblings = (0..10)
             .map(|i| SiblingEntry {
                 name: format!("sibling{i}"),
-                start_line: line(i),
-                end_line: line(i),
+                lines: lines(i),
                 label: "fn".into(),
             })
             .collect();
@@ -423,12 +422,11 @@ pub(super) mod tests {
     fn a_body_that_fits_beside_the_floor_prints_whole() {
         let mut answer = bare();
         let lines: Vec<String> = (0..30).map(|i| format!("let v{i} = {i};")).collect();
-        answer.body = Body::slice(&lines.join("\n"), 1, 30, 60);
+        answer.body = Body::slice(&lines.join("\n"), LineRange::new(1, 30).unwrap(), 60);
         answer.siblings = (0..30)
             .map(|i| SiblingEntry {
                 name: format!("sibling{i}"),
-                start_line: 1,
-                end_line: 1,
+                lines: LineRange::one(1),
                 label: "fn sibling(a: usize, b: usize)".into(),
             })
             .collect();
