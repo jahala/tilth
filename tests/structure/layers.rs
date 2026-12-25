@@ -21,7 +21,7 @@ const ROOT: &str = "the root";
 /// of tools its uses allow.
 const PROGRAM: Order = &[
     // They use nothing of the program.
-    &["exit", "types", "diag", "util", "config", "strip"],
+    &["exit", "types", "diag", "util", "config", "strip", "anchor"],
     // Each has an error, which gives its exit code.
     &["git", "scope"],
     &["timeout", "format"],

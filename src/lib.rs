@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+pub(crate) mod anchor;
 pub(crate) mod blast;
 pub(crate) mod classify;
 pub mod config;
@@ -35,6 +36,7 @@ pub mod __fuzz {
     use std::sync::Arc;
     use std::time::Duration;
 
+    use crate::anchor::Anchor;
     use crate::fit::DEFAULT_BUDGET;
     use crate::timeout::{ThreadTracker, TimeLimit};
     use crate::write::edit::Edit;
@@ -79,16 +81,14 @@ pub mod __fuzz {
     ) -> Result<(), String> {
         let anchor = |line: usize| {
             let shown = text.lines().nth(line.checked_sub(1)?)?;
-            Some(crate::format::line_hash(shown.as_bytes()))
+            Some(Anchor::of(line, shown))
         };
-        let (Some(start_hash), Some(end_hash)) = (anchor(start), anchor(end)) else {
+        let (Some(start), Some(end)) = (anchor(start), anchor(end)) else {
             return Err(format!("lines {start}-{end} are not all lines of the text"));
         };
         let edit = Edit {
-            start_line: start,
-            start_hash,
-            end_line: end,
-            end_hash,
+            start,
+            end,
             content: content.to_owned(),
         };
         let entry = Entry {

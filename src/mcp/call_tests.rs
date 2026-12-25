@@ -88,12 +88,12 @@ fn a_hash_edit_past_the_time_limit_lands_without_its_blast_radius() {
             "fn user() {\n    target(1);\n}\n",
         )
         .unwrap();
-        let hash = crate::format::line_hash(b"pub fn target(x: u32) -> u32 {");
+        let anchor = crate::anchor::Anchor::of(1, "pub fn target(x: u32) -> u32 {");
         let edit = json!({
             "files": [{
                 "path": "lib.rs",
                 "edits": [{
-                    "start": format!("1:{hash:03x}"),
+                    "start": anchor.to_string(),
                     "content": "pub fn target(x: u64) -> u64 {",
                 }],
             }],

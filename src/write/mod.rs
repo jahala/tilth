@@ -14,6 +14,7 @@ use std::sync::Arc;
 use tilth_core::program::shown;
 use tilth_core::{BloomFilterCache, WalkConfig};
 
+use crate::anchor::{Anchor, LineHash};
 use crate::error::Error;
 
 use self::edit::{Edit, FileEdits};
@@ -273,9 +274,8 @@ enum Mismatch {
         end: usize,
     },
     Stale {
-        line: usize,
-        expected: u16,
-        got: u16,
+        expected: Anchor,
+        got: LineHash,
         /// The lines around it as they are now.
         near: Lines,
     },

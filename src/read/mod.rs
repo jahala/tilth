@@ -1234,6 +1234,7 @@ fn list_directory(path: &Path) -> Result<Vec<String>, Error> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::anchor::{Anchor, anchored};
     use print::empty_view;
     use std::fmt::Write as _;
     use tilth_core::Lang;
@@ -2448,7 +2449,7 @@ pub(crate) mod tests {
 
             let out = read_whole(&path, View::Auto { anchors: true }, None, &cache).unwrap();
             let numbered = if warning.is_empty() {
-                format::hashlines(&content, 1)
+                anchored(content.lines(), 1)
             } else {
                 content.clone()
             };
@@ -2630,8 +2631,8 @@ pub(crate) mod tests {
             &cache,
         )
         .unwrap();
-        let hash = format::line_hash("\u{feff}import os".as_bytes());
-        assert!(out.contains(&format!("1:{hash:03x}|")), "{out}");
+        let anchor = Anchor::of(1, "\u{feff}import os");
+        assert!(out.contains(&format!("{anchor}|")), "{out}");
     }
 
     /// A file under the outline threshold but over the budget was read in
