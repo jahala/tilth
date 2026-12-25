@@ -47,7 +47,7 @@ pub(super) fn answer_ranges(
     } else {
         None
     };
-    let resolved = resolve(ranges, text.as_deref());
+    let resolved = resolve(ranges, text.as_deref().unwrap_or_default());
     let mut selector = LineSelector::new(&resolved);
     let lossy = match &text {
         Some(text) => stream(text, io::empty(), |chunk| selector.feed(chunk)),
@@ -68,20 +68,20 @@ pub(super) fn answer_ranges(
     Ok(answered(path, file.len(), total, body).decoded(lossy))
 }
 
-/// The lines each of `ranges` names, a heading by `text`, the whole file.
-fn resolve(ranges: &[&str], text: Option<&[u8]>) -> Vec<Result<LineRange, Error>> {
+/// The lines each of `ranges` names. `text` is the whole file, which only a
+/// heading needs.
+fn resolve(ranges: &[&str], text: &[u8]) -> Vec<Result<LineRange, Error>> {
     // Headings are found in the lossy text, as an outline reads them. A
     // byte that is not UTF-8 is no line break, so its lines are the file's.
     #[expect(
         clippy::disallowed_methods,
         reason = "by design: a section shows the lines asked for, binary or not"
     )]
-    let text = text.map(String::from_utf8_lossy);
-    let lines = |range: &&str| match &text {
-        Some(text) => resolve_range(text, range),
-        None => line_range(range),
-    };
-    ranges.iter().map(lines).collect()
+    let text = String::from_utf8_lossy(text);
+    ranges
+        .iter()
+        .map(|range| resolve_range(&text, range))
+        .collect()
 }
 
 /// The block of `range`, which names `lines` of a file of `total` lines and
