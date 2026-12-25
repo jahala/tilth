@@ -1,7 +1,8 @@
 use std::fmt::{Display, Write};
+use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 
-use crate::types::{estimate_tokens, Skip, Skipped, ViewMode};
+use crate::types::{estimate_tokens, Skip, Skipped, UnreadSide, ViewMode};
 use tilth_core::program::shown;
 use tilth_core::Unit;
 
@@ -92,14 +93,58 @@ pub(crate) fn skipped_files_note(
     ))
 }
 
-/// A sentence for each reason `skipped` has files for.
+/// The sentence that names the sides of merge conflicts a parse left out,
+/// by their `places`, although they hold `what`: "1 side of a merge conflict
+/// holds a definition of `run` and was not read: a.rs:7-8". `None` when there
+/// are none.
+pub(crate) fn unread_sides_note(
+    places: impl ExactSizeIterator<Item = String>,
+    what: &str,
+) -> Option<String> {
+    let count = places.len();
+    (count > 0).then(|| {
+        format!(
+            "{count} {} {what} and {} not read: {}",
+            noun(
+                count,
+                "side of a merge conflict holds",
+                "sides of merge conflicts hold"
+            ),
+            noun(count, "was", "were"),
+            capped_list(places, FILES_SHOWN),
+        )
+    })
+}
+
+/// [`unread_sides_note`] for sides that define names, their files relative
+/// to `scope`.
+pub(crate) fn unread_definitions_note(sides: &[UnreadSide], scope: &Path) -> Option<String> {
+    let names = names_phrase(sides.iter().map(|side| side.defines.as_str()));
+    let places = sides
+        .iter()
+        .map(|side| format!("{}:{}", rel(&side.path, scope), span(&side.lines)));
+    unread_sides_note(places, &format!("a definition of {names}"))
+}
+
+/// The first and last of `lines`, as in `7-8`, or the one line there is.
+pub(crate) fn span(lines: &RangeInclusive<u32>) -> String {
+    let (start, end) = (lines.start(), lines.end());
+    if start == end {
+        start.to_string()
+    } else {
+        format!("{start}-{end}")
+    }
+}
+
+/// A sentence for each reason `skipped` has something for.
 pub(crate) fn skipped_notes(skipped: &Skipped, held: &str, scope: &Path) -> Vec<String> {
     [
-        (Skip::TooLarge, &skipped.too_large),
-        (Skip::Minified, &skipped.minified),
+        skipped_files_note(Skip::TooLarge, &skipped.too_large, held, scope),
+        skipped_files_note(Skip::Minified, &skipped.minified, held, scope),
+        unread_definitions_note(&skipped.unread_sides, scope),
     ]
     .into_iter()
-    .filter_map(|(why, files)| skipped_files_note(why, files, held, scope))
+    .flatten()
     .collect()
 }
 

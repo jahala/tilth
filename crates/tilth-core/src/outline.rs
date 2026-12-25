@@ -1,4 +1,5 @@
 use std::collections::HashSet;
+use std::ops::RangeInclusive;
 use std::path::Path;
 
 use crate::imports::extract_imports;
@@ -426,6 +427,9 @@ pub struct Outline {
     /// Its suites and cases ([`test_entries`]) when [`is_test_file`] says it
     /// is a test file; empty otherwise.
     pub tests: Vec<TestEntry>,
+    /// The lines of each side of a merge conflict that the parse left out and
+    /// that holds more definitions, suites or cases.
+    pub unread_sides: Vec<RangeInclusive<u32>>,
 }
 
 impl Outline {
@@ -435,17 +439,40 @@ impl Outline {
         // A file names no scope: a test directory counts inside the file's
         // package, and outside one only its name.
         let package = crate::lang::package_root(path).unwrap_or(path);
+        let is_test_file = is_test_file(path, package);
+        let tests = |parsed: &Parsed| {
+            if is_test_file {
+                test_entries(parsed)
+            } else {
+                Vec::new()
+            }
+        };
+        let unread_sides = parsed
+            .unread_sides()
+            .map_or_else(Vec::new, |(other, sides)| {
+                let (entries, tests) = (outline_entries(&other), tests(&other));
+                let holds_more = |side: &RangeInclusive<u32>| {
+                    defines_in(side, &entries) || tests.iter().any(|t| side.contains(&t.start_line))
+                };
+                sides.into_iter().filter(holds_more).collect()
+            });
         Self {
             lang: parsed.lang(),
             entries: outline_entries(parsed),
             imports: extract_imports(parsed),
-            tests: if is_test_file(path, package) {
-                test_entries(parsed)
-            } else {
-                Vec::new()
-            },
+            tests: tests(parsed),
+            unread_sides,
         }
     }
+}
+
+/// Whether one of `entries` or of their members is a definition that starts
+/// on `lines`.
+fn defines_in(lines: &RangeInclusive<u32>, entries: &[OutlineEntry]) -> bool {
+    entries.iter().any(|entry| {
+        let starts_there = lines.contains(&entry.start_line);
+        (entry.kind != OutlineKind::Import && starts_there) || defines_in(lines, &entry.children)
+    })
 }
 
 /// The outline entries of `src` parsed with `lang`'s grammar, for tests.

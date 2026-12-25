@@ -12,7 +12,7 @@ use tilth_core::{FileType, Lang, OutlineKind, Parsed};
 use code::Detail;
 
 use crate::fit::fits;
-use crate::format::noun;
+use crate::format::{noun, span, unread_sides_note};
 use crate::read::ends::{Ends, Shape};
 use crate::read::fit;
 
@@ -34,7 +34,8 @@ pub fn generate(path: &Path, file_type: FileType, content: &str, max_lines: usiz
         View::Code(lang) => match Parsed::new(content.to_owned(), lang) {
             Some(parsed) => {
                 let outline = tilth_core::Outline::of(&parsed, path);
-                return code::Rows::new(&outline, max_lines).full;
+                let rows = code::Rows::new(&outline, max_lines).full;
+                return rows + &unread_note(&outline);
             }
             None => EndsView::Other.outline_of_text(content),
         },
@@ -43,6 +44,21 @@ pub fn generate(path: &Path, file_type: FileType, content: &str, max_lines: usiz
         View::Ends(view) => view.outline_of_text(content),
     };
     with_omission_note(text, max_lines)
+}
+
+/// The quoted line that says which sides of merge conflicts `outline` leaves
+/// out although they hold more of what it lists. Empty when there are none.
+pub(super) fn unread_note(outline: &tilth_core::Outline) -> String {
+    let places = outline.unread_sides.iter().map(|side| {
+        let line = if side.start() == side.end() {
+            "line"
+        } else {
+            "lines"
+        };
+        format!("{line} {}", span(side))
+    });
+    unread_sides_note(places, "more entries")
+        .map_or_else(String::new, |note| format!("\n\n> {note}"))
 }
 
 /// Whether `outline` lists anything of its file but its imports, without
@@ -147,6 +163,14 @@ impl FileOutline {
     /// an outline and has none.
     pub(crate) fn ends_of(content: &str) -> Self {
         Self::Text(EndsView::Other.outline_of_text(content).into())
+    }
+
+    /// See [`unread_note`].
+    pub(super) fn unread_note(&self) -> String {
+        match self {
+            Self::Code { outline, .. } => unread_note(outline),
+            Self::Text(_) => String::new(),
+        }
     }
 
     /// The outline as [`shown`] takes it.

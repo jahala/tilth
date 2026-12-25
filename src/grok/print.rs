@@ -9,7 +9,9 @@ use super::fit::{self, count, Step};
 use super::{Answer, Body, Request};
 use crate::budget::DEFAULT_BUDGET;
 use crate::fit::{counted, left_out};
-use crate::format::{and_more, names_phrase, noun, rel, skipped_files_note};
+use crate::format::{
+    and_more, names_phrase, noun, rel, skipped_files_note, unread_definitions_note,
+};
 use crate::search::callers::matched_by_name_note;
 use crate::search::window;
 use crate::types::Skip;
@@ -86,8 +88,9 @@ impl Page<'_> {
         (shown, held + self.answer.capped(step))
     }
 
-    /// The header, the `skipped` files' note, the ambiguity note, the
-    /// signature, the first line of the doc and the bodies.
+    /// The header, the `skipped` files' note, the notes on ambiguity and on
+    /// unread sides of merge conflicts, the signature, the first line of the
+    /// doc and the bodies.
     fn definition(&self, out: &mut String, skipped: Option<&str>) {
         let target = &self.answer.target;
         let path = rel(&target.path, self.scope());
@@ -106,6 +109,9 @@ impl Page<'_> {
                 "\n> ambiguous: {others} other {} this name — re-run with --scope to narrow",
                 noun(others, "definition matches", "definitions match"),
             );
+        }
+        if let Some(note) = unread_definitions_note(&target.unread_sides, self.scope()) {
+            let _ = writeln!(out, "\n> {note}");
         }
         if let Some(signature) = &target.signature {
             let _ = writeln!(out, "\n## signature\n{signature}");

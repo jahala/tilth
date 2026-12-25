@@ -1,3 +1,4 @@
+use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::SystemTime;
@@ -158,17 +159,27 @@ pub enum Skip {
     Minified,
 }
 
-/// The files a symbol search did not search although they hold the name,
-/// by why, each list sorted.
+/// A side of a merge conflict that the parse of its file left out, and the
+/// name of a definition on it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnreadSide {
+    pub path: PathBuf,
+    pub lines: RangeInclusive<u32>,
+    pub defines: String,
+}
+
+/// What a symbol search did not search although it holds the name: files, by
+/// why, and sides of merge conflicts that define it. Each list is sorted.
 #[derive(Debug, Default)]
 pub struct Skipped {
     pub too_large: Vec<PathBuf>,
     pub minified: Vec<PathBuf>,
+    pub unread_sides: Vec<UnreadSide>,
 }
 
 impl Skipped {
     pub fn is_empty(&self) -> bool {
-        self.too_large.is_empty() && self.minified.is_empty()
+        self.too_large.is_empty() && self.minified.is_empty() && self.unread_sides.is_empty()
     }
 }
 
