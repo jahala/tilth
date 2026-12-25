@@ -9,7 +9,7 @@ use super::{Body, FileAnswer, Whole, answered, default_view, read_text};
 use crate::error::Error;
 use tilth_core::program::cache::OutlineCache;
 use tilth_core::program::source::strip_bom;
-use tilth_core::{FileType, detect_file_type};
+use tilth_core::{FileType, LineRange, detect_file_type};
 
 /// A code file's text and what it declares, for its signature view; its text
 /// alone where that is nothing but imports.
@@ -55,7 +55,7 @@ pub(super) fn stripped(path: &Path, cache: &OutlineCache) -> Result<FileAnswer, 
     // A non-editable view, so it reads like search does: without the mark.
     text.drain(..text.len() - strip_bom(&text).len());
     let total_lines = u32::try_from(text.lines().count()).unwrap_or(u32::MAX);
-    let skip = crate::strip::strip_noise(&text, path, Some((1, total_lines)));
+    let skip = crate::strip::strip_noise(&text, path, LineRange::new(1, total_lines));
     let mut lines = (1..).zip(text.lines());
     let body = if lines.any(|(n, line)| !skip.contains(&n) && !line.trim().is_empty()) {
         Body::Stripped { text, skip }

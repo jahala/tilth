@@ -13,6 +13,7 @@ use crate::imports::references;
 use crate::lang::definitions::{Reader, Thing};
 use crate::lang::import_rules::{Binding, Import, ImportRules, Members, Reference};
 use crate::lang::table::spec;
+use crate::lines::line_of;
 use crate::parsed::Parsed;
 use crate::search::callers::CallerMatch;
 use crate::search::scope::{Caller, is_word_char, walk_to_enclosing_definition};
@@ -479,9 +480,9 @@ impl<'t> File<'t> {
             // on to name another module.
             let is_name = node.end_byte() == at.end
                 && (node.start_byte() == at.start || text[..at.start].ends_with('.'));
-            let line = node.start_position().row as u32 + 1;
+            let line = line_of(node);
             let mut statements = references.iter().map(Reference::lines);
-            if !is_name || statements.any(|(first, last)| (first..=last).contains(&line)) {
+            if !is_name || statements.any(|statement| statement.holds(line)) {
                 continue;
             }
             if let Some(written) = Written::read(text, &at, root) {
@@ -639,7 +640,7 @@ impl<'t> File<'t> {
                 Some((_, meaning, _)) => meaning,
             };
             // A name can be written two ways, and one of them says more.
-            let line = at.node.start_position().row as u32 + 1;
+            let line = line_of(at.node);
             for place in [Some(line), None] {
                 let word = (at.word, at.written.next(), place);
                 let known = meanings.entry(word).or_insert(meaning);

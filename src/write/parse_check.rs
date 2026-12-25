@@ -14,6 +14,7 @@ use std::collections::HashMap;
 use std::path::Path;
 
 use tilth_core::program::lang::outline_language;
+use tilth_core::program::lines::line_of;
 use tilth_core::{FileType, detect_file_type_with_content};
 
 /// Maximum number of new errors listed before truncating to a count summary.
@@ -31,7 +32,7 @@ pub(crate) enum ErrorKind {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ParseError {
     /// 1-indexed line number, suitable for direct display.
-    pub(crate) line: usize,
+    pub(crate) line: u32,
     /// 0-indexed column from `tree_sitter::Point::column`. Internal sort key
     /// only — never rendered, so the indexing offset doesn't appear in output.
     pub(crate) col: usize,
@@ -114,7 +115,6 @@ fn parse_errors(grammar: &tree_sitter::Language, source: &str) -> Option<Vec<Par
 
 fn collect_errors(node: tree_sitter::Node, source: &[u8], out: &mut Vec<ParseError>) {
     if node.is_error() || node.is_missing() {
-        let pos = node.start_position();
         let (kind, detail) = if node.is_missing() {
             (ErrorKind::Missing, node.kind().to_string())
         } else {
@@ -131,8 +131,8 @@ fn collect_errors(node: tree_sitter::Node, source: &[u8], out: &mut Vec<ParseErr
             )
         };
         out.push(ParseError {
-            line: pos.row + 1,
-            col: pos.column,
+            line: line_of(node),
+            col: node.start_position().column,
             kind,
             detail,
         });
@@ -357,7 +357,7 @@ mod tests {
             "expected >=2 errors, got {:?}",
             r.new_errors
         );
-        let mut last: (usize, usize) = (0, 0);
+        let mut last: (u32, usize) = (0, 0);
         for e in &r.new_errors {
             assert!(
                 (e.line, e.col) >= last,
@@ -392,7 +392,7 @@ mod tests {
         // Core non-positional contract: with two pre-existing `(Error, "}")` and
         // three in post, exactly one (the surplus) is new. Pre instances are
         // absorbed regardless of their post positions/lines.
-        let mk = |line: usize| ParseError {
+        let mk = |line: u32| ParseError {
             line,
             col: 0,
             kind: ErrorKind::Error,

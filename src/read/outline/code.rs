@@ -3,7 +3,9 @@ use std::path::Path;
 use crate::format;
 use tilth_core::program::imports::extract_import_source;
 use tilth_core::program::table::spec;
-use tilth_core::{Import, Lang, Outline, OutlineEntry, OutlineKind, Parsed, TestEntry, TestKind};
+use tilth_core::{
+    Import, Lang, LineRange, Outline, OutlineEntry, OutlineKind, Parsed, TestEntry, TestKind,
+};
 
 /// What each outline entry shows besides its line range.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -35,7 +37,7 @@ pub struct Rows<'a> {
     pub(super) list: Vec<Row<'a>>,
     /// The index and range of the first two rows of more than one line
     /// without members: a container's range holds its members' too.
-    pub(super) examples: Vec<(usize, (u32, u32))>,
+    pub(super) examples: Vec<(usize, LineRange)>,
     /// Whether the rows stopped at the cap with some left over.
     pub(super) capped: bool,
     /// The outline at [`Detail::Full`].
@@ -56,15 +58,12 @@ pub(super) enum Row<'a> {
 }
 
 impl Row<'_> {
-    /// Its first and last line, and its depth.
-    fn place(&self) -> ((u32, u32), usize) {
+    /// Its lines and its depth.
+    fn place(&self) -> (LineRange, usize) {
         match self {
-            Self::Imports(statements) => {
-                let start = statements[0].start_line;
-                ((start, start), 0)
-            }
-            Self::Entry { entry, depth } => ((entry.start_line, entry.end_line), *depth),
-            Self::Test { test, depth } => ((test.start_line, test.end_line), *depth),
+            Self::Imports(statements) => (LineRange::one(statements[0].start_line), 0),
+            Self::Entry { entry, depth } => (entry.lines(), *depth),
+            Self::Test { test, depth } => (test.lines(), *depth),
         }
     }
 }
@@ -152,8 +151,7 @@ fn with_tests<'a>(mut rows: Vec<Row<'a>>, tests: &'a [TestEntry]) -> Vec<Row<'a>
     }
     let depth_around = |test: &TestEntry| {
         let places = rows.iter().map(Row::place);
-        let holders =
-            places.filter(|&((start, end), _)| start <= test.start_line && test.end_line <= end);
+        let holders = places.filter(|(range, _)| range.holds_all(test.lines()));
         holders.map(|(_, depth)| depth + 1).max().unwrap_or(0)
     };
     let tests: Vec<Row> = tests
@@ -164,12 +162,12 @@ fn with_tests<'a>(mut rows: Vec<Row<'a>>, tests: &'a [TestEntry]) -> Vec<Row<'a>
         })
         .collect();
     rows.extend(tests);
-    rows.sort_by_key(|row| row.place().0.0);
+    rows.sort_by_key(|row| row.place().0.first());
     rows
 }
 
 /// See [`Rows::examples`].
-fn examples(rows: &[Row]) -> Vec<(usize, (u32, u32))> {
+fn examples(rows: &[Row]) -> Vec<(usize, LineRange)> {
     let deeper_next = |at: usize, depth| rows.get(at + 1).is_some_and(|row| row.place().1 > depth);
     let has_members = |at: usize, depth| match &rows[at] {
         Row::Entry { entry, .. } => !entry.children.is_empty() || deeper_next(at, depth),
@@ -177,7 +175,7 @@ fn examples(rows: &[Row]) -> Vec<(usize, (u32, u32))> {
     };
     let places = rows.iter().map(Row::place).enumerate();
     places
-        .filter(|&(at, ((start, end), depth))| start < end && !has_members(at, depth))
+        .filter(|&(at, (range, depth))| range.count() > 1 && !has_members(at, depth))
         .map(|(at, (range, _))| (at, range))
         .take(2)
         .collect()
@@ -201,7 +199,7 @@ fn format_imports(statements: &[&OutlineEntry], imports: &[Import], lang: Lang) 
         named.extend(
             imports
                 .iter()
-                .filter(|i| (statement.start_line..=statement.end_line).contains(&i.start_line))
+                .filter(|i| statement.lines().holds(i.start_line))
                 .map(|i| i.source.clone()),
         );
         if named.len() == before {
@@ -229,15 +227,15 @@ fn format_imports(statements: &[&OutlineEntry], imports: &[Import], lang: Lang) 
     format!("[{}-]   imports: {condensed}", statements[0].start_line)
 }
 
-/// The lines `start` to `end` as an outline names them.
-fn format_range(start: u32, end: u32) -> String {
-    format!("[{}]", format::span(&(start..=end)))
+/// `lines` as an outline names them.
+fn format_range(lines: LineRange) -> String {
+    format!("[{}]", format::span(lines))
 }
 
 /// Format a suite or a case as the call that names it.
 fn format_test(test: &TestEntry, indent: usize) -> String {
     let prefix = "  ".repeat(indent);
-    let range = format_range(test.start_line, test.end_line);
+    let range = format_range(test.lines());
     let label = match test.kind {
         TestKind::Suite => "suite",
         TestKind::Case => "test",
@@ -249,7 +247,7 @@ fn format_test(test: &TestEntry, indent: usize) -> String {
 /// Format a single outline entry with optional indentation.
 fn format_entry(entry: &OutlineEntry, indent: usize, lang: Lang, detail: Detail) -> String {
     let prefix = "  ".repeat(indent);
-    let range = format_range(entry.start_line, entry.end_line);
+    let range = format_range(entry.lines());
 
     let word = spec(lang).words.of(entry);
     // An `impl Store` and an `import Plug.Conn` start with their word.

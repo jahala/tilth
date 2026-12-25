@@ -534,7 +534,7 @@ mod tests {
     use std::path::PathBuf;
     use std::time::SystemTime;
     use tilth_core::program::walk::walk_builder;
-    use tilth_core::{Walk, WalkConfig};
+    use tilth_core::{LineRange, Walk, WalkConfig};
 
     /// A definition of `name` at weight 80, or a usage when it is `None`.
     fn make_match(path: &str, text: &str, name: Option<&str>) -> Hit {
@@ -845,7 +845,7 @@ mod tests {
         };
         let heading = || HitKind::Heading {
             name: String::new(),
-            section: (1, 1),
+            section: LineRange::one(1),
         };
         let mut matches = vec![
             hit("run.md", 1, heading()),

@@ -2,9 +2,9 @@
 //! that none is left out between two of them without a word. It reads
 //! nothing.
 
-use std::ops::Range;
+use tilth_core::LineRange;
 
-use super::{DiffLine, DiffLineKind, Gap, Hunk, Span, ViewLine};
+use super::{DiffLine, DiffLineKind, Gap, Hunk, ViewLine};
 
 /// Up to this many unchanged lines are shown where they are missing: the
 /// line that counts them would take about the same room.
@@ -52,15 +52,15 @@ pub(super) fn placed(hunks: &[Hunk]) -> Vec<Placed<'_>> {
 /// The lines a view is about: a symbol's, by its span in each file.
 #[derive(Clone, Copy)]
 pub(super) struct Region {
-    pub old: Option<Span>,
-    pub new: Option<Span>,
+    pub old: Option<LineRange>,
+    pub new: Option<LineRange>,
 }
 
 impl Region {
     /// The view of the lines outside symbols, which any line can part.
     pub const FILE: Self = Self {
-        old: Some((0, u32::MAX)),
-        new: Some((0, u32::MAX)),
+        old: LineRange::new(1, u32::MAX),
+        new: LineRange::new(1, u32::MAX),
     };
 
     /// Whether a changed line lies in the region.
@@ -69,19 +69,19 @@ impl Region {
             DiffLineKind::Removed => self.old,
             DiffLineKind::Added | DiffLineKind::Context => self.new,
         };
-        span.is_some_and(|(first, last)| (first..=last).contains(&line.line))
+        span.is_some_and(|span| span.holds(line.line))
     }
 
     /// Which of the unchanged lines from `(old, new)` to the new line `end`
-    /// lie in the region in either file, by their new numbers. Two ranges
+    /// lie in the region in either file, by their new numbers. Two runs
     /// where a symbol changed its place in the file, and the lines between
     /// its old place and its new one are not its own.
-    fn unchanged(self, (old, new): (u32, u32), end: u32) -> impl Iterator<Item = Range<u32>> {
+    fn unchanged(self, (old, new): (u32, u32), end: u32) -> impl Iterator<Item = LineRange> {
         let len = end.saturating_sub(new);
-        let part = |span: Option<Span>, start: u32| {
-            span.map_or(0..0, |(first, last)| {
-                let past = last.saturating_add(1).saturating_sub(start);
-                first.saturating_sub(start)..past.min(len)
+        let part = |span: Option<LineRange>, start: u32| {
+            span.map_or(0..0, |span| {
+                let past = span.last().saturating_add(1).saturating_sub(start);
+                span.first().saturating_sub(start)..past.min(len)
             })
         };
         let mut parts = [part(self.old, old), part(self.new, new)];
@@ -91,7 +91,7 @@ impl Region {
         [upper, lower]
             .into_iter()
             .filter(|part| !part.is_empty())
-            .map(move |part| new + part.start..new + part.end)
+            .filter_map(move |part| LineRange::new(new + part.start, new + part.end - 1))
     }
 }
 
@@ -135,12 +135,12 @@ fn gaps(lines: &[Placed], region: Region) -> Vec<Gap> {
     let mut at = first.below();
     for (placed, is_last) in changed.map(|p| (p, false)).chain([(last, true)]) {
         for lines in region.unchanged(at, placed.new) {
-            let unchanged = lines.end - lines.start;
-            leave_out(&mut gaps, Some((lines.start, lines.end - 1)), unchanged, 0);
+            leave_out(&mut gaps, Some(lines), lines.count(), 0);
         }
         if !is_last && region.holds(placed.line) {
             let is_new = placed.line.kind == DiffLineKind::Added;
-            leave_out(&mut gaps, is_new.then_some((placed.new, placed.new)), 0, 1);
+            let line = is_new.then_some(LineRange::one(placed.new));
+            leave_out(&mut gaps, line, 0, 1);
         }
         at = placed.below();
     }
@@ -149,16 +149,16 @@ fn gaps(lines: &[Placed], region: Region) -> Vec<Gap> {
 
 /// Counts lines into the last gap, or into one of their own when they do not
 /// follow it.
-fn leave_out(gaps: &mut Vec<Gap>, lines: Option<Span>, unchanged: u32, changed: u32) {
+fn leave_out(gaps: &mut Vec<Gap>, lines: Option<LineRange>, unchanged: u32, changed: u32) {
     let follows = |gap: &&mut Gap| match (gap.lines, lines) {
-        (Some((_, last)), Some((first, _))) => first.checked_sub(1) == Some(last),
+        (Some(above), Some(below)) => above.last() == below.first() - 1,
         _ => true,
     };
     if let Some(gap) = gaps.last_mut().filter(follows) {
         gap.unchanged += unchanged;
         gap.changed += changed;
         gap.lines = match (gap.lines, lines) {
-            (Some((first, _)), Some((_, last))) => Some((first, last)),
+            (Some(above), Some(below)) => Some(above.joined(below)),
             (one, other) => one.or(other),
         };
     } else {
@@ -173,11 +173,12 @@ fn leave_out(gaps: &mut Vec<Gap>, lines: Option<Span>, unchanged: u32, changed: 
 /// The lines of a gap that is short enough to show, when every one of them
 /// is unchanged and `own_text` has it.
 fn shown<'a>(gap: &Gap, own_text: impl Fn(u32) -> Option<&'a str>) -> Option<Vec<DiffLine>> {
-    let (first, last) = gap.lines?;
+    let lines = gap.lines?;
     if gap.changed > 0 || gap.unchanged > SHOWN {
         return None;
     }
-    (first..=last)
+    lines
+        .numbers()
         .map(|line| {
             Some(DiffLine {
                 kind: DiffLineKind::Context,
@@ -212,7 +213,7 @@ mod tests {
     fn a_short_gap_with_a_changed_line_is_counted_not_shown() {
         let hunks = "@@ -1 +1 @@\n-a\n+A\n@@ -4 +3,0 @@\n-x\n@@ -6 +5 @@\n-c\n+C\n";
         let gap = Gap {
-            lines: Some((2, 4)),
+            lines: LineRange::new(2, 4),
             unchanged: 3,
             changed: 1,
         };
@@ -225,17 +226,17 @@ mod tests {
     #[test]
     fn lines_between_the_old_and_the_new_place_of_a_symbol_are_not_its_own() {
         let region = Region {
-            old: Some((1, 5)),
-            new: Some((9, 14)),
+            old: LineRange::new(1, 5),
+            new: LineRange::new(9, 14),
         };
-        let gap = |lines| Gap {
-            lines: Some(lines),
+        let gap = |first, last| Gap {
+            lines: LineRange::new(first, last),
             unchanged: 4,
             changed: 0,
         };
         assert_eq!(
             gaps_of("@@ -1 +0,0 @@\n-a\n@@ -13,0 +13 @@\n+b\n", &[0, 1], region),
-            [gap((1, 4)), gap((9, 12))]
+            [gap(1, 4), gap(9, 12)]
         );
     }
 }

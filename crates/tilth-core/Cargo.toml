@@ -1,6 +1,6 @@
 [package]
 name = "tilth-core"
-version = "0.17.0"
+version = "0.18.0"
 edition = "2024"
 rust-version.workspace = true
 description = "The parsing substrate under tilth: tree-sitter outlines, language detection, imports, call sites and file-level dependencies."

@@ -18,7 +18,7 @@ use crate::search::{Query, ShownBody, print};
 use crate::types::FileMatches;
 use tilth_core::program::callers::{Lead, Sought, find_callers};
 use tilth_core::program::scope;
-use tilth_core::{BloomFilterCache, Caller, CallerMatch, SymbolPath, Walk};
+use tilth_core::{BloomFilterCache, Caller, CallerMatch, LineRange, SymbolPath, Walk};
 
 const MAX_MATCHES: usize = 10;
 /// Max unique caller functions to trace for 2nd hop. Above this = wide fan-out, skip.
@@ -304,7 +304,7 @@ fn bodies(
 ) -> Vec<Option<CallerBody>> {
     let body = |call: &CallerMatch| {
         let range = call.caller_range.filter(|_| left > 0)?;
-        if !shown.insert((call.path.clone(), range.0)) {
+        if !shown.insert((call.path.clone(), range.first())) {
             return Some(CallerBody::Above(range));
         }
         left -= 1;
@@ -313,20 +313,15 @@ fn bodies(
     calls.iter().map(body).collect()
 }
 
-/// The lines `start` to `end` of the file `call` is in, from the text the
-/// walk read.
-fn fence(call: &CallerMatch, (start, end): (u32, u32)) -> Fence {
-    let lines = call
-        .content
-        .lines()
-        .zip(1..)
-        .take(end as usize)
-        .skip(start.saturating_sub(1) as usize)
-        .map(|(text, n)| FenceLine::Code(n, text.to_string()))
-        .collect();
+/// The lines of `range` in the file `call` is in, from the text the walk
+/// read.
+fn fence(call: &CallerMatch, range: LineRange) -> Fence {
+    let from = range.first() as usize - 1;
+    let lines = range.numbers().zip(call.content.lines().skip(from));
+    let lines = lines.map(|(n, text)| FenceLine::Code(n, text.to_owned()));
     Fence {
-        range: (start, end),
-        lines,
+        range,
+        lines: lines.collect(),
     }
 }
 

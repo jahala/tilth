@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
+use tilth_core::program::lines::lines_between;
 use tilth_core::program::{conflict, source};
 use tilth_core::{
     FileType, OutlineEntry, OutlineKind, Parsed, detect_file_type_with_content, outline_entries,
@@ -12,7 +13,8 @@ use super::matching::{
 };
 use super::{
     ChangeType, Conflict, DiffLineKind, DiffSymbol, Edit, FileDiff, FileOverlay, FileStatus, Hunk,
-    LineCounts, MatchConfidence, OtherEnd, Side, Sides, SymbolChange, Unread, ViewLine, Warning,
+    LineCounts, MatchConfidence, OtherEnd, Side, Sides, SymbolChange, Unread, Versions, ViewLine,
+    Warning,
 };
 use crate::git::{Git, GitError};
 
@@ -151,9 +153,9 @@ pub(crate) fn cross_file_matching(files: Vec<Unlinked>) -> Vec<FileOverlay> {
             let change = &overlays[file].symbol_changes[*at];
             let name = (change.kind, change.qualified_name());
             let group = namesakes.entry(name).or_default();
-            let side = match change.new_span {
-                Some(_) => &mut group.added,
-                None => &mut group.deleted,
+            let side = match change.spans {
+                Versions::Old(_) => &mut group.deleted,
+                _ => &mut group.added,
             };
             side.push(((file, *at), symbol));
         }
@@ -240,9 +242,10 @@ fn mark_moved(
     let old_file = files[from.0].path_before().to_path_buf();
     let new_file = files[to.0].path.clone();
     let old = &files[from.0].symbol_changes[from.1];
-    let (old_span, old_sig) = (old.old_span, old.old_sig.clone());
+    let old_sig = old.old_sig.clone();
     let new = &files[to.0].symbol_changes[to.1];
-    let (new_span, new_sig) = (new.new_span, new.new_sig.clone());
+    let new_sig = new.new_sig.clone();
+    let spans = Versions::Both(old.span(), new.span());
     for ((file, at), other) in [
         (from, OtherEnd::To(new_file)),
         (to, OtherEnd::From(old_file)),
@@ -250,7 +253,7 @@ fn mark_moved(
         let change = &mut files[file].symbol_changes[at];
         change.change = ChangeType::Moved { other, edit };
         change.match_confidence = confidence.clone();
-        (change.old_span, change.new_span) = (old_span, new_span);
+        change.spans = spans;
         change.old_sig.clone_from(&old_sig);
         change.new_sig.clone_from(&new_sig);
     }
@@ -300,7 +303,8 @@ pub(crate) fn detect_conflicts(path: &Path, repo: &Path) -> Vec<Conflict> {
     found
         .iter()
         .map(|conflict| {
-            let line = conflict.whole.start_point.row as u32 + 1;
+            let whole = lines_between(conflict.whole.start_point, conflict.whole.end_point);
+            let line = whole.first();
             Conflict {
                 line,
                 ours: side(&conflict.ours),
@@ -381,8 +385,8 @@ fn attribute_lines(hunks: &[Hunk], changes: &mut [SymbolChange], new: &str) -> V
     let new: Vec<&str> = new.lines().collect();
     let view = |(owner, lines): (Option<usize>, Vec<usize>)| {
         let region = owner.map_or(Region::FILE, |i| Region {
-            old: changes[i].old_span,
-            new: changes[i].new_span,
+            old: changes[i].spans.before(),
+            new: changes[i].spans.after(),
         });
         let own_text = |n: u32| {
             let is_own = innermost_owner(changes, DiffLineKind::Context, n) == owner;
@@ -412,12 +416,12 @@ fn innermost_owner(changes: &[SymbolChange], kind: DiffLineKind, line: u32) -> O
             kind == DiffLineKind::Context || !matches!(c.change, ChangeType::Unchanged)
         })
         .filter_map(|(i, c)| {
-            let (start, end) = if kind == DiffLineKind::Removed {
-                c.old_span?
+            let span = if kind == DiffLineKind::Removed {
+                c.spans.before()?
             } else {
-                c.new_span?
+                c.spans.after()?
             };
-            (start <= line && line <= end).then_some((end - start, i))
+            span.holds(line).then_some((span.count(), i))
         })
         .min()
         .map(|(_, i)| i)
@@ -508,7 +512,7 @@ pub(super) fn git_show(spec: &str, repo: &Path) -> Result<String, GitError> {
 /// Find the enclosing function for a given line number by walking the outline.
 fn find_enclosing_function(entries: &[OutlineEntry], line: u32) -> Option<String> {
     for entry in entries {
-        if line >= entry.start_line && line <= entry.end_line {
+        if entry.lines().holds(line) {
             // Check children first for more specific match.
             if let Some(child_name) = find_enclosing_function(&entry.children, line) {
                 return Some(child_name);
