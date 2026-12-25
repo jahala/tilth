@@ -283,6 +283,25 @@ impl Scope {
         }
     }
 
+    /// `file`, an absolute path, as a walk of this scope would name it. The
+    /// two may be written through different links to one folder, as `/tmp` and
+    /// `/private/tmp` are on macOS, so the path is taken from the nearest
+    /// folder they share. Links below that folder stay, as the walk lists
+    /// what it finds under each.
+    pub(crate) fn as_walked(&self, file: &Path) -> PathBuf {
+        let above: Vec<(&Path, PathBuf)> = file
+            .ancestors()
+            .skip(1)
+            .filter_map(|dir| Some((dir, canonical::path(dir).ok()?)))
+            .collect();
+        let shared = self.dir().ancestors().find_map(|ours| {
+            let real = canonical::path(ours).ok()?;
+            let (theirs, _) = above.iter().find(|(_, dir)| *dir == real)?;
+            Some(ours.join(file.strip_prefix(theirs).ok()?))
+        });
+        shared.unwrap_or_else(|| file.to_path_buf())
+    }
+
     /// The walk this scope covers, narrowed by `glob`.
     ///
     /// A glob filters the files under a directory. Under one file it could
