@@ -46,7 +46,7 @@ impl Statement {
         self.scope == WHOLE_FILE
     }
 
-    fn new((at, names): (Node, Vec<Reference>)) -> Self {
+    fn new(at: Node, names: Vec<Reference>) -> Self {
         let mut around = ancestors(at);
         let declarator = around.find(|around| around.kind() == "variable_declarator");
         let declares = declarator.and_then(|declarator| declarator.child_by_field_name("name"));
@@ -77,12 +77,13 @@ pub(crate) fn is_in(inner: &Range<usize>, outer: &Range<usize>) -> bool {
 
 impl<'t> Names<'t> {
     pub(crate) fn new(parsed: &'t Parsed) -> Self {
-        let imports = statements(parsed).into_iter();
         // An inline module names no other, and is around code.
-        let imports = imports.filter(|(_, names)| !names.is_empty());
+        let imports = statements(parsed, |at, names| {
+            (!names.is_empty()).then(|| Statement::new(at, names))
+        });
         Self {
             parsed,
-            imports: imports.map(Statement::new).collect(),
+            imports: imports.into_iter().flatten().collect(),
             lines: OnceCell::new(),
             bound_again: RefCell::default(),
             own: RefCell::default(),

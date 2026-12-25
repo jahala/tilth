@@ -2008,7 +2008,9 @@ parse. A symbol search keeps the sides that define the name in
 `Outline` holds the sides with more definitions, suites or cases. All
 three say it in the same words (``> 1 side of a merge conflict holds a
 definition of `run` and was not read: a.rs:7-8``). A side that only uses
-the name gets no note: its line is in the search's answer already.
+the name gets no note: its line is in the search's answer already. A
+file's imports are those of both sides (`imports::statements`), as either
+can be the one that stays.
 
 Parsing grows linearly on code, but a grammar's error recovery can grow
 without limit on broken input: 57 bytes took the Kotlin grammar 37

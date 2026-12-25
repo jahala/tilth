@@ -1899,6 +1899,26 @@ mod tests {
         assert_eq!(calls_of(&files, "till.rb"), owned(&expected));
     }
 
+    /// The parse has one side of a merge conflict, and either may be kept.
+    #[test]
+    fn an_import_on_either_side_of_a_merge_conflict_ties() {
+        let files = [
+            ("a.ts", "export function alpha() {}\n"),
+            ("b.ts", "export function alpha() {}\n"),
+            (
+                "app.ts",
+                "<<<<<<< ours\nimport { alpha } from \"./a\";\nfunction f() {\n=======\nimport { alpha } from \"./b\";\nfunction g() {\n>>>>>>> theirs\n  alpha();\n}\n",
+            ),
+        ];
+        for target in ["a.ts", "b.ts"] {
+            assert_eq!(
+                calls_of(&files, target),
+                owned(&[("app.ts", 8, "alpha", Link::Imports)]),
+                "{target}"
+            );
+        }
+    }
+
     /// An import of the module around a file spells no name of it.
     #[test]
     fn an_import_of_the_module_around_is_found_without_its_name() {

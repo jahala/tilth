@@ -9,11 +9,13 @@ pub(crate) use resolve::{Taken, reached_by_import, resolves_imports};
 pub use resolve::{Unit, resolve_related_files, resolve_units};
 
 use streaming_iterator::StreamingIterator;
+use tree_sitter::Node;
 
 use crate::lang::import_rules::{Import, ModDecl, Reference, Statements};
 use crate::lang::outline_language;
 use crate::lang::table::spec;
 use crate::lang::treesitter::compiled_query;
+use crate::lines::{LineRange, lines_of};
 use crate::parsed::Parsed;
 use crate::types::Lang;
 
@@ -45,7 +47,7 @@ pub fn rust_mod_declarations(parsed: &Parsed) -> Vec<ModDecl> {
 /// `include` or `require` anywhere in the file. A statement that does not
 /// spell its module out, such as a shell `source "$dir/lib.sh"` or a C
 /// `#include CONFIG_H`, gives none. Languages without imports tilth reads
-/// give none.
+/// give none. Both sides of a merge conflict are read.
 #[must_use]
 pub fn extract_imports(parsed: &Parsed) -> Vec<Import> {
     only_imports(references(parsed))
@@ -65,13 +67,34 @@ fn only_imports(references: Vec<Reference>) -> Vec<Import> {
 /// Every module `parsed` names, in source order: its imports, as
 /// [`extract_imports`] reads them, and in Rust its `mod` declarations.
 pub(crate) fn references(parsed: &Parsed) -> Vec<Reference> {
-    let statements = statements(parsed).into_iter();
-    statements.flat_map(|(_, references)| references).collect()
+    let named = statements(parsed, |_, named| named);
+    named.into_iter().flatten().collect()
 }
 
-/// The node of each statement or declaration of `parsed` that names modules,
-/// with those it names, in source order.
-pub(crate) fn statements(parsed: &Parsed) -> Vec<(tree_sitter::Node<'_>, Vec<Reference>)> {
+/// What `of` makes of each statement or declaration of `parsed` that names
+/// modules, and of those it names, in source order. The parse has one side of
+/// a merge conflict, and the imports are those of both.
+pub(crate) fn statements<T>(parsed: &Parsed, of: impl Fn(Node, Vec<Reference>) -> T) -> Vec<T> {
+    let mut found = Vec::new();
+    each_statement(parsed, |node, named| {
+        found.push((node.start_byte(), of(node, named)));
+    });
+    if let Some((other, sides)) = parsed.unread_sides() {
+        each_statement(&other, |node, named| {
+            let lines = lines_of(node);
+            let is_on =
+                |side: &LineRange| side.first() <= lines.last() && lines.first() <= side.last();
+            if sides.iter().any(is_on) {
+                found.push((node.start_byte(), of(node, named)));
+            }
+        });
+        found.sort_by_key(|(at, _)| *at);
+    }
+    found.into_iter().map(|(_, statement)| statement).collect()
+}
+
+/// Gives `each` the statements the tree of `parsed` holds.
+fn each_statement(parsed: &Parsed, mut each: impl FnMut(Node, Vec<Reference>)) {
     let (text, lang) = (parsed.text(), parsed.lang());
     let Statements::Tree {
         query,
@@ -80,16 +103,15 @@ pub(crate) fn statements(parsed: &Parsed) -> Vec<(tree_sitter::Node<'_>, Vec<Ref
         ..
     } = spec(lang).imports.statements
     else {
-        return Vec::new();
+        return;
     };
     let grammar = outline_language(lang);
     let Some(query) = grammar.and_then(|grammar| compiled_query(&grammar, query)) else {
-        return Vec::new();
+        return;
     };
     let mut cursor = tree_sitter::QueryCursor::new();
     cursor.set_max_start_depth(max_depth);
     let mut matches = cursor.matches(query, parsed.root(), text.as_bytes());
-    let mut statements = Vec::new();
     while let Some(found) = matches.next() {
         for capture in found.captures() {
             let mut named = Vec::new();
@@ -99,16 +121,15 @@ pub(crate) fn statements(parsed: &Parsed) -> Vec<(tree_sitter::Node<'_>, Vec<Ref
                 Reference::Import { import, .. } => !import.source.is_empty(),
                 Reference::Mod(_) => true,
             });
-            statements.push((capture.node, named));
+            each(capture.node, named);
         }
     }
-    statements
 }
 
 /// What the path of `lang` that starts at `node` names without an import:
 /// Rust's `crate::a::b`. Nothing, unless `node` is a word of the language's
 /// own, whose kind is the word.
-pub(crate) fn written_out(node: tree_sitter::Node, content: &str, lang: Lang) -> Vec<Reference> {
+pub(crate) fn written_out(node: Node, content: &str, lang: Lang) -> Vec<Reference> {
     let mut out = Vec::new();
     if content[node.byte_range()] != *node.kind() {
         return out;
@@ -170,6 +191,16 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// A statement around a conflict has a reading for each side.
+    #[test]
+    fn both_sides_of_a_merge_conflict_import() {
+        let text = "import { z } from \"./z\";\n<<<<<<< ours\nimport { a } from \"./a\";\n=======\nimport { b } from \"./b\";\n>>>>>>> theirs\nimport { c } from \"./c\";\nimport {\n<<<<<<< ours\n  d\n=======\n  e\n>>>>>>> theirs\n} from \"./f\";\n";
+        assert_eq!(
+            sources(text, Lang::TypeScript),
+            ["./z", "./a", "./b", "./c", "./f", "./f"]
+        );
     }
 
     #[test]
