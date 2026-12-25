@@ -28,6 +28,7 @@ pub(crate) const IMPORTS: ImportRules = ImportRules {
         // What uses a file finds it through an autoloader, or through any
         // file that was loaded before: names are global.
         reached_by_import: |_, _| false,
+        outside: None,
     }),
     module_name: module_by_stem,
     package: Some(Package {

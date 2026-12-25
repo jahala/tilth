@@ -96,6 +96,7 @@ const IMPORTS: ImportRules = ImportRules {
         target: included_file,
         // An autoloader finds most classes, and no statement names their file.
         reached_by_import: |_, _| false,
+        outside: None,
     }),
     module_name: module_by_stem,
     package: Some(Package {

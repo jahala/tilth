@@ -7,7 +7,8 @@ use tree_sitter::Node;
 
 use crate::lang::import_rules::{
     compact, join_path, last_name, line_of, module_by_directory, module_by_stem, source_by_shape,
-    text, unquote, Binding, Import, ImportRules, ModDecl, Reference, Resolver, Statements, Target,
+    text, unquote, Binding, Import, ImportRules, ModDecl, Origin, Outside, Reference, Resolver,
+    Statements, Target,
 };
 use crate::manifests::Manifests;
 
@@ -27,6 +28,7 @@ pub(crate) const IMPORTS: ImportRules = ImportRules {
     resolver: Some(Resolver {
         target,
         reached_by_import: |_, _| true,
+        outside: Some(Outside { origin, held_at }),
     }),
     module_name,
     package: None,
@@ -245,6 +247,28 @@ fn use_file<'s>(
         rest = after;
     }
     try_path(&base, rest)
+}
+
+/// Whose crate the path `source` starts at in `file`: one that comes with
+/// Rust, or one the file's package depends on by a registry or a git address.
+fn origin(source: &str, file: &Path, manifests: &Manifests) -> Origin {
+    let name = source.split("::").next().unwrap_or(source);
+    let dir = file.parent().unwrap_or(file);
+    if matches!(name, "std" | "core" | "alloc") {
+        Origin::Language
+    } else if manifests.depends_on(dir, name) {
+        Origin::Package(name.to_owned())
+    } else {
+        Origin::Unknown
+    }
+}
+
+/// The library of the package a `Cargo.toml` describes.
+fn held_at(file: &Path, manifests: &Manifests) -> Vec<String> {
+    let is_manifest = file.file_name().is_some_and(|name| name == "Cargo.toml");
+    let dir = file.parent().filter(|_| is_manifest);
+    let name = dir.and_then(|dir| manifests.rust_package_library(dir));
+    name.into_iter().collect()
 }
 
 /// The file a path into one of the project's own libraries names, from

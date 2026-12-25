@@ -101,6 +101,7 @@ const SEARCH: Order = &[
     &["callers"],
     &["deps"],
     &["callees"],
+    &["leads"],
     &[ROOT],
 ];
 

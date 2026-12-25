@@ -1,14 +1,20 @@
 //! How Python names other modules: `import` and `from … import`.
 
+use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use tree_sitter::Node;
 
 use crate::lang::import_rules::{
     compact, module_by_directory, module_by_stem, source_by_shape, text, Binding, Import,
-    ImportRules, ReExports, Reference, Resolver, Statements, Takes, Target,
+    ImportRules, Origin, Outside, ReExports, Reference, Resolver, Statements, Takes, Target,
 };
 use crate::manifests::Manifests;
+use crate::source::read_source;
+
+/// What marks the root of a project.
+const ROOT_MARKERS: [&str; 4] = [".git", "pyproject.toml", "setup.py", "setup.cfg"];
 
 pub(crate) const IMPORTS: ImportRules = ImportRules {
     statements: Statements::Tree {
@@ -26,6 +32,7 @@ pub(crate) const IMPORTS: ImportRules = ImportRules {
     resolver: Some(Resolver {
         target,
         reached_by_import: |_, _| true,
+        outside: Some(Outside { origin, held_at }),
     }),
     module_name: |file, manifests| {
         if is_init(file) {
@@ -180,7 +187,6 @@ fn module_file(dir: &Path, source: &str) -> Option<PathBuf> {
 /// is searched, nearest first, as running a test or script from the root
 /// puts them on the path. Without one, only the nearest such directory is.
 fn absolute_module_file(dir: &Path, source: &str) -> Option<PathBuf> {
-    const ROOT_MARKERS: [&str; 4] = [".git", "pyproject.toml", "setup.py", "setup.cfg"];
     let first = source.split('.').next().filter(|p| !p.is_empty())?;
     let rel: PathBuf = source.split('.').collect();
     let root = dir
@@ -216,6 +222,45 @@ fn absolute_module_file(dir: &Path, source: &str) -> Option<PathBuf> {
             let as_pkg = base.join(&rel).join("__init__.py");
             as_pkg.is_file().then_some(as_pkg)
         })
+}
+
+/// Whose module `source` names in `file`: another project's, unless the
+/// project holds a file or a directory of its first name, or may hold it
+/// under another name.
+fn origin(source: &str, file: &Path, manifests: &Manifests) -> Origin {
+    let dir = file.parent().unwrap_or(file);
+    let first = source.split('.').next().unwrap_or_default();
+    if first.is_empty() || manifests.renames_packages(dir, read_renames) {
+        Origin::Unknown
+    } else {
+        Origin::Package(first.to_owned())
+    }
+}
+
+/// Every name an import can start with to reach the Python file `file`, from
+/// any directory of the project.
+fn held_at(file: &Path, _: &Manifests) -> Vec<String> {
+    if !file.extension().is_some_and(|ending| ending == "py") {
+        return Vec::new();
+    }
+    let names = file.with_extension("");
+    let names = names.iter().filter_map(|name| name.to_str());
+    names.map(str::to_owned).collect()
+}
+
+/// Whether the project whose root is `dir` gives setuptools a directory for a
+/// package, which can have another name than the package.
+fn read_renames(dir: &Path) -> ControlFlow<Option<Arc<()>>> {
+    if !ROOT_MARKERS.iter().any(|marker| dir.join(marker).exists()) {
+        return ControlFlow::Continue(());
+    }
+    let mut manifests = ROOT_MARKERS.iter().filter_map(|marker| {
+        let manifest = dir.join(marker);
+        read_source(&manifest).ok().flatten()
+    });
+    let renames =
+        manifests.any(|text| text.contains("package_dir") || text.contains("package-dir"));
+    ControlFlow::Break(renames.then(|| Arc::new(())))
 }
 
 /// Whether `file` is its package's `__init__.py`.

@@ -15,10 +15,13 @@ use super::answer::{
     Layout, LeftOut, Locations, OtherReading, Overview, Part, Reading, Rows, Section, Site,
     Uncalled,
 };
-use super::callers::{called_name, matched_by_name_note};
+use super::callers::called_name;
 use super::symbol::word_pattern;
 use super::{format_token_count, other_owners_note, unsearched_note, window, Door};
-use crate::format::{self, capped_list, names_phrase, noun, rel, skipped_files_note, FILES_SHOWN};
+use crate::format::{
+    self, calls_by_name_note, capped_list, elsewhere_note, names_phrase, noun, rel,
+    skipped_files_note, FILES_SHOWN,
+};
 use crate::types::{estimate_tokens, FacetKind, Hit, HitKind, SearchResult, Skip, UsagesAre};
 
 /// What a search calls its hits, and a caller search its own, singular and
@@ -423,8 +426,8 @@ fn calls(out: &mut String, calls: &Capped<ResolvedCalleeNode>, by_name_only: usi
     if let Some(more) = format::and_more(calls.found, calls.rows.len()) {
         let _ = write!(out, "\n  ... {more}");
     }
-    if by_name_only > 0 {
-        let _ = write!(out, "\n  ... and {by_name_only} more by name only");
+    if let Some(more) = format::more_by_name(by_name_only) {
+        let _ = write!(out, "\n  {more}");
     }
 }
 
@@ -442,7 +445,7 @@ fn callee(out: &mut String, lead: &str, callee: &ResolvedCallee, root: &Path) {
         let _ = write!(out, "  {signature}");
     }
     if callee.by_name {
-        out.push_str(" (by name)");
+        let _ = write!(out, " {}", format::BY_NAME);
     }
 }
 
@@ -517,8 +520,15 @@ pub(super) fn callers(answer: &Callers<'_>) -> String {
 /// call sites.
 fn caller_part(out: &mut String, part: &CallerPart<'_>, answer: &Callers<'_>) {
     match part {
-        CallerPart::NoSites { target, name } => {
+        CallerPart::NoSites {
+            target,
+            name,
+            elsewhere,
+        } => {
             out.push_str(&no_callers_message(target, name, answer));
+            if let Some(note) = elsewhere_note(*elsewhere, [called_name(target)]) {
+                let _ = write!(out, "\n\n{note}");
+            }
         }
         CallerPart::Sites(part) => sites(out, part, answer),
     }
@@ -537,6 +547,7 @@ pub(super) fn sites(out: &mut String, part: &CallSites<'_>, answer: &Callers<'_>
         target,
         total,
         by_name,
+        elsewhere,
         marker,
         sites,
         locations: list,
@@ -553,7 +564,10 @@ pub(super) fn sites(out: &mut String, part: &CallSites<'_>, answer: &Callers<'_>
     let (one, many) = CALL_SITES;
     let _ = writeln!(out, "{total} {}", noun(*total, one, many));
     if *by_name {
-        let _ = writeln!(out, "{}", matched_by_name_note(called_name(target)));
+        let _ = writeln!(out, "{}", calls_by_name_note(called_name(target)));
+    }
+    if let Some(note) = elsewhere_note(*elsewhere, [called_name(target)]) {
+        let _ = writeln!(out, "{note}");
     }
     for site in sites {
         call_site(out, site, marker, answer.root);
@@ -626,6 +640,10 @@ fn second_hop(out: &mut String, impact: &Impact, root: &Path) {
             name.types
         );
     }
+    let elsewhere = impact.elsewhere.values().sum();
+    if let Some(note) = elsewhere_note(elsewhere, impact.elsewhere.keys().map(String::as_str)) {
+        let _ = writeln!(out, "  {note}");
+    }
     let _ = writeln!(
         out,
         "\n{}{} {} affected across 2 hops{}.",
@@ -633,7 +651,7 @@ fn second_hop(out: &mut String, impact: &Impact, root: &Path) {
         impact.affected,
         noun(impact.affected, "function", "functions"),
         if impact.method_calls_by_name {
-            " (method calls matched by name)"
+            " (method calls by name)"
         } else {
             ""
         }

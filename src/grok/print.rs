@@ -10,9 +10,9 @@ use super::{Answer, Body, Request};
 use crate::budget::DEFAULT_BUDGET;
 use crate::fit::{counted, left_out};
 use crate::format::{
-    and_more, names_phrase, noun, rel, skipped_files_note, unread_definitions_note,
+    and_more, calls_by_name_note, elsewhere_note, more_by_name, names_phrase, noun, rel,
+    skipped_files_note, unread_definitions_note, BY_NAME,
 };
-use crate::search::callers::matched_by_name_note;
 use crate::search::window;
 use crate::types::Skip;
 
@@ -176,7 +176,7 @@ impl Page<'_> {
                     callee.signature.as_deref().unwrap_or("")
                 );
                 if callee.by_name {
-                    row.push_str(" (by name)");
+                    let _ = write!(row, " {BY_NAME}");
                 }
                 (callee.file.as_path(), callee.start_line, row)
             }),
@@ -185,9 +185,8 @@ impl Page<'_> {
             let _ = writeln!(out, "{name:<20} extern");
         }
         self.and_more(out, Step::Callee);
-        if answer.callees_by_name_only > 0 {
-            let more = answer.callees_by_name_only;
-            let _ = writeln!(out, "... and {more} more by name only");
+        if let Some(more) = more_by_name(answer.callees_by_name_only) {
+            let _ = writeln!(out, "{more}");
         }
         for file in &answer.callees_maybe_in {
             let _ = writeln!(
@@ -201,10 +200,14 @@ impl Page<'_> {
 
     fn callers(&self, out: &mut String) {
         let answer = self.answer;
-        if answer.callers.is_empty() {
+        let elsewhere = elsewhere_note(answer.calls_elsewhere, [answer.target.name.as_str()]);
+        if answer.callers.is_empty() && elsewhere.is_none() {
             return;
         }
         self.counted_heading(out, Step::Caller, answer.callers_matched_by_name);
+        if let Some(note) = elsewhere {
+            let _ = writeln!(out, "{note}");
+        }
         let kept = &answer.callers[..count(self.kept, Step::Caller)];
         self.by_file(
             out,
@@ -256,7 +259,7 @@ impl Page<'_> {
         };
         let _ = writeln!(out, "\n## {name} ({count})");
         if matched_by_name {
-            let _ = writeln!(out, "{}", matched_by_name_note(&self.answer.target.name));
+            let _ = writeln!(out, "{}", calls_by_name_note(&self.answer.target.name));
         }
     }
 

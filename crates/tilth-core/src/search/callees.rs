@@ -67,7 +67,7 @@ pub struct Callees {
 }
 
 /// A call, as the code writes it.
-struct Call<'t> {
+pub(super) struct Call<'t> {
     /// The called name.
     node: Node<'t>,
     name: &'t str,
@@ -92,8 +92,22 @@ enum Through<'t> {
 }
 
 impl<'t> Call<'t> {
+    /// The call of the name at `node` of `parsed`.
+    pub(super) fn at(node: Node<'t>, parsed: &'t Parsed) -> Self {
+        Self {
+            node,
+            name: &parsed.text()[node.byte_range()],
+            through: through(node, parsed),
+        }
+    }
+
+    /// Whether what parts the called name from what it is called on is `::`.
+    pub(super) fn is_scoped(&self) -> bool {
+        matches!(self.through, Through::Path { is_scoped, .. } if is_scoped)
+    }
+
     /// The path of names it is written as.
-    fn word(&self) -> Option<Word<'t>> {
+    pub(super) fn word(&self) -> Option<Word<'t>> {
         let (node, mut path) = match &self.through {
             Through::Nothing => (self.node, Vec::new()),
             Through::Path { start, names, .. } => (*start, names.clone()),
@@ -150,12 +164,7 @@ fn calls(parsed: &Parsed, (start, end): (u32, u32)) -> Vec<Call<'_>> {
                 && callee_filter.is_none_or(|is_call| is_call(&node, text.as_bytes()))
             {
                 seen.insert(way);
-                let through = through(node, parsed);
-                calls.push(Call {
-                    node,
-                    name,
-                    through,
-                });
+                calls.push(Call::at(node, parsed));
             }
         }
     }

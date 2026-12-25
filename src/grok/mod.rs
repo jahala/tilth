@@ -7,19 +7,20 @@
 mod fit;
 pub(crate) mod print;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 use tilth_core::program::callees::{resolve_callees, ResolvedCallee};
+use tilth_core::program::callers::{find_callers, Lead, Sought};
 use tilth_core::program::lang::outline_language;
 use tilth_core::program::scope::decorated_definition_line;
 use tilth_core::program::spec::OutlineWords;
 use tilth_core::program::table::spec;
 use tilth_core::program::{canonical, scope, shown};
 use tilth_core::{
-    detect_file_type, find_callers_batch, is_test_file, outline_entries, BloomFilterCache, Caller,
-    CallerMatch, FileType, Lang, OutlineEntry, OutlineKind, Parsed, Walk, WalkConfig,
+    detect_file_type, is_test_file, outline_entries, BloomFilterCache, Caller, CallerMatch,
+    FileType, Lang, OutlineEntry, OutlineKind, Parsed, Walk, WalkConfig,
 };
 
 use crate::config::Config;
@@ -566,6 +567,9 @@ pub(crate) struct Answer {
     /// The tests were matched by the target's name in the same way as its
     /// callers (see `callers_matched_by_name`).
     pub tests_matched_by_name: bool,
+    /// How many more calls of the target's name the imports of their files
+    /// lead to another definition of it.
+    pub calls_elsewhere: usize,
     /// When the target is a thin wrapper (small body delegating to exactly one
     /// internal callee with no external callees), this holds that callee and
     /// its body. `None` otherwise.
@@ -603,7 +607,7 @@ fn gather(
     let mut callees = parsed.as_ref().map_or_else(Callees::default, |parsed| {
         callees_of(&target, &canonical_target, parsed, bloom)
     });
-    let (Calls { callers, tests }, skipped_large) = find_calls(
+    let (calls, skipped_large) = find_calls(
         &target,
         &canonical_target,
         parsed.as_ref(),
@@ -611,6 +615,11 @@ fn gather(
         bloom,
         caps,
     )?;
+    let Calls {
+        callers,
+        tests,
+        elsewhere,
+    } = calls;
     let mut siblings = parsed.as_ref().map_or_else(Vec::new, |parsed| {
         collect_siblings(
             &outline_entries(parsed),
@@ -650,6 +659,7 @@ fn gather(
         total_siblings,
         total_tests: tests.total,
         tests_matched_by_name: tests.matched_by_name,
+        calls_elsewhere: elsewhere,
         tests: tests
             .kept
             .into_iter()
@@ -728,6 +738,17 @@ fn delegate_body(
 struct Calls {
     callers: CallSites,
     tests: CallSites,
+    /// How many more their imports lead elsewhere.
+    elsewhere: usize,
+}
+
+impl Calls {
+    /// Take in what else calls it.
+    fn merge(&mut self, other: Self, caps: GrokCaps) {
+        self.callers.merge(other.callers, caps.max_callers);
+        self.tests.merge(other.tests, caps.max_tests);
+        self.elsewhere += other.elsewhere;
+    }
 }
 
 /// Find what calls the target, in one walk, and the files of
@@ -746,14 +767,20 @@ fn find_calls(
     let holder = parsed.and_then(|parsed| {
         scope::definition_holder_at(parsed, &target.path, target.start_line, &target.name)
     });
-    let symbols = HashSet::from([target.name.clone()]);
-    let found = Mutex::new(Calls::default());
-    let walked = find_callers_batch(&symbols, walk, bloom, None, |sites| {
-        let mut file = Calls::default();
-        for (_, site) in sites {
+    let sought = Sought {
+        names: &HashSet::from([target.name.clone()]),
+        owners_of: &HashSet::new(),
+        limits: None,
+        defined_in: parsed.map(|parsed| (canonical_target, parsed)),
+    };
+    let found: Mutex<HashMap<Lead, Calls>> = Mutex::new(HashMap::new());
+    let (walked, leads) = find_callers(sought, walk, bloom, |sites, _| {
+        let mut by_lead: HashMap<Lead, Calls> = HashMap::new();
+        for (_, lead, site) in sites {
             if is_recursive_call_site(&site, canonical_target, target) {
                 continue;
             }
+            let file = by_lead.entry(lead).or_default();
             let by_name = holder
                 .as_ref()
                 .is_some_and(|h| h.matched_by_name(site.named_owner()));
@@ -763,11 +790,19 @@ fn find_calls(
                 file.callers.add(site, by_name, caps.max_callers);
             }
         }
-        let mut all = found.lock().unwrap_or_else(PoisonError::into_inner);
-        all.callers.merge(file.callers, caps.max_callers);
-        all.tests.merge(file.tests, caps.max_tests);
+        let mut found = found.lock().unwrap_or_else(PoisonError::into_inner);
+        for (lead, file) in by_lead {
+            found.entry(lead).or_default().merge(file, caps);
+        }
     })?;
-    let calls = found.into_inner().unwrap_or_else(PoisonError::into_inner);
+    let mut calls = Calls::default();
+    for (lead, found) in found.into_inner().unwrap_or_else(PoisonError::into_inner) {
+        if leads.lead_away(&target.name, &lead) {
+            calls.elsewhere += found.callers.total + found.tests.total;
+        } else {
+            calls.merge(found, caps);
+        }
+    }
     Ok((calls, walked.skipped_large))
 }
 
@@ -795,7 +830,7 @@ impl CallSites {
         self.total += 1;
     }
 
-    /// Take in the sites of one more file.
+    /// Take in other sites, none of a file and lead it holds.
     fn merge(&mut self, file: Self, cap: usize) {
         self.total += file.total;
         self.matched_by_name |= file.matched_by_name;

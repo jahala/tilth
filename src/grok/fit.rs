@@ -163,6 +163,7 @@ pub(super) mod tests {
             total_siblings: 0,
             total_tests: 0,
             tests_matched_by_name: false,
+            calls_elsewhere: 0,
             delegate_body: None,
             skipped_large: Vec::new(),
         }
@@ -240,6 +241,7 @@ pub(super) mod tests {
         }
         answer.total_callers = 12 + capped;
         answer.callers_matched_by_name = true;
+        answer.calls_elsewhere = 7;
         answer.siblings = (0..10)
             .map(|i| SiblingEntry {
                 name: format!("sibling{i}"),
