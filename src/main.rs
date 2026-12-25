@@ -694,19 +694,12 @@ fn print(output: Output) -> Result<(), Failure> {
 
 /// Show `output` in $PAGER when stdout is a terminal it does not fit. False
 /// when nothing was shown: there is no need for a pager, or it did not start.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "by design: the pager is the one program besides git that tilth starts"
-)]
 fn page(output: &str) -> bool {
     if !stdout_is_terminal() || output.lines().count() <= terminal_height() {
         return false;
     }
-    let pager = env_var("PAGER").unwrap_or_else(|| "less".into());
-    let Ok(mut child) = process::Command::new(&pager)
-        .arg("-R")
-        .stdin(process::Stdio::piped())
-        .spawn()
+    let Some(Ok(mut child)) =
+        pager(env_var("PAGER")).map(|mut pager| pager.stdin(process::Stdio::piped()).spawn())
     else {
         return false;
     };
@@ -720,6 +713,20 @@ fn page(output: &str) -> bool {
     // is nothing left to do.
     let _ = child.wait();
     true
+}
+
+/// The program that `variable`, the text of `$PAGER`, names, with the flags it
+/// gives; `less` without one, and none when it is empty.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "by design: the pager is the one program besides git that tilth starts"
+)]
+fn pager(variable: Option<String>) -> Option<process::Command> {
+    let command = variable.unwrap_or_else(|| "less".into());
+    let mut parts = command.split_whitespace();
+    let mut pager = process::Command::new(parts.next()?);
+    pager.args(parts);
+    Some(pager)
 }
 
 /// Write a whole response to stdout, the one sink every CLI path prints
@@ -841,6 +848,23 @@ mod tests {
     #[test]
     fn neither_flag_leaves_expand_unset() {
         assert_eq!(compute_expand(None, false), None);
+    }
+
+    /// `PAGER=cat` got a flag of `less`, `-R`, and printed its refusal of it
+    /// in place of the answer. A `PAGER` with flags did not start at all.
+    #[test]
+    fn a_pager_gets_the_flags_its_variable_gives() {
+        for (variable, started) in [
+            (None, vec!["less"]),
+            (Some("cat"), vec!["cat"]),
+            (Some("less -F -X"), vec!["less", "-F", "-X"]),
+        ] {
+            let command = pager(variable.map(str::to_owned)).unwrap();
+            let program = std::iter::once(command.get_program());
+            let parts: Vec<_> = program.chain(command.get_args()).collect();
+            assert_eq!(parts, started, "{variable:?}");
+        }
+        assert!(pager(Some(String::new())).is_none());
     }
 
     /// Pin the regression that 16212fc was authored to prevent: a piped

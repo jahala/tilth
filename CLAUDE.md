@@ -24,9 +24,10 @@ A Cargo workspace of two crates. `crates/tilth-core` is the parsing substrate as
 | Elsewhere | |
 |---|---|
 | `prompts/` | The MCP server's instructions. `AGENTS.md` is generated from them. |
+| `guide/` | What a user looks up: the command line, and the agents tilth installs into. The README says what tilth is and links here; detail goes in a guide. |
 | `npm/` | The npm wrapper: its postinstall downloads the binary, `run.js` starts it. |
 | `garden.json` | What tilth is to the tools that install it beside others. `tests/mcp/garden.rs` holds it to the code; the release archives carry it and `skills/SKILL.md`. |
-| `scripts/fixtures/` | `setup_repos.py` clones four real repositories at pinned commits, for the README's examples and the checks below. |
+| `scripts/fixtures/` | `setup_repos.py` clones four real repositories at pinned commits, for the examples in the README and the checks below. |
 
 Every module opens with a `//!` heading that says what it is for, and that is the one place it is said. To see them all:
 
@@ -34,7 +35,7 @@ Every module opens with a `//!` heading that says what it is for, and that is th
 grep -rm1 '^//!' src crates/tilth-core/src
 ```
 
-Each tool is built the same way: a door (`src/main.rs`, or a file in `src/mcp/tools/`) builds a request; every read happens next, into an answer that is plain data; `fit` cuts it to the budget, so that a larger budget never shows less; `print` writes it and reads nothing. `ARCHITECTURE.md` walks through each subsystem.
+Each tool is built the same way: a door (`src/main.rs`, or a file in `src/mcp/tools/`) builds a request; every read happens next, into an answer that is plain data; `fit` cuts it to the budget, so that a larger budget never shows less; `print` writes it and reads nothing. `ARCHITECTURE.md` says why the parts are as they are.
 
 ## Rules, and what holds them
 
@@ -51,6 +52,7 @@ Each tool is built the same way: a door (`src/main.rs`, or a file in `src/mcp/to
 | A lint's exception is an `#[expect(lint, reason = "by design: …")]`, never an `allow`. Code that breaks a lint for no such reason is fixed. | `allow_attributes`, `tests/expect_reasons.rs` |
 | A workflow has a time limit per job, and a new push ends the run before it. | `tests/workflows.rs` |
 | Each exit code means one thing. | `tests/cli_output.rs` |
+| What `ARCHITECTURE.md` and this file name is there. | `tests/structure/documents.rs` |
 
 Some things are done in one place only. `clippy.toml` forbids the standard library's way everywhere else, and says why:
 
@@ -101,7 +103,7 @@ The toolchain is pinned in `rust-toolchain.toml`. Clippy's lints change between 
 | Workflow | Runs |
 |---|---|
 | `ci.yml` | On every push and pull request, on Linux: format, clippy, docs without a warning, the library's publish dry-run, the release-profile panic and nesting tests, both crates on their `rust-version`. It lints `prompts/` and `AGENTS.md`, and fails if `AGENTS.md` is not what its script makes. |
-| `test.yml` | `cargo test --workspace` on Linux, macOS and Windows, when the code, tests, prompts, toolchain, manifests or workflows change. |
+| `test.yml` | `cargo test --workspace` on Linux, macOS and Windows, when the code, tests, prompts, documents, toolchain, manifests or workflows change. |
 | `fuzz.yml` | Each target in `fuzz/`, on a pull request that changes the code it tests. |
 | `semver.yml` | `cargo semver-checks`, when `tilth-core` changes. |
 | `release.yml` | On a tag: the checks above on the version, a build per platform, and `release_smoke.py` on each packaged binary before anything is published. A pull request that changes the release runs its build and smoke jobs too. |

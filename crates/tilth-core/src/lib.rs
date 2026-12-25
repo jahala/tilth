@@ -56,3 +56,8 @@ pub use search::scope::{Caller, SymbolPath};
 pub use search::walk::{Cancel, Walk, WalkConfig};
 pub use test_structure::test_entries;
 pub use types::{FileType, Lang, OutlineEntry, OutlineKind, TestEntry, TestKind};
+
+/// Compiles and runs the example of the README with the tests.
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct Readme;

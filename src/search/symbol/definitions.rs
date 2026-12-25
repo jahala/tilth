@@ -83,6 +83,7 @@ pub(super) fn find_defs_treesitter(
         let mut walk = DefinitionWalk {
             wanted,
             path,
+            root: parsed.root(),
             text: parsed.text(),
             lines: &parsed.text().lines().collect::<Vec<_>>(),
             lang: parsed.lang(),
@@ -109,6 +110,7 @@ pub(super) fn find_defs_treesitter(
 struct DefinitionWalk<'a> {
     wanted: Wanted<'a>,
     path: &'a Path,
+    root: tree_sitter::Node<'a>,
     text: &'a str,
     lines: &'a [&'a str],
     lang: Lang,
@@ -158,7 +160,12 @@ impl DefinitionWalk<'_> {
             self.add_implementation(node, wrapper_start);
         }
 
-        let nests = adds_nesting(node, parent, self.lines, &spec(self.lang).defines);
+        let nests = adds_nesting(
+            node,
+            (parent, self.root),
+            self.lines,
+            &spec(self.lang).defines,
+        );
         self.visit_children(node, depth + usize::from(nests), None);
     }
 
@@ -274,14 +281,11 @@ impl DefinitionWalk<'_> {
         if names_definition(self.wanted.query, &defined.text, owner.as_deref()) {
             return true;
         }
-        if owner.is_none() && split_qualified(&defined.text).0.is_none() {
-            let mut root = node;
-            while let Some(parent) = root.parent() {
-                root = parent;
-            }
-            if names_module(want, self.path, root, self.lines) {
-                return true;
-            }
+        if owner.is_none()
+            && split_qualified(&defined.text).0.is_none()
+            && names_module(want, self.path, self.root, self.lines)
+        {
+            return true;
         }
         self.found.others.push(OtherOwner {
             path: self.path.to_path_buf(),
@@ -311,14 +315,15 @@ fn range(node: tree_sitter::Node, wrapper_start: Option<tree_sitter::Point>) -> 
 /// declaration in a function body stays a level deeper.
 fn adds_nesting(
     node: tree_sitter::Node,
-    parent: Option<tree_sitter::Node>,
+    (parent, root): (Option<tree_sitter::Node>, tree_sitter::Node),
     lines: &[&str],
     defines: &Definitions,
 ) -> bool {
     let Some(parent) = parent else {
         return true;
     };
-    let at_top = parent.parent().is_none();
+    // The parent of `parent` would say so too, but it is found from the root.
+    let at_top = parent == root;
     let free = (at_top && !defines.nests_at_top(node, lines))
         || defines.is_module(node, lines)
         || (defines.is_module(parent, lines) && is_body_of(node, parent))

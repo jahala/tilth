@@ -36,16 +36,16 @@ pub(super) fn defines_variables(declaration: Node) -> bool {
     let mut cursor = declaration.walk();
     let parts: Vec<Node> = declaration.children(&mut cursor).collect();
     // C++ writes `extern "C" int bills;` too.
-    let is_elsewhere = parts.iter().any(is_extern)
-        || declaration
-            .parent()
-            .is_some_and(|around| around.kind() == "linkage_specification");
+    let is_elsewhere = || {
+        let around = declaration.parent().map(|around| around.kind());
+        parts.iter().any(is_extern) || around == Some("linkage_specification")
+    };
     let is_misread = parts
         .iter()
         .any(|part| part.is_error() || part.is_missing());
     !is_misread
         && !declares_function(declaration)
-        && (!is_elsewhere || has_child(declaration, "init_declarator"))
+        && (has_child(declaration, "init_declarator") || !is_elsewhere())
 }
 
 /// The names of the variables that `declaration` defines. `DEFINE_LOCK(till);`

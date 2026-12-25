@@ -879,9 +879,9 @@ fn what_nobody_may_read_is_one_fault_in_every_command() {
     );
 }
 
-/// The README's table is the one `--help` prints, which `Exit` gives.
+/// The guide's table is the one `--help` prints, which `Exit` gives.
 #[test]
-fn the_readme_lists_the_exit_codes_as_help_does() {
+fn the_guide_lists_the_exit_codes_as_help_does() {
     let (code, help, _) = run(&["--help"], Path::new("."));
     assert_eq!(code, Some(0));
     let (_, codes) = help.split_once("Exit codes:\n").unwrap();
@@ -891,9 +891,9 @@ fn the_readme_lists_the_exit_codes_as_help_does() {
         rows
     });
     assert_eq!(rows.lines().count(), 5);
-    let readme = include_str!("../README.md");
+    let guide = include_str!("../guide/cli.md");
     let table = format!("| Code | Meaning |\n|---|---|\n{rows}\n");
-    assert!(readme.contains(&table), "README.md lacks:\n{table}");
+    assert!(guide.contains(&table), "guide/cli.md lacks:\n{table}");
 }
 
 #[test]

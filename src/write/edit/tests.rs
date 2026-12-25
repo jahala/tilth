@@ -360,10 +360,10 @@ fn unreadable_edits_fail_their_file_alone() {
 /// Two `apply_batch` calls targeting the SAME file from different threads,
 /// released together by a barrier, editing non-overlapping lines.
 ///
-/// A call names a file once, but it cannot see a second call. Without per-file serialization both calls verify against
-/// the same pre-edit snapshot, both splice their own copy of the whole
-/// file, and the second rename silently drops the first's edit — while
-/// both callers were told "Applied".
+/// A call names a file once, but it cannot see a second call. Without per-file
+/// serialization both calls verify against the same pre-edit snapshot, both
+/// splice their own copy of the whole file, and the second rename silently
+/// drops the first's edit — while both callers were told "Applied".
 ///
 /// The invariant is "no silent loss": a caller told Applied must find its
 /// edit on disk. A staleness refusal is the other acceptable outcome — the
