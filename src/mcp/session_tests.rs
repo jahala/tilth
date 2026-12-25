@@ -11,7 +11,7 @@ use tilth_core::program::canonical;
 
 use serde_json::{Value, json};
 
-use super::{Services, dispatch_tool};
+use super::calls::{Services, dispatch_tool};
 use crate::config::Config;
 use crate::scope::ServerRoot;
 

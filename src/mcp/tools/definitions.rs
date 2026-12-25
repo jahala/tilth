@@ -528,10 +528,10 @@ mod tests {
 
     /// The body of `dispatch_tool`, which names every tool it runs.
     fn dispatcher_source() -> &'static str {
-        let source = include_str!("../mod.rs");
+        let source = include_str!("../calls.rs");
         let start = source
             .find("fn dispatch_tool(")
-            .expect("dispatch_tool in src/mcp/mod.rs");
+            .expect("dispatch_tool in src/mcp/calls.rs");
         let len = source[start..]
             .find("\n}\n")
             .expect("dispatch_tool ends at a closing brace in column 0");
