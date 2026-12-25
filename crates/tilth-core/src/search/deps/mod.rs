@@ -386,12 +386,12 @@ fn declared_only(entries: &[OutlineEntry]) -> HashSet<&str> {
 /// The names that only what the members of `entries` hold has: a method of a
 /// class in a namespace.
 fn held_by_members(entries: &[OutlineEntry]) -> HashSet<&str> {
-    let members = || entries.iter().flat_map(|entry| &entry.children);
-    let nearer = entries.iter().chain(members());
+    let members = entries.iter().flat_map(|entry| &entry.children);
+    let nearer = entries.iter().chain(members);
     let nearer: HashSet<&str> = nearer.flat_map(OutlineEntry::names).collect();
-    let held = members().flat_map(|member| with_members(&member.children));
-    let held = held.flat_map(OutlineEntry::names);
-    held.filter(|name| !nearer.contains(name)).collect()
+    let names = with_members(entries).into_iter();
+    let names = names.flat_map(OutlineEntry::names);
+    names.filter(|name| !nearer.contains(name)).collect()
 }
 
 /// The names of the target that calls are looked for of.
@@ -922,10 +922,17 @@ fn choose_names(
 // Internal helpers
 // ---------------------------------------------------------------------------
 
-/// `entries` and all they hold, each before what it holds.
+/// `entries` and their members, each before what it holds. What is in a module
+/// or a namespace has its members too, as it would without one around it.
 fn with_members<'a>(entries: &'a [OutlineEntry]) -> Vec<&'a OutlineEntry> {
-    let members =
-        |entry: &'a OutlineEntry| std::iter::once(entry).chain(with_members(&entry.children));
+    let members = |entry: &'a OutlineEntry| {
+        let held = if entry.kind == OutlineKind::Module {
+            with_members(&entry.children)
+        } else {
+            entry.children.iter().collect()
+        };
+        std::iter::once(entry).chain(held)
+    };
     entries.iter().flat_map(members).collect()
 }
 
@@ -1825,7 +1832,7 @@ mod tests {
     /// use of it is spelled with, once, or for nothing.
     #[test]
     fn a_name_is_exported_as_the_word_that_spells_it() {
-        let cases: [(Lang, &str, &[&str]); 7] = [
+        let cases: [(Lang, &str, &[&str]); 8] = [
             (
                 Lang::Cpp,
                 "template <typename T> struct Shelf {};\ntemplate <> struct Shelf<int> {};\ntemplate <> struct Shelf<a::Book> {};\nstruct Till {\n  ~Till() {}\n  bool operator==(int o) { return o; }\n  auto operator<=>(int o) { return o; }\n  operator bool() { return true; }\n};\n",
@@ -1857,6 +1864,12 @@ mod tests {
                 Lang::Ruby,
                 "module Shop\n  class Till\n    def open\n    end\n  end\nend\n",
                 &["Shop", "Till", "open"],
+            ),
+            // The fields of a variant are no members of its enum.
+            (
+                Lang::Rust,
+                "mod shop {\n    pub enum Fault {\n        Read { path: u8 },\n    }\n}\n",
+                &["Fault", "Read", "shop"],
             ),
         ];
         for (lang, source, names) in cases {
