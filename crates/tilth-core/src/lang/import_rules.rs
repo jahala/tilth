@@ -308,11 +308,12 @@ pub struct ModDecl {
 pub(crate) enum Reference {
     /// An import, with the Rust inline modules its statement sits in,
     /// outermost first (empty at a file's top level and in other
-    /// languages), and what the file exports of the module through
-    /// `module.exports`.
+    /// languages), the Rust `mod` declarations beside it of the module its
+    /// path starts at (one for each `#[cfg]`), and what the file exports of the module through `module.exports`.
     Import {
         import: Import,
         within: Vec<String>,
+        modules: Vec<ModDecl>,
         exports: Option<CommonJsExport>,
     },
     /// A Rust `mod` declaration.
@@ -325,6 +326,7 @@ impl From<Import> for Reference {
         Self::Import {
             import,
             within: Vec::new(),
+            modules: Vec::new(),
             exports: None,
         }
     }

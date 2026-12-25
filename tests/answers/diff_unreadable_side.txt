@@ -1,3 +1,4 @@
-# Diff: REPO/fixtures/pair_a.rs vs REPO/fixtures/latin1.rs — 1 file (~N tokens)
+# Diff: REPO/fixtures/pair_a.rs vs REPO/fixtures/latin1.rs — 1 file; symbols: 1 changed (~N tokens)
 
-## REPO/fixtures/latin1.rs (+1/−1, symbols unavailable: cannot read REPO/fixtures/latin1.rs: stream did not contain valid UTF-8)
+## REPO/fixtures/latin1.rs (+1/−1, 1 symbol)
+  [~]      one                                      L1  (body, 3→3 lines)

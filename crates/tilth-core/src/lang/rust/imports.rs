@@ -62,6 +62,7 @@ fn read(node: Node, src: &str, out: &mut Vec<Reference>) {
     let within = inline_modules(node, src);
     let imports = imports.into_iter();
     out.extend(imports.map(|import| Reference::Import {
+        modules: declared_beside(node, &import.source, src),
         import,
         within: within.clone(),
         exports: None,
@@ -143,6 +144,25 @@ fn mod_declaration(item: Node, src: &str) -> Option<ModDecl> {
     })
 }
 
+/// The declarations of the module that `source` starts at, among the items of
+/// the module `node` sits in: `mod shop;` for `use shop::Till`.
+fn declared_beside(node: Node, source: &str, src: &str) -> Vec<ModDecl> {
+    let is_module = |parent: Option<Node>| parent.is_none_or(|p| p.kind() == "mod_item");
+    let mut around = std::iter::successors(node.parent(), Node::parent);
+    let (Some((name, _)), Some(module)) = (
+        source.split_once("::"),
+        around.find(|scope| is_module(scope.parent())),
+    ) else {
+        return Vec::new();
+    };
+    module
+        .named_children(&mut module.walk())
+        .filter(|item| item.kind() == "mod_item")
+        .filter_map(|item| mod_declaration(item, src))
+        .filter(|declaration| declaration.name == name)
+        .collect()
+}
+
 /// The file a `#[path = "…"]` attribute above `item` names. The attributes
 /// are the item's preceding siblings in tree-sitter-rust, and doc comments
 /// may sit between them.
@@ -192,12 +212,27 @@ fn inline_modules(node: Node, src: &str) -> Vec<String> {
 /// what it binds is the file's module or an item there.
 fn target(reference: &Reference, file: &Path, manifests: &Manifests) -> Option<Target> {
     Some(Target::ByName(match reference {
-        Reference::Import { import, within, .. } => {
-            let (found, item) = use_file(file, &import.source, within, manifests)?;
-            let module = import.source.strip_suffix(item).unwrap_or_default();
-            let written_out = Binding::source(module.trim_end_matches("::"));
-            let bindings = bound_in_file(import, item).into_iter().chain([written_out]);
-            bindings.map(|binding| (found.clone(), binding)).collect()
+        Reference::Import {
+            import,
+            within,
+            modules,
+            ..
+        } => {
+            let found: Vec<(PathBuf, &str)> = if modules.is_empty() {
+                vec![use_file(file, &import.source, within, manifests)?]
+            } else {
+                let declared = modules.iter();
+                declared
+                    .filter_map(|module| declared_file(file, module, &import.source))
+                    .collect()
+            };
+            let named = found.into_iter().flat_map(|(found, item)| {
+                let module = import.source.strip_suffix(item).unwrap_or_default();
+                let written_out = Binding::source(module.trim_end_matches("::"));
+                let bindings = bound_in_file(import, item).into_iter().chain([written_out]);
+                bindings.map(move |binding| (found.clone(), binding))
+            });
+            named.collect()
         }
         Reference::Mod(decl) => vec![(mod_file(file, decl)?, Binding::source(&decl.name))],
     }))
@@ -287,11 +322,24 @@ fn library_file<'s>(
 ) -> Option<(PathBuf, &'s str)> {
     let (name, rest) = source.split_once("::").unwrap_or((source, ""));
     let root = manifests.rust_library(file.parent()?, name)?;
-    let module = root
-        .parent()
-        .filter(|_| !rest.is_empty())
-        .and_then(|dir| try_path(dir, rest));
-    Some(module.unwrap_or((root, rest)))
+    let children = root.parent()?.to_path_buf();
+    Some(file_inside(root, &children, rest))
+}
+
+/// The file `source` names from `file`, where it starts at the module that
+/// `file` declares by `module`.
+fn declared_file<'s>(file: &Path, module: &ModDecl, source: &'s str) -> Option<(PathBuf, &'s str)> {
+    let (_, rest) = source.split_once("::")?;
+    let module = mod_file(file, module)?;
+    let children = module_dir(&module)?;
+    Some(file_inside(module, &children, rest))
+}
+
+/// The file `rest` names inside the module of the file `module`, whose child
+/// modules are in `children`: the module's own for a name that is no module.
+fn file_inside<'s>(module: PathBuf, children: &Path, rest: &'s str) -> (PathBuf, &'s str) {
+    let child = (!rest.is_empty()).then(|| try_path(children, rest));
+    child.flatten().unwrap_or((module, rest))
 }
 
 /// The file a `mod` declaration in `file` names: `name.rs` or

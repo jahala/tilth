@@ -91,6 +91,7 @@ fn read(node: Node, src: &str, out: &mut Vec<Reference>) {
                 out.push(Reference::Import {
                     import: Import::new(statement, source, unquote(source, src), bindings),
                     within: Vec::new(),
+                    modules: Vec::new(),
                     exports: commonjs_export(node, src),
                 });
             }

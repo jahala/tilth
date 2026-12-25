@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
-use tilth_core::program::conflict;
+use tilth_core::program::{conflict, source};
 use tilth_core::{
     detect_file_type_with_content, outline_entries, FileType, OutlineEntry, OutlineKind, Parsed,
 };
@@ -283,11 +283,7 @@ pub(crate) fn signature_warnings<'a>(
 /// function it lies in.
 pub(crate) fn detect_conflicts(path: &Path, repo: &Path) -> Vec<Conflict> {
     let disk = repo.join(path);
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the structural diff reads strictly until #536"
-    )]
-    let Ok(content) = tilth_core::program::source::read_to_string(&disk) else {
+    let Ok(Some(content)) = source::read_source(&disk) else {
         return Vec::new();
     };
     let found = conflict::find(&content);
@@ -461,14 +457,15 @@ fn read_side(side: &Side, path: &Path, repo: &Path) -> Result<String, Unread> {
         reason = "by design: a revision spec is text, so a path that is not UTF-8 is not found in a revision"
     )]
     let path_str = path.to_string_lossy();
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the structural diff reads strictly until #536"
-    )]
+    // With its byte-order mark, as git gives the other side: a mark that only
+    // one side keeps would be a change.
     let read = |file: &Path| {
-        tilth_core::program::source::read_to_string(&repo.join(file)).map_err(|source| Unread::Io {
+        let bytes = source::read(&repo.join(file)).map_err(|source| Unread::Io {
             path: file.to_path_buf(),
             source,
+        })?;
+        source::into_text(bytes).ok_or_else(|| Unread::Binary {
+            path: file.to_path_buf(),
         })
     };
     match side {
@@ -566,6 +563,17 @@ mod tests {
             conflicts_of("a.txt", content),
             [(1, None, "1\n".into(), "2\n".into())]
         );
+    }
+
+    #[test]
+    fn invalid_utf8_does_not_hide_changed_symbols() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = Path::new("coffee.rs");
+        std::fs::write(dir.path().join(path), b"// caf\xe9\nfn coffee() {}\n").unwrap();
+        let content = read_side(&Side::WorkingTree, path, dir.path()).unwrap();
+        assert!(content.contains("caf�"));
+        let changes = symbol_changes(path, path, "", &content);
+        assert!(changes.iter().any(|(change, _)| change.name == "coffee"));
     }
 
     #[test]
