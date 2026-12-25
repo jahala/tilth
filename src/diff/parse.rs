@@ -5,7 +5,7 @@ use std::str::Lines;
 use tilth_core::program::detection::is_generated_by_name;
 
 #[derive(Debug)]
-pub struct FileDiff {
+pub(crate) struct FileDiff {
     pub path: PathBuf,
     /// The old side's path, when the patch names it apart from `path`: a
     /// rename, or a file of a pair outside git.
@@ -18,7 +18,7 @@ pub struct FileDiff {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum FileStatus {
+pub(crate) enum FileStatus {
     Added,
     Modified,
     Deleted,
@@ -31,13 +31,13 @@ pub enum FileStatus {
 /// A file's mode on both sides, when they differ: `0o100755` runs, and
 /// `0o100644` does not.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ModeChange {
+pub(crate) struct ModeChange {
     pub old: u32,
     pub new: u32,
 }
 
 #[derive(Debug)]
-pub struct Hunk {
+pub(crate) struct Hunk {
     pub old_start: u32,
     pub old_count: u32,
     pub new_start: u32,
@@ -46,7 +46,7 @@ pub struct Hunk {
 }
 
 #[derive(Debug, Clone)]
-pub struct DiffLine {
+pub(crate) struct DiffLine {
     pub kind: DiffLineKind,
     /// The line's number in the old file for a removed line, in the new file
     /// otherwise.
@@ -55,14 +55,14 @@ pub struct DiffLine {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DiffLineKind {
+pub(crate) enum DiffLineKind {
     Context,
     Added,
     Removed,
 }
 
 /// A lockfile or other file a tool writes, by its name.
-pub(crate) fn is_generated(path: &Path) -> bool {
+pub(super) fn is_generated(path: &Path) -> bool {
     path.file_name()
         .and_then(|n| n.to_str())
         .is_some_and(is_generated_by_name)

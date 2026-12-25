@@ -5,7 +5,7 @@ use super::change::FileOverlay;
 use super::warnings::Warning;
 
 #[derive(Debug)]
-pub struct CommitSummary {
+pub(crate) struct CommitSummary {
     pub hash: String,
     pub timestamp: i64,
     pub message: String,

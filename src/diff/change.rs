@@ -11,7 +11,7 @@ use super::parse::{FileStatus, ModeChange};
 
 /// What the old file, the new file or both have of one symbol.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Versions<T> {
+pub(crate) enum Versions<T> {
     Old(T),
     New(T),
     /// The old one, then the new one.
@@ -43,7 +43,7 @@ impl<T: Copy> Versions<T> {
 }
 
 #[derive(Debug)]
-pub struct SymbolChange {
+pub(crate) struct SymbolChange {
     pub name: String,
     /// As [`OutlineEntry::binds`].
     pub binds: Vec<String>,
@@ -65,14 +65,12 @@ pub struct SymbolChange {
 impl SymbolChange {
     /// `Type::method` for a member, the bare name at top level. Two methods
     /// of the same name in different types stay apart.
-    #[must_use]
     pub fn qualified_name(&self) -> String {
         qualified(&self.parent, &self.name)
     }
 
     /// Whether `name` names this symbol: its qualified name, spelled with
     /// `::` or `.`, or its bare name.
-    #[must_use]
     pub fn answers_to(&self, name: &str) -> bool {
         self.is_named(name) || self.is_at(&name.replace('.', "::"))
     }
@@ -87,7 +85,6 @@ impl SymbolChange {
         self.names().any(|own| qualified(&self.parent, own) == path)
     }
 
-    #[must_use]
     pub fn is_changed(&self) -> bool {
         !matches!(self.change, ChangeType::Unchanged)
     }
@@ -98,7 +95,6 @@ impl SymbolChange {
 
     /// The span to show, in the file that shows the change: the new one, or
     /// the old one for a symbol that is gone from there.
-    #[must_use]
     pub fn span(&self) -> LineRange {
         match self.spans {
             Versions::Both(old, _) if self.change.moved_away() => old,
@@ -118,13 +114,13 @@ pub(super) fn qualified(parent: &str, name: &str) -> String {
 
 /// What an edit of a symbol reaches: its callers, or its body alone.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Edit {
+pub(crate) enum Edit {
     Signature,
     Body,
 }
 
 #[derive(Debug, Clone)]
-pub enum ChangeType {
+pub(crate) enum ChangeType {
     Added,
     Deleted,
     Edited(Edit),
@@ -143,7 +139,7 @@ pub enum ChangeType {
 
 /// The file at the other end of a move, from the one that shows it.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum OtherEnd {
+pub(crate) enum OtherEnd {
     From(PathBuf),
     To(PathBuf),
 }
@@ -173,7 +169,7 @@ impl ChangeType {
 
 /// How an old and a new symbol were found to be one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum MatchConfidence {
+pub(crate) enum MatchConfidence {
     /// By their identity. A symbol nothing was found for has it too.
     Exact,
     /// By texts of the same structure.
@@ -185,7 +181,7 @@ pub enum MatchConfidence {
 }
 
 #[derive(Debug)]
-pub struct FileOverlay {
+pub(crate) struct FileOverlay {
     pub path: PathBuf,
     /// The old side's path, when it differs from `path`.
     pub old_path: Option<PathBuf>,
@@ -220,13 +216,13 @@ impl FileOverlay {
 
 /// Added and removed lines in a file's patch.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct LineCounts {
+pub(crate) struct LineCounts {
     pub added: usize,
     pub removed: usize,
 }
 
 #[derive(Debug)]
-pub struct Conflict {
+pub(crate) struct Conflict {
     pub line: u32,
     pub ours: String,
     pub theirs: String,

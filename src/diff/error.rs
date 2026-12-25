@@ -90,7 +90,7 @@ impl DiffError {
 
 /// Why a file of a diff shows no symbols.
 #[derive(Debug, Error)]
-pub enum Unread {
+pub(crate) enum Unread {
     #[error(transparent)]
     Git(#[from] GitError),
     #[error("cannot read {}: {source}", shown::path(path))]

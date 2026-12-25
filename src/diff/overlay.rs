@@ -30,7 +30,7 @@ pub(super) fn patch_overlays(raw: &str, sides: &Sides, repo: &Path) -> Vec<Unlin
 /// symbol that holds it (see `attribute_lines`). Lines no symbol takes, and
 /// all lines of a file with no outline, stay visible in `other_lines`.
 /// `repo` anchors git commands and working-tree reads.
-pub(crate) fn compute_overlay(file_diff: &FileDiff, sides: &Sides, repo: &Path) -> Unlinked {
+pub(super) fn compute_overlay(file_diff: &FileDiff, sides: &Sides, repo: &Path) -> Unlinked {
     let heading_side = if file_diff.status == FileStatus::Deleted {
         &sides.old
     } else {
@@ -102,7 +102,7 @@ fn is_import_or_export(kind: OutlineKind) -> bool {
 /// One file's overlay before moves are matched across files, which takes the
 /// text of each symbol that only one side of the file has.
 #[derive(Debug)]
-pub(crate) struct Unlinked {
+pub(super) struct Unlinked {
     pub(super) overlay: FileOverlay,
     /// By index into the overlay's changes. An import or an export is not
     /// among them: such a line is written where it is needed and never moves.
@@ -118,7 +118,7 @@ impl From<FileOverlay> for Unlinked {
 }
 
 /// Added and removed lines in a file's patch.
-pub(crate) fn count_changed_lines(hunks: &[Hunk]) -> LineCounts {
+fn count_changed_lines(hunks: &[Hunk]) -> LineCounts {
     let lines = || hunks.iter().flat_map(|h| &h.lines);
     let count = |kind| lines().filter(|l| l.kind == kind).count();
     LineCounts {

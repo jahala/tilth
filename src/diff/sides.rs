@@ -45,7 +45,7 @@ pub(super) fn expand_parent_shorthand(rev: &str) -> Result<String, DiffError> {
 
 /// Where one side of a diff reads a file's content from.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum Side {
+pub(super) enum Side {
     /// A committed blob: `git show <rev>:<path>`.
     Rev(String),
     /// The staged blob: `git show :<path>`.
@@ -60,7 +60,7 @@ pub(crate) enum Side {
 
 /// The old and new side of a diff.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Sides {
+pub(super) struct Sides {
     pub old: Side,
     pub new: Side,
 }

@@ -31,7 +31,7 @@ pub(crate) enum Warning {
 
 /// Warn when the same symbol has its signature changed in several files.
 /// Sorted, so the warnings come out in the same order every run.
-pub(crate) fn signature_warnings<'a>(
+pub(super) fn signature_warnings<'a>(
     overlays: impl IntoIterator<Item = &'a FileOverlay>,
 ) -> Vec<Warning> {
     let mut counts: std::collections::BTreeMap<String, u32> = std::collections::BTreeMap::new();

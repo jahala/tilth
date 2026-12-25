@@ -13,7 +13,7 @@ use tilth_core::{Lang, LineRange, OutlineEntry, OutlineKind};
 use super::change::qualified;
 
 #[derive(Debug, Clone)]
-pub struct DiffSymbol {
+pub(crate) struct DiffSymbol {
     pub identity: SymbolIdentity,
     /// As [`OutlineEntry::binds`].
     pub binds: Vec<String>,
@@ -31,7 +31,7 @@ pub struct DiffSymbol {
 }
 
 #[derive(Debug, Clone, Hash, Eq, PartialEq)]
-pub struct SymbolIdentity {
+pub(crate) struct SymbolIdentity {
     pub kind: OutlineKind,
     pub parent_path: String,
     pub name: String,
