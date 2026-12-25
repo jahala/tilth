@@ -2055,8 +2055,8 @@ again after deleting the repository it came from, and another fails if
 `format.rs` names a read. The pipeline:
 
 1. **Pick the source** (`Ask::new`, the one place both doors' arguments
-   become an `Ask`) — a patch wins over a log, a log over a file pair, a
-   file pair over `source`. A log keeps no search, blast or expand: both
+   become an `Ask`) — a patch, a log or a file pair, of which a call
+   names one at most, or else `source`. A log keeps no search, blast or expand: both
    doors ignore them (#585). `Source` names the changes: `Uncommitted`
    (default), `Staged`, `Rev` (any rev or rev range), `Files(a, b)`
    (file-to-file) or `Patch(path)` (read a `.patch` file). For a git

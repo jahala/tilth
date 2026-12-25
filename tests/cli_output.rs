@@ -637,6 +637,7 @@ fn a_command_line_tilth_cannot_take_exits_3() {
         "diff --log=-x",
         "diff --a src/lib.rs",
         "diff --patch src/lib.rs",
+        "diff --log HEAD --a src/lib.rs --b src/main.rs",
     ];
     assert_endings(
         dir.path(),

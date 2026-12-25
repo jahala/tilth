@@ -68,10 +68,10 @@ pub enum Ask<'a> {
 }
 
 impl<'a> Ask<'a> {
-    /// The question a door's arguments ask. One source is read, in this
-    /// order: a patch, a log, the file pair `a` and `b`, then `source`, which
-    /// is the uncommitted changes when absent. An error names an argument
-    /// that is option-shaped, or `a` or `b` given alone.
+    /// The question a door's arguments ask of one source: a patch, a log, the
+    /// file pair `a` and `b`, or else `source`, which is the uncommitted
+    /// changes when absent. An error names an argument that is option-shaped,
+    /// `a` or `b` given alone, or two sources given at once.
     #[expect(
         clippy::too_many_arguments,
         reason = "by design: one parameter per argument both doors take, so they pick the same source"
@@ -95,6 +95,16 @@ impl<'a> Ask<'a> {
             if value.is_some_and(|v| v.starts_with('-')) {
                 return Err(DiffError::OptionLike { argument });
             }
+        }
+        let has_pair = a.is_some() || b.is_some();
+        let given = match (patch, log) {
+            (Some(_), Some(_)) => Some("patch and log"),
+            (Some(_), None) if has_pair => Some("patch and the pair a and b"),
+            (None, Some(_)) if has_pair => Some("log and the pair a and b"),
+            _ => None,
+        };
+        if let Some(given) = given {
+            return Err(DiffError::TwoSources { given });
         }
         let scope = scope.map(str::to_owned);
         let from = if let Some(p) = patch {

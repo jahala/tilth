@@ -581,7 +581,7 @@ fn overview_counts_of_one_are_singular() {
 }
 
 #[test]
-fn ask_reads_one_source_a_patch_then_a_log_then_a_pair_then_source() {
+fn ask_reads_source_only_where_nothing_else_names_what_to_diff() {
     let rev = |r: &str| Source::Rev(r.to_string());
     assert_eq!(
         from_of(ask(None, None, None, None, None)),
@@ -608,31 +608,33 @@ fn ask_reads_one_source_a_patch_then_a_log_then_a_pair_then_source() {
     assert!(matches!(half, Err(DiffError::HalfAPair)), "{half:?}");
     let patch = Source::Patch(PathBuf::from("x.patch"));
     assert_eq!(
-        from_of(ask(
-            Some("staged"),
-            None,
-            None,
-            Some("x.patch"),
-            Some("HEAD")
-        )),
+        from_of(ask(Some("staged"), None, None, Some("x.patch"), None)),
         patch
     );
 
-    // A log wins over a pair, even one that lacks a side, and keeps no
-    // `search`, `blast` or `expand` (#585).
-    match ask(
-        Some("staged"),
-        Some("a.rs"),
-        None,
-        None,
-        Some("HEAD~5..HEAD"),
-    )
-    .unwrap()
-    {
+    // A log keeps no `search`, `blast` or `expand` (#585).
+    match ask(Some("staged"), None, None, None, Some("HEAD~5..HEAD")).unwrap() {
         Ask::Log {
             range, scope: None, ..
         } => assert_eq!(range, "HEAD~5..HEAD"),
         other => panic!("expected a log, got {other:?}"),
+    }
+}
+
+#[test]
+fn ask_refuses_two_sources_and_names_both() {
+    let (pair, patch, log) = (Some("a.rs"), Some("x.patch"), Some("HEAD"));
+    for (asked, given) in [
+        (ask(None, pair, pair, None, log), "log and the pair a and b"),
+        (ask(None, None, pair, None, log), "log and the pair a and b"),
+        (
+            ask(None, pair, pair, patch, None),
+            "patch and the pair a and b",
+        ),
+        (ask(None, None, None, patch, log), "patch and log"),
+    ] {
+        let words = format!("{given} cannot be combined: each names what to diff");
+        assert_eq!(asked.unwrap_err().to_string(), words);
     }
 }
 
