@@ -81,7 +81,7 @@ pub mod table {
 pub mod treesitter {
     pub use crate::lang::treesitter::{
         PASS_THROUGH_KINDS, WRAPPER_KINDS, decorators_start, extract_impl_type, is_body_of,
-        is_or_body_of, rebinds,
+        is_comment, is_or_body_of, rebinds,
     };
 }
 pub mod types {

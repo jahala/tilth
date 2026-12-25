@@ -247,13 +247,14 @@ fn at_every_budget_the_lines_shown_and_named_are_the_lines_asked_for() {
                 assert!(lines.is_empty(), "{}", context());
             }
             assert!(lines.starts_with(&before), "{}", context());
-            let mut both = lines.clone();
-            both.extend(Left::of(&out).lines());
+            let left = Left::of(&out).lines();
+            let mut both = [lines.as_slice(), &left].concat();
             if let Ask::Whole(view) = ask {
                 both.retain(|&n| view.shows(n));
             }
             assert_eq!(both, asked, "{}", context());
-            if lines == asked {
+            if left.is_empty() {
+                assert_eq!(lines, asked, "{}", context());
                 break;
             }
             before = lines;

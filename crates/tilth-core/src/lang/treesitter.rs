@@ -535,7 +535,9 @@ fn comments(node: tree_sitter::Node, end: tree_sitter::Point) -> Vec<tree_sitter
     found
 }
 
-pub(crate) fn is_comment(node: tree_sitter::Node) -> bool {
+/// Whether `node` is a comment.
+#[must_use]
+pub fn is_comment(node: tree_sitter::Node) -> bool {
     node.is_extra() && node.kind().contains("comment")
 }
 

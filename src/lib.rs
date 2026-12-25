@@ -54,11 +54,16 @@ pub mod __fuzz {
     pub use crate::read::outline::code::outline;
     pub use tilth_core::{DataFormat, Lang, LineRange};
 
-    /// Wrapper: `strip_noise` is `pub(crate)`, so we re-export via a function
-    /// rather than `pub use` (which Rust forbids for less-visible items).
+    /// The lines `strip_noise` leaves out of `content`, the text of a file at
+    /// `path`. None for a file that is not code.
     #[must_use]
     pub fn strip_noise(content: &str, path: &Path, range: LineRange) -> HashSet<u32> {
-        crate::strip::strip_noise(content, path, range)
+        let FileType::Code(lang) = tilth_core::detect_file_type(path) else {
+            return HashSet::new();
+        };
+        tilth_core::Parsed::new(content.to_owned(), lang).map_or_else(HashSet::new, |parsed| {
+            crate::strip::strip_noise(&parsed, path, range)
+        })
     }
 
     /// The outline of `content` as a test file in `lang`: the path's name
