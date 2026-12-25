@@ -11,7 +11,7 @@ use crate::lang::spec::{
     CallForms, EntryRules, LangSpec, NameRule, OutlineWords, OwnObject, SiblingRules, StdlibRule,
     StripFamily, TestRules,
 };
-use crate::lang::treesitter::{extract_definition_name, has_child, is_bodiless, join_rows, rows};
+use crate::lang::treesitter::{extract_definition_name, has_child, is_bodiless, one_line};
 
 /// The name a call calls, bare or with type arguments (`F<T>()`, a
 /// `generic_name`): free, through a member access, or through a
@@ -79,9 +79,7 @@ fn operator(node: Node, lines: &[&str]) -> Option<String> {
         .children(&mut cursor)
         .find(|c| c.kind() == "operator")?;
     let end = node.child_by_field_name("parameters")?.start_position();
-    let mut name = String::new();
-    join_rows(&mut name, rows(keyword.start_position(), end, lines));
-    Some(name)
+    Some(one_line(node, keyword.start_position(), end, lines))
 }
 
 /// Whether variable `node` is a `const`.

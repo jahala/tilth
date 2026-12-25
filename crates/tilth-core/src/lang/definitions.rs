@@ -620,6 +620,12 @@ mod tests {
                 &["total", "left", "right"][..],
             ),
             (Lang::Python, "MAX = 1\n", "assignment", &["MAX"]),
+            (
+                Lang::Cpp,
+                "template <typename T>\nstruct Till<\n    T,  // what it holds\n    void> {};\n",
+                "struct_specifier",
+                &["Till<T, void>"],
+            ),
             (Lang::Python, "self.x = 2\n", "assignment", &[]),
             (
                 Lang::Python,

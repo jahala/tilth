@@ -7,7 +7,7 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use tree_sitter::{Node, Point};
+use tree_sitter::Node;
 
 use super::names::{Exports, Written, parts};
 use super::read_code;
@@ -18,7 +18,7 @@ use crate::lang::detect_file_type_with_content;
 use crate::lang::import_rules::{Binding, Import, Members, Reference, is_under};
 use crate::lang::spec::LangSpec;
 use crate::lang::table::spec;
-use crate::lang::treesitter::{FUNCTION_KINDS, has_child};
+use crate::lang::treesitter::{FUNCTION_KINDS, has_child, last_row};
 use crate::manifests::Manifests;
 use crate::parsed::Parsed;
 use crate::search::bloom_walk::read_with_bloom_check;
@@ -566,9 +566,8 @@ impl Defined {
                                     .extended_type
                                     .and_then(|read| read(child, parsed.text()))
                                     .and_then(|name| parts(name).pop());
-                                let line = |at: Point| at.row as u32 + 1;
-                                let lines =
-                                    (line(child.start_position()), line(child.end_position()));
+                                let first = child.start_position().row as u32 + 1;
+                                let lines = (first, last_row(child) as u32 + 1);
                                 let place = Place {
                                     file,
                                     lines,

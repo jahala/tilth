@@ -5,7 +5,8 @@
 use tree_sitter::{Node, Point};
 
 use crate::lang::treesitter::{
-    DECORATOR_KINDS, PASS_THROUGH_KINDS, WRAPPER_KINDS, join_rows, last_row, rows,
+    DECORATOR_KINDS, PASS_THROUGH_KINDS, WRAPPER_KINDS, elide_middle, is_comment, last_row,
+    one_line, rows,
 };
 use crate::types::OutlineKind;
 
@@ -25,46 +26,11 @@ pub(crate) fn signature_of(
 /// comments. It starts at the definition, or at the `export`, the
 /// `template <...>` or the attribute before it on the same line.
 pub(crate) fn header(node: Node, end: Point, lines: &[&str]) -> String {
-    let mut text = String::new();
-    let mut from = header_start(node, lines);
-    // A comment opens with one of these in every language. Without one there
-    // is no comment to find in the tree, which would cost as much as the rest
-    // of the outline.
-    if rows(from, end, lines).any(|row| row.contains(['/', '#'])) {
-        for comment in comments(node, end) {
-            join_rows(&mut text, rows(from, comment.start_position(), lines));
-            from = comment.end_position();
-        }
-    }
-    join_rows(&mut text, rows(from, end, lines));
+    let mut text = one_line(node, header_start(node, lines), end, lines);
     // A Rust `where` clause holds its last comma, and C++'s `= default;` its
     // semicolon.
     text.truncate(text.trim_end_matches([';', ',', ' ']).len());
     elide_middle(text)
-}
-
-/// The comments in `node` that start before `end`, in source order.
-fn comments(node: Node, end: Point) -> Vec<Node> {
-    let mut found = Vec::new();
-    let mut cursor = node.walk();
-    while cursor.node().start_position() < end {
-        if is_comment(cursor.node()) {
-            found.push(cursor.node());
-        }
-        if cursor.goto_first_child() {
-            continue;
-        }
-        while !cursor.goto_next_sibling() {
-            if !cursor.goto_parent() {
-                return found;
-            }
-        }
-    }
-    found
-}
-
-fn is_comment(node: Node) -> bool {
-    node.is_extra() && node.kind().contains("comment")
 }
 
 /// Where the header of definition `node` starts: at the first of the wrappers
@@ -178,34 +144,26 @@ fn first_line_end(value: Node, mut end: Point) -> Point {
     before_open.unwrap_or(end)
 }
 
-/// Longest signature an outline prints whole. fastapi's `APIRouter.get`
-/// header runs to 14,000 characters of documented parameters.
-pub(crate) const MAX_SIGNATURE: usize = 120;
+/// The nodes a doc comment stands above when it documents a definition in
+/// them: `export function add() {}`, `res.send = function () {}`, `template
+/// <...>`, C's `struct bill { ... } bills[1];`.
+const DOCUMENTED_KINDS: &[&[&str]] = &[
+    WRAPPER_KINDS,
+    &[
+        "template_declaration",
+        "expression_statement",
+        "declaration",
+    ],
+];
 
-/// `text` with its middle replaced by `…` when it is longer than
-/// `MAX_SIGNATURE`: three quarters of the room for its start, the rest for
-/// its end, which holds a signature's return type.
-pub(crate) fn elide_middle(text: String) -> String {
-    if text.len() <= MAX_SIGNATURE {
-        return text;
-    }
-    let head = text.floor_char_boundary(MAX_SIGNATURE * 3 / 4);
-    let tail = text.ceil_char_boundary(text.len() - MAX_SIGNATURE / 4);
-    format!(
-        "{} … {}",
-        text[..head].trim_end(),
-        text[tail..].trim_start()
-    )
-}
-
-/// The doc comment above `node`: the comment right before it, and the
-/// comments directly above that one, line after line. Line comments (`//`,
-/// `///`, `#`) are one node per line, so a doc written in them is several
-/// comments; reading only the nearest kept a doc's last line alone. Each
-/// comment starts its own line, so one that trails the statement before
-/// `node` is no doc. The comments above the nearest touch the one below
-/// them: a blank line ends the doc. The nearest may sit a blank line above
-/// `node`, as a `/** */` block often does in JavaScript.
+/// The doc comment above `node`: the comment right before it, its decorators
+/// and what wraps it, and the comments directly above that one, line after
+/// line. Line comments (`//`, `///`, `#`) are one node per line, so a doc
+/// written in them is several comments; reading only the nearest kept a doc's
+/// last line alone. Each comment starts its own line, so one that trails the
+/// statement before `node` is no doc. The comments above the nearest touch the
+/// one below them: a blank line ends the doc. The nearest may sit a blank line
+/// above `node`, as a `/** */` block often does in JavaScript.
 pub(crate) fn doc_comment(node: Node, lines: &[&str]) -> Option<String> {
     let is_comment = |n: Node| {
         let kind = n.kind();
@@ -220,9 +178,17 @@ pub(crate) fn doc_comment(node: Node, lines: &[&str]) -> Option<String> {
     };
     // `above` ends on the line before `below` starts.
     let touches = |above: Node, below: Node| last_row(above) + 1 == below.start_position().row;
-    let nearest = node
-        .prev_sibling()
-        .filter(|p| is_comment(*p) && starts_its_line(*p))?;
+    let mut opening = node;
+    let nearest = loop {
+        let before = opening.prev_sibling();
+        opening = match before {
+            Some(before) if is_comment(before) && starts_its_line(before) => break before,
+            Some(before) if DECORATOR_KINDS.contains(&before.kind()) => before,
+            _ => opening
+                .parent()
+                .filter(|around| DOCUMENTED_KINDS.iter().any(|k| k.contains(&around.kind())))?,
+        };
+    };
     let mut block = vec![nearest];
     let mut top = nearest;
     while let Some(above) = top.prev_sibling() {
@@ -339,6 +305,82 @@ mod doc_comment_tests {
         let entries = entries_of(grouped, Lang::Go);
         let b = entries.iter().find(|e| e.name == "B").expect("B");
         assert_eq!(b.doc.as_deref(), Some("B is documented."));
+    }
+
+    /// The comment stands above the decorators and the wrapper of what it
+    /// documents. A block, an `#ifdef` or an error has a comment of its own.
+    #[test]
+    fn a_doc_stands_above_what_wraps_the_definition() {
+        for (lang, source) in [
+            (Lang::JavaScript, "// Doc.\nexport function add() {}\n"),
+            (Lang::JavaScript, "// Doc.\nexport default class Till {}\n"),
+            (Lang::JavaScript, "// Doc.\nres.send = function () {};\n"),
+            (
+                Lang::TypeScript,
+                "// Doc.\n@Component({})\nexport class Till {}\n",
+            ),
+            (Lang::TypeScript, "// Doc.\ndeclare function add(): void;\n"),
+            (
+                Lang::Python,
+                "# Doc.\n@cached\n@other\ndef add():\n    pass\n",
+            ),
+            (Lang::Python, "# Doc.\nLIMIT = 1\n"),
+            (Lang::Rust, "/// Doc.\n#[derive(Debug)]\nstruct Till;\n"),
+            (
+                Lang::Cpp,
+                "// Doc.\ntemplate <typename T>\nstruct Till {};\n",
+            ),
+            (
+                Lang::C,
+                "// Doc.\nstatic struct till { int at; } tills[1];\n",
+            ),
+        ] {
+            assert_eq!(first_doc(source, lang).as_deref(), Some("Doc."), "{source}");
+        }
+        for (lang, source) in [
+            (
+                Lang::C,
+                "// Doc.\n#ifdef TILL\nint ring(void) { return 0; }\n#endif\n",
+            ),
+            (
+                Lang::Cpp,
+                "// Doc.\nextern \"C\" {\nint ring() { return 0; }\n}\n",
+            ),
+            (
+                Lang::JavaScript,
+                "// Doc.\nwork();\nexport function add() {}\n",
+            ),
+        ] {
+            assert_eq!(first_doc(source, lang), None, "{source}");
+        }
+    }
+
+    /// Elixir documents a definition in an attribute, with those that say
+    /// more of it between. A module's is not of the function that follows.
+    #[test]
+    fn an_elixir_doc_attribute_documents_the_next_definition() {
+        for (source, doc) in [
+            ("@doc \"Doc.\"\ndef add(a), do: a\n", Some("Doc.")),
+            (
+                "@doc \"Doc.\"\n@spec add(atom) :: atom\n@impl true\ndef add(a), do: a\n",
+                Some("Doc."),
+            ),
+            ("@doc \"Doc.\"\n@callback add(atom) :: atom\n", Some("Doc.")),
+            ("@typedoc \"Doc.\"\n@type t :: atom\n", Some("Doc.")),
+            (
+                "@moduledoc \"Doc.\"\n@spec add(atom) :: atom\ndef add(a), do: a\n",
+                None,
+            ),
+            (
+                "@doc false\n@spec add(atom) :: atom\ndef add(a), do: a\n",
+                None,
+            ),
+        ] {
+            assert_eq!(first_doc(source, Lang::Elixir).as_deref(), doc, "{source}");
+        }
+        let types = "@typedoc \"Doc.\"\n@type t :: atom\n@type u :: atom\n";
+        let entries = entries_of(types, Lang::Elixir);
+        assert_eq!(entries[1].doc, None);
     }
 
     /// A comment that trails the statement before a definition documents
@@ -459,7 +501,10 @@ mod signature_tests {
         }
         let python = format!("def handler(\n{params}) -> Response:\n    return 1\n");
         let sig = signature_of(&python, Lang::Python, "handler").unwrap();
-        assert!(sig.len() <= super::MAX_SIGNATURE + 8, "{sig}");
+        assert!(
+            sig.len() <= crate::lang::treesitter::MAX_SIGNATURE + 8,
+            "{sig}"
+        );
         assert!(
             sig.starts_with("def handler(argument_0: str = None, "),
             "{sig}"

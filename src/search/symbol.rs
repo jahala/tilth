@@ -10,12 +10,12 @@ use tilth_core::program::lang::outline_language;
 use tilth_core::program::outline::{heading_text, parse_markdown};
 use tilth_core::program::parser;
 use tilth_core::program::scope::{
-    definition_owner, names_definition, names_module, split_qualified,
+    base_type_name, definition_owner, names_definition, names_module, split_qualified,
 };
 use tilth_core::program::table::spec;
 use tilth_core::program::treesitter::{
-    PASS_THROUGH_KINDS, WRAPPER_KINDS, decorators_start, extract_impl_trait, extract_impl_type,
-    extract_implemented_interfaces, is_body_of, is_or_body_of, rebinds,
+    PASS_THROUGH_KINDS, WRAPPER_KINDS, decorators_start, extract_impl_type,
+    extract_implemented_interfaces, is_body_of, is_or_body_of, last_row, rebinds,
 };
 use tilth_core::{FileType, Lang, Walk, detect_file_type_with_content};
 
@@ -625,7 +625,10 @@ impl DefinitionWalk<'_> {
         let query = self.wanted.name;
         let (row, label) = match node.kind() {
             "impl_item" => {
-                if extract_impl_trait(node, self.lines).as_deref() != Some(query) {
+                let implemented = node
+                    .child_by_field_name("trait")
+                    .and_then(|path| base_type_name(path, self.lines));
+                if implemented.as_deref() != Some(query) {
                     return;
                 }
                 let implementor = extract_impl_type(node, self.lines);
@@ -710,7 +713,7 @@ impl DefinitionWalk<'_> {
 fn range(node: tree_sitter::Node, wrapper_start: Option<usize>) -> (u32, u32) {
     let own = wrapper_start.unwrap_or_else(|| node.start_position().row);
     let start = decorators_start(node).map_or(own, |row| row.min(own));
-    (start as u32 + 1, node.end_position().row as u32 + 1)
+    (start as u32 + 1, last_row(node) as u32 + 1)
 }
 
 /// Whether the children of `node` sit one nesting level deeper than `node`,
@@ -2827,6 +2830,38 @@ impl Runner {
             SystemTime::now(),
         );
         assert_eq!((defs[0].line, defs[0].range()), (2, Some((1, 2))));
+    }
+
+    /// An `impl` names its trait by a path and with arguments too.
+    #[test]
+    fn an_implementation_is_found_by_the_last_name_of_its_trait() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let code = "impl Store for A {}\nimpl a::b::Store for B {}\nimpl a::Store<u8> for C {}\nimpl Store::Other for D {}\n";
+        std::fs::write(dir.path().join("lib.rs"), code).expect("write fixture");
+        let walk = Walk::new(dir.path(), WalkConfig::default());
+        let result = search("Store", walk, None, false).expect("search");
+        let found = result.matches.iter().filter_map(|hit| match &hit.kind {
+            HitKind::Impl { label, .. } => Some((hit.line, label.as_str())),
+            _ => None,
+        });
+        let mut found: Vec<_> = found.collect();
+        found.sort_unstable();
+        assert_eq!(
+            found,
+            [
+                (1, "impl Store for A"),
+                (2, "impl Store for B"),
+                (3, "impl Store for C"),
+            ]
+        );
+    }
+
+    /// The grammar ends a `#define` after its newline.
+    #[test]
+    fn a_macro_ends_on_its_own_last_line() {
+        let c = "#define LIMIT 10\n#define MAX(a, b) \\\n  ((a) > (b) ? (a) : (b))\nint x;\n";
+        assert_eq!(definition_range("m.c", c, "LIMIT"), Some((1, 1)));
+        assert_eq!(definition_range("m.c", c, "MAX"), Some((2, 3)));
     }
 
     /// `a::Store` asks for the trait that `a` holds; the types that implement

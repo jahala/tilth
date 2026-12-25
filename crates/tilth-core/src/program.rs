@@ -50,7 +50,7 @@ pub mod parser {
 }
 pub mod scope {
     pub use crate::search::scope::{
-        Holder, decorated_definition_line, definition_holder_at, definition_owner,
+        Holder, base_type_name, decorated_definition_line, definition_holder_at, definition_owner,
         enclosing_definition_at, matched_by_name, names_definition, names_module, split_qualified,
     };
 }
@@ -75,8 +75,8 @@ pub mod table {
 }
 pub mod treesitter {
     pub use crate::lang::treesitter::{
-        PASS_THROUGH_KINDS, WRAPPER_KINDS, decorators_start, extract_impl_trait, extract_impl_type,
-        extract_implemented_interfaces, is_body_of, is_or_body_of, rebinds,
+        PASS_THROUGH_KINDS, WRAPPER_KINDS, decorators_start, extract_impl_type,
+        extract_implemented_interfaces, is_body_of, is_or_body_of, last_row, rebinds,
     };
 }
 pub mod types {

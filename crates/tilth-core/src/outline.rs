@@ -4,13 +4,13 @@ use std::path::Path;
 
 use crate::imports::extract_imports;
 use crate::lang::definitions::{Definition, Reader, Thing};
-use crate::lang::entries::{self, doc_comment, elide_middle};
+use crate::lang::entries::{self, doc_comment};
 use crate::lang::import_rules::Import;
 use crate::lang::is_test_file;
 use crate::lang::table::spec;
 use crate::lang::treesitter::{
-    NodeTextMode, PASS_THROUGH_KINDS, is_or_body_of, is_type_reference, last_row, node_text_simple,
-    rows,
+    NodeTextMode, PASS_THROUGH_KINDS, elide_middle, is_or_body_of, is_type_reference, last_row,
+    node_text_simple, rows,
 };
 use crate::parsed::Parsed;
 use crate::test_structure::test_entries;
@@ -116,11 +116,7 @@ impl Entries {
     /// its first assignment: a later one sets it anew and is not listed.
     fn push(&mut self, node: tree_sitter::Node, entry: OutlineEntry) {
         let known = self.names.len();
-        if entry.binds.is_empty() {
-            self.names.insert(entry.name.clone());
-        } else {
-            self.names.extend(entry.binds.iter().cloned());
-        }
+        self.names.extend(entry.names().map(str::to_owned));
         let is_first = self.names.len() > known;
         if is_first || node.kind() != "assignment" {
             self.listed.push(entry);
@@ -208,9 +204,9 @@ fn node_to_entry(
         binds.clear();
     }
     Some(OutlineEntry {
+        binds,
         children,
         bodiless,
-        binds,
         ..entry_of(node, kind, format!("{keyword}{name}"), lines, lang)
     })
 }
@@ -1549,7 +1545,7 @@ struct point { int x; };
         let src = format!("const {{ {} }} = value;\n", fields.join(", "));
         let name = names(&src, Lang::JavaScript).remove(0);
         assert!(
-            name.len() <= crate::lang::entries::MAX_SIGNATURE + 8,
+            name.len() <= crate::lang::treesitter::MAX_SIGNATURE + 8,
             "{name}"
         );
         assert!(name.starts_with("{ field_0, ") && name.ends_with(", field_39 }"));

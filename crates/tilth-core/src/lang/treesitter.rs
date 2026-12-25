@@ -203,9 +203,7 @@ pub(crate) fn name_text(node: tree_sitter::Node, lines: &[&str]) -> String {
         .then(|| node.child_by_field_name("declarator"))
         .flatten();
     let end = parameters.map_or_else(|| node.end_position(), |p| p.start_position());
-    let mut text = String::new();
-    join_rows(&mut text, rows(node.start_position(), end, lines));
-    text
+    elide_middle(one_line(node, node.start_position(), end, lines))
 }
 
 /// The names `node` declares, one in each of its declarators: `a` and `b` in
@@ -241,8 +239,9 @@ pub(crate) fn bound_parts(target: tree_sitter::Node) -> Vec<tree_sitter::Node> {
             }
             kind if is_pattern(kind) => {
                 let mut cursor = node.walk();
-                let children: Vec<_> = node.named_children(&mut cursor).collect();
-                pending.extend(children.into_iter().rev().filter(|c| !c.is_extra()));
+                let first = pending.len();
+                pending.extend(node.named_children(&mut cursor).filter(|c| !c.is_extra()));
+                pending[first..].reverse();
             }
             _ => parts.push(node),
         }
@@ -463,7 +462,7 @@ pub(crate) fn rows<'a>(
 /// comma, and the trailing comma a formatter puts before a closing bracket
 /// dropped, so a signature reads the same however it is wrapped. A `\` that
 /// ends a row continues its line.
-pub(crate) fn join_rows<'a>(text: &mut String, rows: impl Iterator<Item = &'a str>) {
+fn join_rows<'a>(text: &mut String, rows: impl Iterator<Item = &'a str>) {
     for row in rows {
         let row = row.trim_end().trim_end_matches('\\').trim();
         if row.is_empty() {
@@ -481,9 +480,77 @@ pub(crate) fn join_rows<'a>(text: &mut String, rows: impl Iterator<Item = &'a st
     }
 }
 
+/// The text of `node` from `start`, which can be before it, to `end`, on one
+/// line and without its comments.
+pub(crate) fn one_line(
+    node: tree_sitter::Node,
+    start: tree_sitter::Point,
+    end: tree_sitter::Point,
+    lines: &[&str],
+) -> String {
+    let mut text = String::new();
+    let mut from = start;
+    // A comment opens with one of these in every language. Without one there
+    // is no comment to find in the tree, which would cost as much as the rest
+    // of the outline.
+    if rows(from, end, lines).any(|row| row.contains(['/', '#'])) {
+        for comment in comments(node, end) {
+            join_rows(&mut text, rows(from, comment.start_position(), lines));
+            from = comment.end_position();
+        }
+    }
+    join_rows(&mut text, rows(from, end, lines));
+    text
+}
+
+/// The comments in `node` that start before `end`, in source order.
+fn comments(node: tree_sitter::Node, end: tree_sitter::Point) -> Vec<tree_sitter::Node> {
+    let mut found = Vec::new();
+    let mut cursor = node.walk();
+    while cursor.node().start_position() < end {
+        if is_comment(cursor.node()) {
+            found.push(cursor.node());
+        }
+        if cursor.goto_first_child() {
+            continue;
+        }
+        while !cursor.goto_next_sibling() {
+            if !cursor.goto_parent() {
+                return found;
+            }
+        }
+    }
+    found
+}
+
+pub(crate) fn is_comment(node: tree_sitter::Node) -> bool {
+    node.is_extra() && node.kind().contains("comment")
+}
+
+/// Longest signature or name printed whole. fastapi's `APIRouter.get`
+/// header runs to 14,000 characters of documented parameters.
+pub(crate) const MAX_SIGNATURE: usize = 120;
+
+/// `text` with its middle replaced by `…` when it is longer than
+/// `MAX_SIGNATURE`: three quarters of the room for its start, the rest for
+/// its end, which holds a signature's return type.
+pub(crate) fn elide_middle(text: String) -> String {
+    if text.len() <= MAX_SIGNATURE {
+        return text;
+    }
+    let head = text.floor_char_boundary(MAX_SIGNATURE * 3 / 4);
+    let tail = text.ceil_char_boundary(text.len() - MAX_SIGNATURE / 4);
+    format!(
+        "{} … {}",
+        text[..head].trim_end(),
+        text[tail..].trim_start()
+    )
+}
+
 /// The last row `node` holds text on. A Rust line comment and a C `#define`
 /// end after their newline, at column 0 of the next row.
-pub(crate) fn last_row(node: tree_sitter::Node) -> usize {
+#[must_use]
+pub fn last_row(node: tree_sitter::Node) -> usize {
     let end = node.end_position();
     if end.column == 0 && end.row > node.start_position().row {
         end.row - 1
@@ -516,14 +583,6 @@ pub(crate) fn node_text_simple(
     } else {
         text.to_owned()
     }
-}
-
-/// Extract trait name from Rust `impl Trait for Type` node.
-/// Returns None for inherent impls (no trait).
-#[must_use]
-pub fn extract_impl_trait(node: tree_sitter::Node, lines: &[&str]) -> Option<String> {
-    let trait_node = node.child_by_field_name("trait")?;
-    Some(node_text_simple(trait_node, lines, NodeTextMode::Full))
 }
 
 /// Extract implementing type from Rust `impl ... for Type` node.

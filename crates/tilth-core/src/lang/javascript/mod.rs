@@ -210,7 +210,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::lang::definitions::Reader;
+    use crate::lang::definitions::{Definition, Reader};
     use crate::parsed::parse;
     use crate::types::Lang;
 
@@ -232,7 +232,7 @@ mod tests {
             assert_eq!(export.kind(), "export_statement", "{source}");
             let lines: Vec<&str> = source.lines().collect();
             let read = DEFINES.read(export, &lines, Reader::Scope);
-            let first = read.as_ref().map(|definition| definition.name());
+            let first = read.as_ref().map(Definition::name);
             assert_eq!(first, name, "{source}");
         }
     }

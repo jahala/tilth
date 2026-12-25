@@ -151,8 +151,10 @@ crates/tilth-core/src/
 │   │                    imports leave the project; Import and the other data its reader
 │   │                    gives; the node helpers the readers share
 │   ├── detection.rs     Generated / minified detection
-│   └── treesitter.rs    extract_definition_name, the kinds that wrap
-│                        definitions, compiled_query (the compiled-`Query` cache)
+│   └── treesitter.rs    extract_definition_name, bound_parts (the names in a
+│                        pattern), one_line (a node's text without its
+│                        comments), the kinds that wrap definitions,
+│                        compiled_query (the compiled-`Query` cache)
 │
 └── index/           Pre-computed indexes used by the relational-query paths
     ├── mod.rs
@@ -870,16 +872,20 @@ The biggest production-only file in the subsystem. Three layers stacked:
      make one local, and a flag with `g` in it (`-g`, `-gA`) makes it
      global. A wrapper is not a definition of its own; the declaration
      it wraps is. A definition's line is the line of its name, its
-     range is the whole declaration, and that opens with the decorators or attributes beside it
+     range is the whole declaration, and that opens with the
+     decorators or attributes beside it
      (`treesitter::decorators_start`), so its name line is not also a
-     usage and an expanded result shows its decorators.
+     usage and an expanded result shows its decorators. A Rust `impl`
+     implements the trait its path ends with, `Store` in
+     `impl a::Store<u8> for B {}`.
    - A qualified query (`B::run`, `B.run`, `crate::m::B::run`) is split
      by `scope::split_qualified` into an owner and a bare name. Its
      definitions are those of the bare name that
      `scope::names_definition` matches: the query's segments agree,
      from the end, with the definition's owner (`scope::definition_owner`:
-     the enclosing type, the type of a Rust `impl`, a Go receiver, or the
-     class in a C++ out-of-line declarator) followed by its own name, so
+     the enclosing type, the type of a Rust `impl`, a Go receiver, the
+     class in a C++ out-of-line declarator, or the object a JavaScript
+     function is set on) followed by its own name, so
      an Elixir `defmodule MyApp.Accounts` or a Ruby `class Admin::User`
      is found by its full name. `Self`, `self`, `this` and `cls` match
      any owner, and never a definition with none. A top-level definition also matches when the qualifier
@@ -1586,8 +1592,9 @@ So a new language is its own file and the lines that point at it:
   application files, the cases of a test file), how its
   definitions read as outline entries (`EntryRules`: nodes that only
   group definitions, which definitions are entries, the doc comment, the
-  signature, and the nodes that hold a definition's code where the grammar gives them no
-  `body` field, before which a signature ends), the words its outline
+  signature, and the nodes that hold a definition's code where the
+  grammar gives them no `body` field, before which a signature ends), the
+  words its outline
   prints (`OutlineWords`), and its `ImportRules`. An answer most
   languages share has a name, as `TestRules::BY_DIRECTORY`,
   `EntryRules::COMMON` and `OutlineWords::COMMON` do.
@@ -1692,11 +1699,13 @@ does. A name without a type is one only when it is the class's own.
 The outline reads with `Definitions::read_or`: `enum { LEFT }` has no name
 to be searched by, and is an entry all the same. A declaration is one entry,
 named by its targets as written (`a, b`, `{ a, at: b }`), and `binds` holds the
-names in them, so `OutlineEntry::defines` finds it by each. What else an entry says is
-the outline's, or the language's where languages differ (`EntryRules`): what a
-Go group holds is listed beside it, as is what a Kotlin `companion object`, a C
-declaration of a variable (`struct bill { ... } bills[1];`) or the statement
-around an assignment or a TypeScript `namespace` does, and an Elixir `@doc` is a doc comment. Python and
+names in them, so `OutlineEntry::names` gives each to who looks one up. What
+else an entry says is the outline's, or the language's where languages differ
+(`EntryRules`): what a Go group holds is listed beside it, as is what a Kotlin
+`companion object`, a C declaration of a variable (`struct bill { ... }
+bills[1];`) or the statement around an assignment or a TypeScript `namespace`
+does. A doc comment stands above the decorators and the wrapper of what it
+documents, and in Elixir it is the `@doc` above it. Python and
 Ruby define a name by its first assignment, so a later one is no entry. An
 import defines nothing. Its node kinds, or in Elixir and Ruby the words it
 starts with, stand in the language's `ImportRules`, since the query there also

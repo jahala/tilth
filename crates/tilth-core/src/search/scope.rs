@@ -581,7 +581,8 @@ fn declarator_scope(node: tree_sitter::Node, lines: &[&str]) -> Option<String> {
 
 /// The bare name of a type node: `Wrap` for `Wrap<T>`, `Foo` for
 /// `crate::a::Foo`, `*Foo` or `&Foo`.
-pub(super) fn base_type_name(node: tree_sitter::Node, lines: &[&str]) -> Option<String> {
+#[must_use]
+pub fn base_type_name(node: tree_sitter::Node, lines: &[&str]) -> Option<String> {
     match node.kind() {
         "type_identifier" | "identifier" | "namespace_identifier" | "constant" => {
             Some(node_text_simple(node, lines, NodeTextMode::Full))

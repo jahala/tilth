@@ -344,10 +344,13 @@ fn target_from_entry(
     path: PathBuf,
     other_def_count: usize,
 ) -> ResolvedTarget {
-    let mut binds = entry.binds.iter();
-    let name = binds.find(|bound| *bound == name).or(entry.binds.first());
+    let name = if entry.defines(name) {
+        name
+    } else {
+        entry.names().next().unwrap_or(name)
+    };
     ResolvedTarget {
-        name: name.unwrap_or(&entry.name).clone(),
+        name: name.to_owned(),
         path,
         start_line: entry.start_line,
         end_line: entry.end_line,
@@ -519,13 +522,10 @@ impl Body {
             (head, cap - head)
         };
         let ends = all[..head].iter().chain(&all[all.len() - tail..]);
-        let mut lines: Vec<String> = ends.map(ToString::to_string).collect();
-        // The range of a C macro ends on the line after it.
-        lines.pop_if(|line| line.is_empty());
         Self {
-            head: head.min(lines.len()),
+            head,
             left_out: all.len() - head - tail,
-            lines,
+            lines: ends.map(ToString::to_string).collect(),
         }
     }
 
@@ -2365,13 +2365,34 @@ pub fn target() {
         assert_eq!(held(&body), ("a\nb\nc".to_owned(), 3, 0));
     }
 
-    /// The range of a C macro ends on the line after it, which is no line of
-    /// its body when it is blank.
+    /// The grammar ends a C macro on the line after it, which is no line of its
+    /// body.
     #[test]
     fn a_body_holds_no_blank_last_line() {
-        let body = |cap| held(&Body::slice("a\nb\nc\nd\n\n", 1, 5, cap));
-        assert_eq!(body(60), ("a\nb\nc\nd".to_owned(), 4, 0));
-        assert_eq!(body(3), ("a\nb".to_owned(), 2, 2));
+        let tmp = tempfile::tempdir().unwrap();
+        let code = "#define LIMIT \\\n  10\n\n#define MAX(a) \\\n  (a)\n\nint x;\n";
+        write_fixture(tmp.path(), "m.c", code);
+        for (name, whole) in [
+            ("LIMIT", "#define LIMIT \\\n  10"),
+            ("MAX", "#define MAX(a) \\\n  (a)"),
+        ] {
+            let bloom = BloomFilterCache::default();
+            let walk = Walk::new(tmp.path(), WalkConfig::default());
+            let config = Config::default();
+            let result = gather(name, walk, &bloom, GrokCaps::default(), &config).unwrap();
+            assert_eq!(held(&result.body), (whole.to_owned(), 2, 0));
+        }
+        write_fixture(
+            tmp.path(),
+            "f.c",
+            "#define go run\n\nvoid f(void) { go(); }\n",
+        );
+        let bloom = BloomFilterCache::default();
+        let walk = Walk::new(tmp.path(), WalkConfig::default());
+        let config = Config::default();
+        let result = gather("f", walk, &bloom, GrokCaps::default(), &config).unwrap();
+        let (_, body) = result.delegate_body.expect("the macro f calls");
+        assert_eq!(held(&body), ("#define go run".to_owned(), 1, 0));
     }
 
     // -- grok body integration --------------------------------------------
