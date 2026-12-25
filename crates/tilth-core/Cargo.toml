@@ -55,7 +55,7 @@ ignore = { workspace = true }
 memchr = { workspace = true }
 
 # Concurrent cache
-dashmap = { workspace = true }
+dashmap = "6"
 
 # Project manifests import resolution reads: Cargo.toml, and the globs of
 # a workspace's members
@@ -71,7 +71,7 @@ fastbloom = "0.17"
 # Read opens: O_NONBLOCK so a pipe with no writer cannot block the open,
 # cleared again on a regular file's handle
 [target.'cfg(unix)'.dependencies]
-rustix = { version = "1", features = ["fs"] }
+rustix = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }

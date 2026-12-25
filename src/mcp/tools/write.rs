@@ -886,6 +886,31 @@ mod tests {
         }
     }
 
+    /// What is in the way is named, and `overwrite: true` is not offered as the
+    /// way past it: a file, or a link that leads nowhere, where the path needs
+    /// a folder.
+    #[test]
+    fn a_folder_that_cannot_be_made_is_named() {
+        let (_tmp, root) = checkout();
+        let mut blocked = vec!["c.txt"];
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink("nowhere", root.join("link")).unwrap();
+            blocked.push("link");
+        }
+        for folder in blocked {
+            let [_, overwrite, append] = each_mode(Path::new(""), format!("{folder}/x.txt"));
+            let why = format!(
+                "\nerror: cannot make the folder {}: its path holds a file, or a link that leads nowhere",
+                shown::path(&root.join(folder))
+            );
+            for entry in [overwrite, append] {
+                let out = write_under(&root, std::slice::from_ref(&entry)).unwrap_err();
+                assert!(out.ends_with(&why), "{entry}: {out}");
+            }
+        }
+    }
+
     #[cfg(unix)]
     #[test]
     fn a_hash_edit_of_a_link_to_nothing_finds_no_file() {
