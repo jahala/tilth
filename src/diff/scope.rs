@@ -6,7 +6,7 @@ use tilth_core::WalkConfig;
 use tilth_core::program::canonical;
 
 use super::answer::Function;
-use super::change::{ChangeType, FileOverlay};
+use super::change::FileOverlay;
 use super::error::DiffError;
 use crate::git::{self, GitError};
 use crate::scope::{ScopeError, is_denied};
@@ -223,7 +223,7 @@ pub(super) fn function(file: &FileOverlay, name: &str) -> Function {
             .map(|(i, _)| i)
             .collect();
     }
-    let changed = |i: &usize| !matches!(file.symbol_changes[*i].change, ChangeType::Unchanged);
+    let changed = |i: &usize| file.symbol_changes[*i].is_changed();
     if candidates.iter().any(changed) {
         candidates.retain(changed);
     }

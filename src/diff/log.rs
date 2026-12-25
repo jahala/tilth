@@ -4,12 +4,11 @@ use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use super::answer::{Answer, CommitSummary, Nothing};
-use super::change::{ChangeType, FileOverlay};
 use super::error::DiffError;
 use super::moves::cross_file_matching;
 use super::overlay::patch_overlays;
 use super::scope::{Hit, ScopeSpec, checkout};
-use super::sides::{Side, Sides, Source, run_git_diff};
+use super::sides::{Source, resolve_sides, run_git_diff};
 use crate::git::{self, Git};
 
 /// Log mode pipeline: run per-commit diffs into commit summaries, each
@@ -63,13 +62,10 @@ pub(super) fn log(
             }
             empty.clone().unwrap_or_default()
         };
-        let commit_source = Source::Rev(format!("{parent}..{hash}"));
-        let sides = Sides {
-            old: Side::Rev(parent),
-            new: Side::Rev(hash.to_string()),
-        };
-        let raw = run_git_diff(&commit_source, &sides, repo)?;
-        let mut overlays = build_overlays(&raw, &sides, repo);
+        let change = Source::Rev(format!("{parent}..{hash}"));
+        let sides = resolve_sides(&change, repo)?;
+        let raw = run_git_diff(&change, &sides, repo)?;
+        let mut overlays = cross_file_matching(patch_overlays(&raw, &sides, repo));
         if let Some(spec) = scope {
             overlays.retain(|o| spec.hit(o).is_some());
             // `file:function` keeps the commits that changed the function,
@@ -82,7 +78,7 @@ pub(super) fn log(
                 for overlay in &mut overlays {
                     overlay
                         .symbol_changes
-                        .retain(|c| !matches!(c.change, ChangeType::Unchanged) && c.answers_to(f));
+                        .retain(|c| c.is_changed() && c.answers_to(f));
                 }
                 overlays.retain(|o| !o.symbol_changes.is_empty());
             }
@@ -110,12 +106,6 @@ pub(super) fn log(
         commits: summaries,
         now,
     })
-}
-
-/// Parse a patch and build one overlay per file, then match moves across
-/// files.
-pub(super) fn build_overlays(raw: &str, sides: &Sides, repo: &Path) -> Vec<FileOverlay> {
-    cross_file_matching(patch_overlays(raw, sides, repo))
 }
 
 #[cfg(test)]

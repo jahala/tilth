@@ -10,6 +10,8 @@ use tilth_core::program::lines::{line_of, lines_of};
 use tilth_core::program::outline::{header_end, walk_top_level};
 use tilth_core::{Lang, LineRange, OutlineEntry, OutlineKind};
 
+use super::change::qualified;
+
 #[derive(Debug, Clone)]
 pub struct DiffSymbol {
     pub identity: SymbolIdentity,
@@ -78,16 +80,9 @@ impl Parent {
     /// Each name is joined as it is, never split again, since a name such
     /// as `impl fmt::Display for Foo` holds a `::` of its own.
     fn child(&self, name: &str) -> Self {
-        let join = |path: &str, segment: &str| {
-            if path.is_empty() {
-                segment.to_string()
-            } else {
-                format!("{path}::{segment}")
-            }
-        };
         Self {
-            path: join(&self.path, name),
-            display: join(&self.display, &display_segment(name)),
+            path: qualified(&self.path, name),
+            display: qualified(&self.display, &display_segment(name)),
         }
     }
 }
@@ -416,7 +411,7 @@ fn walk_ast_for_hash(
         let start = node.start_byte();
         let end = node.end_byte();
         let text = &source_bytes[start..end];
-        let trimmed = trim_ascii(text);
+        let trimmed = text.trim_ascii();
 
         if let Some(nr) = name_range {
             // If this leaf overlaps the name range, skip its text
@@ -433,18 +428,6 @@ fn walk_ast_for_hash(
             walk_ast_for_hash(child, source_bytes, name_range, hasher);
         }
     }
-}
-
-fn trim_ascii(bytes: &[u8]) -> &[u8] {
-    let start = bytes
-        .iter()
-        .position(|b| !b.is_ascii_whitespace())
-        .unwrap_or(bytes.len());
-    let end = bytes
-        .iter()
-        .rposition(|b| !b.is_ascii_whitespace())
-        .map_or(start, |p| p + 1);
-    &bytes[start..end]
 }
 
 #[cfg(test)]

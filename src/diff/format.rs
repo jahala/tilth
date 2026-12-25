@@ -78,8 +78,6 @@ fn format_overview(
     expanded: &[(usize, usize)],
     budget: Option<u64>,
 ) -> String {
-    let scope = Path::new(".");
-
     let counts = tally([overlays]);
     let header = |tokens: Option<u64>| {
         let mut header = format!("# Diff: {source_label} — {counts}");
@@ -96,7 +94,7 @@ fn format_overview(
         let overlay = &overlays[file];
         let change = &overlay.symbol_changes[symbol];
         // Named as a scope names it.
-        let name = format!("{}:{}", rel(&overlay.path, scope), change.qualified_name());
+        let name = format!("{}:{}", shown_path(&overlay.path), change.qualified_name());
         Section {
             names: None,
             ..change_section(&name, change)
@@ -190,8 +188,13 @@ fn title(file: &FileOverlay) -> String {
         0 => String::new(),
         n => format!(", {n} {}", noun(n, "symbol", "symbols")),
     };
-    let path = rel(&file.path, Path::new("."));
+    let path = shown_path(&file.path);
     format!("{path} ({}{symbols})", what_happened(file))
+}
+
+/// A changed path as an answer names it, from where the diff ran.
+fn shown_path(path: &Path) -> String {
+    rel(path, Path::new("."))
 }
 
 /// What happened to a file: its line counts, which a text file always has,
@@ -199,7 +202,7 @@ fn title(file: &FileOverlay) -> String {
 fn what_happened(file: &FileOverlay) -> String {
     let from = |how: &str| {
         let old = file.old_path.as_deref()?;
-        Some(format!("{how} from {}", rel(old, Path::new("."))))
+        Some(format!("{how} from {}", shown_path(old)))
     };
     let lines = file
         .lines
@@ -249,8 +252,7 @@ fn what_happened(file: &FileOverlay) -> String {
 ///
 /// Over `budget`, the lines outside symbols are left out first ([`Item`]).
 fn format_file_detail(overlay: &FileOverlay, warnings: &[Warning], budget: Option<u64>) -> String {
-    let scope = Path::new(".");
-    let rel_path = rel(&overlay.path, scope);
+    let rel_path = shown_path(&overlay.path);
 
     let mut sections: Vec<Section> = overlay
         .changed_symbols()
@@ -364,7 +366,7 @@ fn conflict_sections(file: &FileOverlay) -> impl Iterator<Item = Section> + '_ {
     file.conflicts.iter().enumerate().map(move |(i, conflict)| {
         let mut heading = String::new();
         if i == 0 {
-            let path = rel(&file.path, Path::new("."));
+            let path = shown_path(&file.path);
             let _ = writeln!(heading, "\n# Conflicts: {} in {path}", file.conflicts.len());
         }
         let name = conflict.enclosing_fn.as_deref().unwrap_or("<top level>");
@@ -439,7 +441,7 @@ fn log_line(overlay: &FileOverlay) -> String {
             )
         })
         .collect();
-    let path = rel(&overlay.path, Path::new("."));
+    let path = shown_path(&overlay.path);
     let file = format!("  {path} ({})", what_happened(overlay));
     if markers.is_empty() {
         file
@@ -532,11 +534,10 @@ fn change_label(change: &SymbolChange) -> String {
 
 /// Where a moved symbol was or went, or what a renamed one was called.
 fn other_end(change: &ChangeType) -> Option<String> {
-    let shown = |path: &Path| rel(path, Path::new("."));
     match change {
         ChangeType::Moved { other, .. } => Some(match other {
-            OtherEnd::From(old) => format!("from {}", shown(old)),
-            OtherEnd::To(new) => format!("to {}", shown(new)),
+            OtherEnd::From(old) => format!("from {}", shown_path(old)),
+            OtherEnd::To(new) => format!("to {}", shown_path(new)),
         }),
         ChangeType::Renamed {
             old_name,

@@ -4,7 +4,7 @@ use std::path::Path;
 use rayon::prelude::*;
 use tilth_core::{FileType, OutlineKind, detect_file_type_with_content};
 
-use super::change::{ChangeType, FileOverlay, LineCounts, SymbolChange};
+use super::change::{FileOverlay, LineCounts, SymbolChange};
 use super::error::Unread;
 use super::gaps::{self, Region, ViewLine};
 use super::matching::match_with_texts;
@@ -210,9 +210,7 @@ fn innermost_owner(changes: &[SymbolChange], kind: DiffLineKind, line: u32) -> O
     changes
         .iter()
         .enumerate()
-        .filter(|(_, c)| {
-            kind == DiffLineKind::Context || !matches!(c.change, ChangeType::Unchanged)
-        })
+        .filter(|(_, c)| kind == DiffLineKind::Context || c.is_changed())
         .filter_map(|(i, c)| {
             let span = if kind == DiffLineKind::Removed {
                 c.spans.before()?
@@ -254,6 +252,7 @@ mod tests {
     use tilth_core::program::shown;
 
     use super::*;
+    use crate::diff::change::ChangeType;
     use crate::diff::parse::DiffLine;
     use crate::diff::sides::{Source, resolve_sides, run_git_diff};
     use crate::diff::tests::{
@@ -402,13 +401,14 @@ mod tests {
     fn changed_symbols(source: &Source, dir: &Path) -> Vec<(PathBuf, Option<String>, Vec<String>)> {
         let sides = resolve_sides(source, dir).unwrap();
         let raw = run_git_diff(source, &sides, dir).unwrap();
-        crate::diff::log::build_overlays(&raw, &sides, dir)
+        patch_overlays(&raw, &sides, dir)
             .into_iter()
-            .map(|o| {
+            .map(|file| {
+                let o = file.overlay;
                 let names = o
                     .symbol_changes
                     .into_iter()
-                    .filter(|c| !matches!(c.change, ChangeType::Unchanged))
+                    .filter(SymbolChange::is_changed)
                     .map(|c| c.name)
                     .collect();
                 (o.path, o.read_error.map(|e| e.to_string()), names)

@@ -331,7 +331,7 @@ pub(super) mod tests {
     fn changed(lang: Lang, old: &str, new: &str) -> Vec<(String, ChangeType)> {
         changes_for(lang, old, new)
             .into_iter()
-            .filter(|c| !matches!(c.change, ChangeType::Unchanged))
+            .filter(SymbolChange::is_changed)
             .map(|c| (c.qualified_name(), c.change))
             .collect()
     }

@@ -21,7 +21,7 @@ use std::time::SystemTime;
 use tilth_core::WalkConfig;
 
 pub(crate) use self::answer::{Answer, Nothing};
-use self::change::{ChangeType, FileOverlay};
+use self::change::FileOverlay;
 use self::conflicts::detect_conflicts;
 pub use self::error::{DiffError, Unread};
 use self::gaps::ViewLine;
@@ -298,8 +298,7 @@ fn keep_search_matches(overlay: &mut FileOverlay, term: &str) -> bool {
         })
     };
     overlay.symbol_changes.retain(|c| {
-        !matches!(c.change, ChangeType::Unchanged)
-            && (c.qualified_name().to_lowercase().contains(&term) || has_term(&c.lines))
+        c.is_changed() && (c.qualified_name().to_lowercase().contains(&term) || has_term(&c.lines))
     });
     !overlay.symbol_changes.is_empty() || has_term(&overlay.other_lines)
 }
@@ -317,7 +316,7 @@ fn expanded(files: &[FileOverlay], n: usize) -> Vec<(usize, usize)> {
                 .enumerate()
                 .map(move |(s, c)| ((f, s), c))
         })
-        .filter(|(_, c)| !matches!(c.change, ChangeType::Unchanged) && !c.lines.is_empty())
+        .filter(|(_, c)| c.is_changed() && !c.lines.is_empty())
         .take(n)
         .map(|(at, _)| at)
         .collect()

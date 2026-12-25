@@ -87,6 +87,11 @@ impl SymbolChange {
         self.names().any(|own| qualified(&self.parent, own) == path)
     }
 
+    #[must_use]
+    pub fn is_changed(&self) -> bool {
+        !matches!(self.change, ChangeType::Unchanged)
+    }
+
     fn names(&self) -> impl Iterator<Item = &String> {
         std::iter::once(&self.name).chain(&self.binds)
     }
@@ -209,9 +214,7 @@ impl FileOverlay {
     }
 
     pub(crate) fn changed_symbols(&self) -> impl Iterator<Item = &SymbolChange> {
-        self.symbol_changes
-            .iter()
-            .filter(|c| !matches!(c.change, ChangeType::Unchanged))
+        self.symbol_changes.iter().filter(|c| c.is_changed())
     }
 }
 
