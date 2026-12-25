@@ -186,6 +186,12 @@ overflow-checks = false
 [profile.release.build-override]
 opt-level = 2
 
+# The tests run in this profile, checks for overflow and debug assertions
+# included. Unoptimized, the library's tests took four times as long (58 s
+# against 15 s on a Mac), and a rebuild after a change was no quicker.
+[profile.dev]
+opt-level = 1
+
 # Optimized but fast to compile, for timing runs during development
 [profile.fast]
 inherits = "release"
