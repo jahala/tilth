@@ -165,11 +165,7 @@ fn target_seen_in_scope(target: &str, walk: Walk<'_>) -> bool {
         // One finder per walker thread, its buffers reused for every file.
         let mut finder = tilth_core::program::source::StreamFinder::new(target.as_bytes());
         move |path: &Path| {
-            // Streamed through the finder's buffer, so a multi-gigabyte file
-            // costs one chunk of memory, and the scan stops at the first
-            // match. The open never blocks, so a pipe swapped in for the
-            // file after the walk listed it reads as empty. A file that
-            // cannot be read counts as not naming the target.
+            // Read in chunks: the file can be of any size.
             let is_seen = tilth_core::program::source::OpenFile::open(path)
                 .ok()
                 .flatten()
@@ -394,16 +390,13 @@ fn impact(
         return None;
     }
 
-    // Filter out hop-1 matches (same file+line = same call site)
+    // The lines the answer lists as calls of the target.
     let hop1_locations: HashSet<(PathBuf, u32)> =
         kept.iter().map(|c| (c.path.clone(), c.line)).collect();
 
-    // A caller has its owner (`Service.run`); a call site names the method
-    // alone (`s.run()`), so the second hop looks for the bare names. A site
-    // of a method name that several types define could reach any of them,
-    // so those sites are counted apart instead of listed as affected. The
-    // walk that finds the sites also finds the types that define each
-    // method name, from the same parse.
+    // A call names a method without its type (`s.run()`), so one of a name
+    // that several types define could reach any of them: such calls are
+    // counted apart, and the walk also asks who defines each method's name.
     let mut hop2_targets: HashSet<String> = HashSet::new();
     let mut method_names: HashSet<String> = HashSet::new();
     for Callable { path, .. } in callers {
@@ -428,10 +421,8 @@ fn impact(
 
     let ambiguous = ambiguous(&walked.per_file);
 
-    // Per file: each calling function once, at its first call by line of a
-    // name not ambiguous. The listing is the first `IMPACT_MAX_RESULTS` of
-    // those by depth, path and line; the count of distinct functions is kept
-    // in full for the "... and N more" line and the affected total.
+    // Each function counts once, at its first call of a name that is not
+    // ambiguous; all count toward the total, though only the first are listed.
     let mut unique_total = 0;
     let mut listed: Vec<Reached> = Vec::new();
     let mut unattributed: HashMap<&str, usize> = HashMap::new();
@@ -509,12 +500,10 @@ fn ambiguous(files: &[Hop2File]) -> HashMap<&str, usize> {
         .collect()
 }
 
-/// Simple ranking: context file first, then by path length (proximity
-/// heuristic), then by path and line. Stable, so two calls on one line keep
-/// their order.
+/// Orders `callers`: the context file's first, then those nearest to `scope`,
+/// then by path and line. Stable, so two calls on one line keep their order.
 fn rank_callers(callers: &mut [CallerMatch], scope: &Path, context: Option<&Path>) {
     callers.sort_by(|a, b| {
-        // Context file wins
         if let Some(ctx) = context {
             match (a.path == ctx, b.path == ctx) {
                 (true, false) => return std::cmp::Ordering::Less,
@@ -523,7 +512,6 @@ fn rank_callers(callers: &mut [CallerMatch], scope: &Path, context: Option<&Path
             }
         }
 
-        // Shorter paths (more similar to scope) rank higher
         path_depth(&a.path, scope)
             .cmp(&path_depth(&b.path, scope))
             .then_with(|| a.path.cmp(&b.path))

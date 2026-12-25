@@ -2173,9 +2173,9 @@ again after deleting the repository it came from, and another fails if
     matching a substring, if `--search` was passed.
 11. **Blast radius** (`warnings::compute_blast`) — for each symbol whose signature
     changed, moved or not, count its callers, gated on `--blast`
-    (`Warning::Blast`, and `Warning::BlastSkipped` for what was not read,
-    or say why none were counted (`Warning::BlastNotCounted`: the scope's
-    repository is the home folder).
+    (`Warning::Blast`, and `Warning::BlastSkipped` for what was not read).
+    `Warning::BlastNotCounted` says that the scope's repository is the home
+    folder, which is not searched.
 12. **Conflict detection** — only on `Source::Uncommitted`,
     `conflicts::detect_conflicts` reads each tracked file the answer keeps
     for merge conflicts (`tilth_core::program::conflict::find`), into its
