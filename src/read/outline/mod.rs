@@ -7,7 +7,7 @@ pub mod tabular;
 use std::path::Path;
 use std::sync::Arc;
 
-use tilth_core::{FileType, Lang, OutlineKind, Parsed};
+use tilth_core::{FileType, Lang, LineRange, OutlineKind, Parsed};
 
 use code::Detail;
 
@@ -45,14 +45,10 @@ pub fn generate(path: &Path, file_type: FileType, content: &str, max_lines: usiz
 /// The quoted line that says which sides of merge conflicts `outline` leaves
 /// out although they hold more of what it lists. Empty when there are none.
 pub(super) fn unread_note(outline: &tilth_core::Outline) -> String {
-    let places = outline.unread_sides.iter().map(|side| {
-        let line = if side.start() == side.end() {
-            "line"
-        } else {
-            "lines"
-        };
-        format!("{line} {}", span(side))
-    });
+    let places = outline
+        .unread_sides
+        .iter()
+        .map(|&side| format!("{} {}", noun(side.count(), "line", "lines"), span(side)));
     unread_sides_note(places, "more entries")
         .map_or_else(String::new, |note| format!("\n\n> {note}"))
 }
@@ -239,7 +235,7 @@ pub fn shown(head: &str, outline: &Outline, byte_len: u64, budget: u64) -> Strin
             left_out.push(format!("{of}{total} {unit} shown"));
         }
         // A cut outline names one range: a second would cost it an entry.
-        let ranges: Vec<(u32, u32)> = rows
+        let ranges: Vec<LineRange> = rows
             .examples
             .iter()
             .filter(|&&(row, _)| row < kept)
@@ -270,14 +266,15 @@ pub fn shown(head: &str, outline: &Outline, byte_len: u64, budget: u64) -> Strin
 
 /// The line that closes an outline: what it `left_out`, then how to read
 /// lines, naming `ranges`. Empty when both are empty.
-fn closing_line(left_out: &[String], ranges: &[(u32, u32)]) -> String {
+fn closing_line(left_out: &[String], ranges: &[LineRange]) -> String {
     let read = match ranges {
         [] if left_out.is_empty() => return String::new(),
         [] => "Read lines with section, or search a name.".to_string(),
-        [(start, end)] => format!("Read lines with section: \"{start}-{end}\"."),
-        [(start, end), (next, last), ..] => format!(
-            "Read lines with section: \"{start}-{end}\", or several with sections: \
-             [\"{start}-{end}\", \"{next}-{last}\"]."
+        [one] => format!("Read lines with section: \"{}\".", span(*one)),
+        [one, next, ..] => format!(
+            "Read lines with section: \"{0}\", or several with sections: [\"{0}\", \"{1}\"].",
+            span(*one),
+            span(*next)
         ),
     };
     if left_out.is_empty() {
@@ -309,7 +306,7 @@ mod tests {
     use super::{Outline, code, shown, with_omission_note};
     use std::fmt::Write as _;
     use std::path::Path;
-    use tilth_core::Lang;
+    use tilth_core::{Lang, LineRange};
 
     /// What `src`, the text of a file named `name`, declares.
     fn declared(name: &str, src: &str, lang: Lang) -> tilth_core::Outline {
@@ -361,8 +358,9 @@ mod tests {
         let src = "import os\n\nclass App:\n    def __init__(self):\n        pass\n\n    def route(self):\n        pass\n\n\ndef main():\n    pass\n";
         let declared = declared("app.py", src, Lang::Python);
         let rows = code::Rows::new(&declared, usize::MAX);
-        let ranges: Vec<(u32, u32)> = rows.examples.iter().map(|&(_, range)| range).collect();
-        assert_eq!(ranges, [(4, 5), (7, 8)]);
+        let ranges = rows.examples.iter().map(|&(_, range)| Some(range));
+        let expected = [LineRange::new(4, 5), LineRange::new(7, 8)];
+        assert_eq!(Vec::from_iter(ranges), expected);
     }
 
     #[test]

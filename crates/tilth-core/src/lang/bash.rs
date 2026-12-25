@@ -12,6 +12,7 @@ use crate::lang::spec::{
 use crate::lang::treesitter::{
     NodeTextMode, extract_definition_name, in_function, node_text_simple,
 };
+use crate::lines::lines_between;
 use crate::manifests::Manifests;
 use crate::parser;
 use crate::types::{TestEntry, TestKind};
@@ -240,12 +241,13 @@ fn bats_cases(root: tree_sitter::Node, content: &str) -> Vec<TestEntry> {
             if node.kind() != "function_definition" || close.kind() != "}" || close.is_missing() {
                 return None;
             }
+            let lines = lines_between(position, close.end_position());
             Some(TestEntry {
                 name: (*title).to_owned(),
                 callee: "@test".to_owned(),
                 kind: TestKind::Case,
-                start_line: node.start_position().row as u32 + 1,
-                end_line: close.end_position().row as u32 + 1,
+                start_line: lines.first(),
+                end_line: lines.last(),
                 depth: 0,
             })
         })

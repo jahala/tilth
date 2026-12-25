@@ -3,10 +3,13 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::ops::Range;
 
 use tilth_core::program::lang::outline_language;
+use tilth_core::program::lines::{line_of, lines_of};
 use tilth_core::program::outline::{header_end, walk_top_level};
-use tilth_core::{Lang, OutlineEntry, OutlineKind};
+use tilth_core::{Lang, LineRange, OutlineEntry, OutlineKind};
 
-use super::{ChangeType, DiffSymbol, Edit, MatchConfidence, Span, SymbolChange, SymbolIdentity};
+use super::{
+    ChangeType, DiffSymbol, Edit, MatchConfidence, SymbolChange, SymbolIdentity, Versions,
+};
 
 // ---------------------------------------------------------------------------
 // Public API
@@ -87,40 +90,30 @@ fn pair_overloads(
     pairs
 }
 
-/// The symbols a change is about: a matched pair, or one side alone.
-#[derive(Clone, Copy)]
-enum Sides<'a> {
-    Both(&'a DiffSymbol, &'a DiffSymbol),
-    Old(&'a DiffSymbol),
-    New(&'a DiffSymbol),
-}
-
 /// A change, and its symbol when only one side has it: a match in another
 /// file is still to be looked for.
 pub(super) type Matched<'a> = (SymbolChange, Option<&'a DiffSymbol>);
 
-/// A change between an old and a new symbol, either of which may be absent.
+/// The change to `symbol`: a matched pair, or one side alone.
 fn change_of(
-    sides: Sides<'_>,
+    symbol: Versions<&DiffSymbol>,
     change: ChangeType,
     match_confidence: MatchConfidence,
 ) -> Matched<'_> {
-    let (old, new, named) = match sides {
-        Sides::Both(old, new) => (Some(old), Some(new), new),
-        Sides::Old(old) => (Some(old), None, old),
-        Sides::New(new) => (None, Some(new), new),
+    let (named, alone) = match symbol {
+        Versions::Both(_, new) => (new, None),
+        Versions::Old(only) | Versions::New(only) => (only, Some(only)),
     };
-    let alone = (old.is_none() || new.is_none()).then_some(named);
+    let signature = |side: Option<&DiffSymbol>| side?.signature.clone();
     let change = SymbolChange {
         name: named.identity.name.clone(),
         parent: named.parent.clone(),
         kind: named.identity.kind,
         change,
         match_confidence,
-        old_span: old.map(|s| s.span),
-        new_span: new.map(|s| s.span),
-        old_sig: old.and_then(|s| s.signature.clone()),
-        new_sig: new.and_then(|s| s.signature.clone()),
+        spans: symbol.map(|side| side.span),
+        old_sig: signature(symbol.before()),
+        new_sig: signature(symbol.after()),
         lines: Vec::new(),
     };
     (change, alone)
@@ -174,7 +167,11 @@ pub(super) fn match_with_texts<'a>(
                 } else {
                     ChangeType::Edited(edit_between(o, n))
                 };
-                changes.push(change_of(Sides::Both(o, n), change, MatchConfidence::Exact));
+                changes.push(change_of(
+                    Versions::Both(o, n),
+                    change,
+                    MatchConfidence::Exact,
+                ));
             }
             // Leftovers on either side fall through to the later phases.
         }
@@ -194,7 +191,7 @@ pub(super) fn match_with_texts<'a>(
         if let ([oi], [ni]) = (&old_idxs[..], &new_idxs[..]) {
             let (o, n) = (&old[*oi], &new[*ni]);
             changes.push(change_of(
-                Sides::Both(o, n),
+                Versions::Both(o, n),
                 renamed(o),
                 MatchConfidence::Structural,
             ));
@@ -202,8 +199,8 @@ pub(super) fn match_with_texts<'a>(
         }
         // Ambiguous — every candidate on both sides stays unpaired.
         let confidence = MatchConfidence::Ambiguous((old_idxs.len() + new_idxs.len()) as u32);
-        let gone = old_idxs.iter().map(|&oi| Sides::Old(&old[oi]));
-        let come = new_idxs.iter().map(|&ni| Sides::New(&new[ni]));
+        let gone = old_idxs.iter().map(|&oi| Versions::Old(&old[oi]));
+        let come = new_idxs.iter().map(|&ni| Versions::New(&new[ni]));
         changes.extend(gone.map(|side| change_of(side, ChangeType::Deleted, confidence.clone())));
         changes.extend(come.map(|side| change_of(side, ChangeType::Added, confidence.clone())));
     }
@@ -227,7 +224,7 @@ pub(super) fn match_with_texts<'a>(
             renamed(o)
         };
         changes.push(change_of(
-            Sides::Both(o, n),
+            Versions::Both(o, n),
             change,
             MatchConfidence::Fuzzy(score),
         ));
@@ -239,7 +236,7 @@ pub(super) fn match_with_texts<'a>(
     for (i, matched) in old_matched.iter().enumerate() {
         if !matched {
             changes.push(change_of(
-                Sides::Old(&old[i]),
+                Versions::Old(&old[i]),
                 ChangeType::Deleted,
                 MatchConfidence::Exact,
             ));
@@ -248,7 +245,7 @@ pub(super) fn match_with_texts<'a>(
     for (i, matched) in new_matched.iter().enumerate() {
         if !matched {
             changes.push(change_of(
-                Sides::New(&new[i]),
+                Versions::New(&new[i]),
                 ChangeType::Added,
                 MatchConfidence::Exact,
             ));
@@ -258,7 +255,8 @@ pub(super) fn match_with_texts<'a>(
     // The phases walk hash maps, whose order changes from run to run. Sort
     // so the output is the same every time, in file order.
     changes.sort_by(|(a, _), (b, _)| {
-        (a.span(), a.qualified_name(), a.old_span).cmp(&(b.span(), b.qualified_name(), b.old_span))
+        let place = |c: &SymbolChange| (c.span(), c.qualified_name(), c.spans.before());
+        place(a).cmp(&place(b))
     });
     changes
 }
@@ -400,7 +398,7 @@ fn build_symbols_recursive(
     out: &mut Vec<DiffSymbol>,
 ) {
     for entry in entries {
-        let source = extract_source(lines, entry.start_line, entry.end_line);
+        let source = entry.lines().of(lines).join("\n");
         let content_hash = hash_string(&source);
         let structural_hash = compute_structural_hash(&source, &entry.name, lang);
 
@@ -412,7 +410,7 @@ fn build_symbols_recursive(
 
         out.push(DiffSymbol {
             identity,
-            span: (entry.start_line, entry.end_line),
+            span: entry.lines(),
             signature: entry.signature.clone(),
             parent: parent.display.clone(),
             content_hash,
@@ -458,11 +456,11 @@ fn text_signature_key(signature: Option<&str>) -> u64 {
     hash_string(&text.split_whitespace().collect::<Vec<_>>().join(" "))
 }
 
-/// The function and Rust impl nodes of one tree, by the row each ends on,
+/// The function and Rust impl nodes of one tree, by the last line of each,
 /// so a symbol finds its node without scanning every node.
 struct DeclarationNodes<'t> {
-    functions: HashMap<usize, Vec<tree_sitter::Node<'t>>>,
-    impls: HashMap<usize, Vec<tree_sitter::Node<'t>>>,
+    functions: HashMap<u32, Vec<tree_sitter::Node<'t>>>,
+    impls: HashMap<u32, Vec<tree_sitter::Node<'t>>>,
 }
 
 impl<'t> DeclarationNodes<'t> {
@@ -482,7 +480,7 @@ impl<'t> DeclarationNodes<'t> {
                 None
             };
             if let Some(map) = by_end {
-                map.entry(node.end_position().row).or_default().push(node);
+                map.entry(lines_of(node).last()).or_default().push(node);
             }
             if cursor.goto_first_child() || cursor.goto_next_sibling() {
                 continue;
@@ -502,16 +500,14 @@ impl<'t> DeclarationNodes<'t> {
     /// runs from an `export` keyword or an attribute to the end of the
     /// declaration, so the node ends on the last line and starts within it.
     fn for_span(
-        by_end: &HashMap<usize, Vec<tree_sitter::Node<'t>>>,
-        (start_line, end_line): Span,
+        by_end: &HashMap<u32, Vec<tree_sitter::Node<'t>>>,
+        span: LineRange,
     ) -> Option<tree_sitter::Node<'t>> {
-        let first = (start_line as usize).saturating_sub(1);
-        let last = (end_line as usize).saturating_sub(1);
         by_end
-            .get(&last)?
+            .get(&span.last())?
             .iter()
-            .filter(|n| (first..=last).contains(&n.start_position().row))
-            .min_by_key(|n| n.start_position().row)
+            .filter(|n| span.holds(line_of(**n)))
+            .min_by_key(|n| line_of(**n))
             .copied()
     }
 }
@@ -521,8 +517,8 @@ impl<'t> DeclarationNodes<'t> {
 fn name_trait_impls(entries: &mut [OutlineEntry], nodes: &DeclarationNodes, source: &[u8]) {
     for entry in entries {
         if entry.kind == OutlineKind::Module && entry.name.starts_with("impl ") {
-            let span = (entry.start_line, entry.end_line);
-            let named = DeclarationNodes::for_span(&nodes.impls, span).and_then(|node| {
+            let node = DeclarationNodes::for_span(&nodes.impls, entry.lines());
+            let named = node.and_then(|node| {
                 let text = |field| node.child_by_field_name(field)?.utf8_text(source).ok();
                 Some(format!("impl {} for {}", text("trait")?, text("type")?))
             });
@@ -628,15 +624,6 @@ fn header_tokens(node: tree_sitter::Node, end: tree_sitter::Point, out: &mut Vec
         }
         header_tokens(child, end, out);
     }
-}
-
-fn extract_source(lines: &[&str], start_line: u32, end_line: u32) -> String {
-    let start = (start_line as usize).saturating_sub(1);
-    let end = (end_line as usize).min(lines.len());
-    if start >= lines.len() || start >= end {
-        return String::new();
-    }
-    lines[start..end].join("\n")
 }
 
 fn hash_string(s: &str) -> u64 {
@@ -1183,7 +1170,7 @@ mod tests {
                 parent_path: String::new(),
                 name: name.to_string(),
             },
-            span: (1, 1),
+            span: LineRange::one(1),
             signature: sig.map(str::to_owned),
             parent: String::new(),
             content_hash,

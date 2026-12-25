@@ -4,19 +4,20 @@
 
 use std::borrow::Cow;
 use std::collections::HashSet;
-use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 
 use tilth_core::program::cache::OutlineCache;
 use tilth_core::program::callees;
 use tilth_core::program::callees::{Callees, ResolvedCallee, ResolvedCalleeNode};
+use tilth_core::program::lines::lines_of;
 use tilth_core::program::scope::{
     Holder, definition_holder_at, enclosing_definition_at, split_qualified,
 };
 use tilth_core::program::siblings::{ResolvedSibling, resolve_siblings};
 use tilth_core::program::table::spec;
 use tilth_core::{
-    BloomFilterCache, FileType, Parsed, Walk, detect_file_type, detect_file_type_with_content,
+    BloomFilterCache, FileType, LineRange, Parsed, Walk, detect_file_type,
+    detect_file_type_with_content,
 };
 
 use crate::read;
@@ -162,8 +163,8 @@ impl<'r> Reader<'r> {
     fn definition<'a>(&mut self, hit: &'a Hit, several_files: bool) -> Entry<'a> {
         // A section shows at a fixed cost that spends no slot.
         let section = section(hit);
-        let above = hit.range().is_some_and(|(start, _)| {
-            self.left > 0 && self.shown.contains(&(hit.path.clone(), start))
+        let above = hit.range().is_some_and(|range| {
+            self.left > 0 && self.shown.contains(&(hit.path.clone(), range.first()))
         });
         let body = if section.is_some() {
             None
@@ -194,11 +195,11 @@ impl<'r> Reader<'r> {
         let content = tilth_core::program::source::read_source(path)
             .ok()
             .flatten()?;
-        let mut windows: Vec<RangeInclusive<u32>> = Vec::new();
+        let mut windows: Vec<LineRange> = Vec::new();
         for hit in hits {
-            let own = shown_range(hit, &content);
-            if let Some(near) = windows.iter_mut().find(|w| w.contains(&hit.line)) {
-                *near = *own.start().min(near.start())..=*own.end().max(near.end());
+            let own = shown_range(hit, &content)?;
+            if let Some(near) = windows.iter_mut().find(|w| w.holds(hit.line)) {
+                *near = near.joined(own);
             } else if windows.len() < slots {
                 windows.push(own);
             }
@@ -223,7 +224,7 @@ impl<'r> Reader<'r> {
         };
         let fence = fence(
             &content,
-            &[shown_range(hit, &content)],
+            &[shown_range(hit, &content)?],
             &hidden(hit, &content),
         )?;
         let ((calls, calls_by_name_only), siblings) = match (&parsed, hit.range()) {
@@ -232,8 +233,8 @@ impl<'r> Reader<'r> {
             }
             _ => Default::default(),
         };
-        if let Some((start, _)) = hit.range() {
-            self.shown.insert((hit.path.clone(), start));
+        if let Some(range) = hit.range() {
+            self.shown.insert((hit.path.clone(), range.first()));
         }
         self.left -= 1;
         self.files.insert(hit.path.clone());
@@ -252,16 +253,15 @@ impl<'r> Reader<'r> {
         &self,
         hit: &Hit,
         parsed: &Parsed,
-        range: (u32, u32),
+        range: LineRange,
     ) -> (Capped<ResolvedCalleeNode>, usize) {
         let Callees {
             resolved: first_hop,
             by_name_only,
             ..
         } = callees::resolve_callees(&hit.path, parsed, range, self.bloom);
-        let is_itself = |callee: &ResolvedCallee| {
-            callee.file == hit.path && (callee.start_line..=callee.end_line).contains(&hit.line)
-        };
+        let is_itself =
+            |callee: &ResolvedCallee| callee.file == hit.path && callee.lines.holds(hit.line);
         let mut shown: Vec<_> = first_hop
             .iter()
             .filter(|callee| !is_itself(callee))
@@ -287,7 +287,7 @@ impl<'r> Reader<'r> {
 
 /// The members of the parent of the definition `hit` that its `range` uses,
 /// methods first.
-fn siblings(hit: &Hit, parsed: &Parsed, range: (u32, u32)) -> Capped<ResolvedSibling> {
+fn siblings(hit: &Hit, parsed: &Parsed, range: LineRange) -> Capped<ResolvedSibling> {
     let mut rows: Vec<_> = resolve_siblings(parsed, hit.line, range)
         .into_iter()
         .filter(|s| hit.name() != Some(s.name.as_str()))
@@ -300,24 +300,17 @@ fn siblings(hit: &Hit, parsed: &Parsed, range: (u32, u32)) -> Capped<ResolvedSib
 /// The first lines of the section a Markdown heading `hit` opens. `None`
 /// for any other hit, or when the section has no body or cannot be read.
 fn section(hit: &Hit) -> Option<Section> {
-    let HitKind::Heading {
-        section: (heading, end),
-        ..
-    } = hit.kind
-    else {
+    let HitKind::Heading { section, .. } = hit.kind else {
         return None;
     };
     let content = tilth_core::program::source::read_source(&hit.path)
         .ok()
         .flatten()?;
     let lines: Vec<&str> = content.lines().collect();
-    // The section is 1-indexed and inclusive; its body starts on the line
-    // after the heading.
-    let (start, end) = (heading as usize, (end as usize).min(lines.len()));
-    if start >= end {
+    let (_heading, body) = section.of(&lines).split_first()?;
+    if body.is_empty() {
         return None;
     }
-    let body = &lines[start..end];
     let shown = body.len().min(MARKDOWN_PREVIEW_MAX_LINES);
     Some(Section {
         lines: body[..shown].iter().map(|&line| line.to_owned()).collect(),
@@ -329,16 +322,15 @@ fn section(hit: &Hit) -> Option<Section> {
 /// the first window's start to the last one's end. Repeated blank lines
 /// collapse to one, and a run of more than three left out is a gap. `None`
 /// without a window.
-fn fence(content: &str, windows: &[RangeInclusive<u32>], hidden: &HashSet<u32>) -> Option<Fence> {
-    let start = *windows.iter().map(RangeInclusive::start).min()?;
-    let end = *windows.iter().map(RangeInclusive::end).max()?;
+fn fence(content: &str, windows: &[LineRange], hidden: &HashSet<u32>) -> Option<Fence> {
+    let range = windows.iter().copied().reduce(LineRange::joined)?;
     let gap = |skipped: u32| (skipped > 3).then_some(FenceLine::Gap(skipped));
     let mut shown = Vec::new();
     let mut skipped = 0;
     let mut prev_blank = false;
-    let from = start.saturating_sub(1) as usize;
-    for (n, line) in (start..=end).zip(content.lines().skip(from)) {
-        if !windows.iter().any(|window| window.contains(&n)) {
+    let from = range.first() as usize - 1;
+    for (n, line) in range.numbers().zip(content.lines().skip(from)) {
+        if !windows.iter().any(|window| window.holds(n)) {
             skipped += 1;
             continue;
         }
@@ -356,7 +348,7 @@ fn fence(content: &str, windows: &[RangeInclusive<u32>], hidden: &HashSet<u32>) 
     }
     shown.extend(gap(skipped));
     Some(Fence {
-        range: (start, end),
+        range,
         lines: shown,
     })
 }
@@ -366,38 +358,43 @@ fn fence(content: &str, windows: &[RangeInclusive<u32>], hidden: &HashSet<u32>) 
 fn hidden(hit: &Hit, content: &str) -> HashSet<u32> {
     let range = hit.range();
     let mut hidden = strip::strip_noise(content, &hit.path, range);
-    if let (Some((start, end)), FileType::Code(_)) = (range, detect_file_type(&hit.path))
-        && let Some(keep) = truncate::select_diverse_lines(content, start, end, boost_query(hit))
+    if let (Some(range), FileType::Code(_)) = (range, detect_file_type(&hit.path))
+        && let Some(keep) = truncate::select_diverse_lines(content, range, boost_query(hit))
     {
         let keep: HashSet<u32> = keep.into_iter().collect();
-        hidden.extend((start..=end).filter(|n| !keep.contains(n)));
+        hidden.extend(range.numbers().filter(|n| !keep.contains(n)));
     }
     hidden
 }
 
 /// The lines a fence shows for `hit`, before any is left out: the whole of a
 /// small file, else the definition or ten lines either side of the hit. A
-/// definition near the top skips its file's imports.
-fn shown_range(hit: &Hit, content: &str) -> RangeInclusive<u32> {
+/// definition near the top skips its file's imports. `None` where the file,
+/// changed since it was searched, has no such lines.
+fn shown_range(hit: &Hit, content: &str) -> Option<LineRange> {
     let lines: Vec<&str> = content.lines().collect();
     let total = lines.len() as u32;
-    let (start, end) = if estimate_tokens(content.len() as u64) < EXPAND_FULL_FILE_THRESHOLD {
+    let (first, last) = if estimate_tokens(content.len() as u64) < EXPAND_FULL_FILE_THRESHOLD {
         (1, total)
     } else {
-        let (s, e) = hit
-            .range()
-            .unwrap_or_else(|| (hit.line.saturating_sub(10), hit.line.saturating_add(10)));
-        (s.max(1), e.min(total))
+        let around = || {
+            let above = LineRange::one(hit.line.saturating_sub(10));
+            above.joined(LineRange::one(hit.line.saturating_add(10)))
+        };
+        let range = hit.range().unwrap_or_else(around);
+        (range.first(), range.last().min(total))
     };
-    if !hit.is_definition() || start > 5 {
-        return start..=end;
+    let range = LineRange::new(first, last)?;
+    if !hit.is_definition() || first > 5 {
+        return Some(range);
     }
-    let first_code = (start..=end)
+    let first_code = range
+        .numbers()
         .map_while(|n| lines.get((n - 1) as usize).map(|line| (n, line.trim())))
         .find(|(_, line)| !line.is_empty() && !is_import(line))
         .map(|(n, _)| n);
     // Skip only when a line past the imports is left to show.
-    first_code.unwrap_or(start)..=end
+    LineRange::new(first_code.unwrap_or(first), last)
 }
 
 /// Whether a trimmed line imports a module, in any language a fence shows.
@@ -600,16 +597,11 @@ fn walk_md_for_enclosing<'a>(
         if child.kind() != "section" {
             continue;
         }
-        let start = (child.start_position().row + 1) as u32;
-        let end_excl = child.end_position();
-        let end = if end_excl.column == 0 {
-            end_excl.row as u32
-        } else {
-            (end_excl.row + 1) as u32
-        };
-        if match_line < start || match_line > end {
+        let section = lines_of(child);
+        if !section.holds(match_line) {
             continue;
         }
+        let start = section.first();
         // Section contains match_line. Record its heading if it has one,
         // then recurse to find a deeper section.
         let mut sec_cursor = child.walk();
@@ -650,17 +642,17 @@ mod tests {
     }
 
     /// The heading hit of a section spanning `section` in `path`.
-    fn heading(path: &Path, name: &str, section: (u32, u32)) -> Hit {
+    fn heading(path: &Path, name: &str, section: LineRange) -> Hit {
         let kind = HitKind::Heading {
             name: name.to_string(),
             section,
         };
         Hit::new(
             path,
-            section.0,
+            section.first(),
             &format!("## {name}"),
             true,
-            section.1,
+            section.last(),
             SystemTime::now(),
             kind,
         )
@@ -701,7 +693,7 @@ mod tests {
         std::fs::write(&p, src).unwrap();
         let kind = HitKind::Definition {
             name: "exit_code".to_string(),
-            range: Some((4, 6)),
+            range: LineRange::new(4, 6),
             weight: 100,
         };
         let line = "    pub fn exit_code(&self) -> i32 {";
@@ -735,7 +727,7 @@ mod tests {
         )
         .unwrap();
 
-        let hit = heading(&p, "Session 50", (3, 7));
+        let hit = heading(&p, "Session 50", LineRange::new(3, 7).unwrap());
         let (entry, _) = read_one(&hit, 0);
         let Entry::Definition {
             section: Some(Section { lines, more }),
@@ -755,7 +747,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let p = long_section(tmp.path());
         for expand in [0, 5] {
-            let hit = heading(&p, "Big Section", (1, 61));
+            let hit = heading(&p, "Big Section", LineRange::new(1, 61).unwrap());
             let (entry, left) = read_one(&hit, expand);
             let Entry::Definition {
                 section: Some(Section { lines, more }),
@@ -897,7 +889,7 @@ mod tests {
         // Plain definition: the searched token is the symbol name.
         let plain = hit(HitKind::Definition {
             name: "handle_request".to_string(),
-            range: Some((1, 200)),
+            range: LineRange::new(1, 200),
             weight: 0,
         });
         assert_eq!(boost_query(&plain), Some("handle_request"));
@@ -909,7 +901,7 @@ mod tests {
         let impl_match = hit(HitKind::Impl {
             label: "impl Iterator for Counter".to_string(),
             target: "Iterator".to_string(),
-            range: (1, 200),
+            range: LineRange::new(1, 200).unwrap(),
         });
         assert_eq!(boost_query(&impl_match), Some("Iterator"));
 

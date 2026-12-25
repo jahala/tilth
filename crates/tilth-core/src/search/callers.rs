@@ -13,6 +13,7 @@ use streaming_iterator::StreamingIterator;
 use crate::error::TilthError;
 use crate::lang::treesitter::{FUNCTION_KINDS, compiled_query};
 use crate::lang::{detect_file_type, detect_file_type_with_content, outline_language};
+use crate::lines::{LineRange, line_of, lines_of};
 use crate::parsed::Parsed;
 use crate::search::scope::Caller;
 use crate::search::walk::Walk;
@@ -38,8 +39,8 @@ pub struct CallerMatch {
     /// `json.API.Marshal()`, the called name in a bare call. `None` when an
     /// expression starts it (`make().run()`).
     pub head: Option<String>,
-    /// Line range of the calling function (for expand).
-    pub caller_range: Option<(u32, u32)>,
+    /// The lines of the calling function. `None` at the top level.
+    pub caller_range: Option<LineRange>,
     /// Code may call the caller in turn: it is a function or a type, or a
     /// variable that holds the function this call is in. False at the top
     /// level and for a variable whose value makes the call.
@@ -422,7 +423,7 @@ pub(super) fn call_sites_at<'t>(
             let matched_target = text.to_string();
 
             // Found a call site! Now walk up to find the calling function
-            let line = cap.node.start_position().row as u32 + 1;
+            let line = line_of(cap.node);
 
             // Get the call text (the whole call expression, not just the
             // callee). When the parent spans lines no single line is the
@@ -475,20 +476,20 @@ fn find_enclosing_function(
     node: tree_sitter::Node,
     lines: &[&str],
     lang: crate::types::Lang,
-) -> (Caller, Option<(u32, u32)>, bool) {
+) -> (Caller, Option<LineRange>, bool) {
     match super::scope::walk_to_enclosing_definition(node, lines, lang) {
         Some((definition, thing, path)) => {
-            let range = (
-                definition.start_position().row as u32 + 1,
-                definition.end_position().row as u32 + 1,
-            );
             let holds_function = || {
                 std::iter::successors(node.parent(), tree_sitter::Node::parent)
                     .take_while(|around| *around != definition)
                     .any(|around| FUNCTION_KINDS.contains(&around.kind()))
             };
             let is_callable = !thing.is_binding() || holds_function();
-            (Caller::Definition(path), Some(range), is_callable)
+            (
+                Caller::Definition(path),
+                Some(lines_of(definition)),
+                is_callable,
+            )
         }
         None => (Caller::TopLevel, None, false),
     }

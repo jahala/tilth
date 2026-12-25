@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 
 use tree_sitter::Node;
 
+use crate::lines::{LineRange, line_of, lines_of};
 use crate::manifests::Manifests;
 
 /// How a language's files name other modules, and which files those are.
@@ -234,13 +235,20 @@ pub struct Import {
 impl Import {
     /// The import of `source`, which `statement` names at its node `at`.
     pub(crate) fn new(statement: Node, at: Node, source: String, bindings: Vec<Binding>) -> Self {
+        let lines = lines_of(statement);
         Self {
             source,
             line: line_of(at),
-            start_line: line_of(statement),
-            end_line: last_line_of(statement),
+            start_line: lines.first(),
+            end_line: lines.last(),
             bindings,
         }
+    }
+
+    /// The lines of its statement, from `start_line` to `end_line`.
+    #[must_use]
+    pub fn lines(&self) -> LineRange {
+        LineRange::one(self.start_line).joined(LineRange::one(self.end_line))
     }
 }
 
@@ -361,11 +369,11 @@ impl Reference {
             if !within.is_empty() && import.source == "super::*")
     }
 
-    /// The 1-based first and last lines of the statement or declaration.
-    pub(crate) fn lines(&self) -> (u32, u32) {
+    /// The lines of the statement or declaration.
+    pub(crate) fn lines(&self) -> LineRange {
         match self {
-            Self::Import { import, .. } => (import.start_line, import.end_line),
-            Self::Mod(decl) => (decl.line, decl.line),
+            Self::Import { import, .. } => import.lines(),
+            Self::Mod(decl) => LineRange::one(decl.line),
         }
     }
 
@@ -518,21 +526,6 @@ pub(crate) fn join_path(prefix: &str, rest: &str, separator: &str) -> String {
 /// import of the path binds without an alias.
 pub(crate) fn last_name(path: &str, separator: &str) -> Binding {
     Binding::source(path.rsplit(separator).next().unwrap_or(path))
-}
-
-pub(crate) fn line_of(node: Node) -> u32 {
-    node.start_position().row as u32 + 1
-}
-
-/// The last line a node covers; a node that ends at the start of a line
-/// (after its newline) ends on the line before.
-fn last_line_of(node: Node) -> u32 {
-    let end = node.end_position();
-    if end.column == 0 && end.row > node.start_position().row {
-        end.row as u32
-    } else {
-        end.row as u32 + 1
-    }
 }
 
 /// The nodes around `node`, the nearest first.

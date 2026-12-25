@@ -1,10 +1,9 @@
 use std::fmt::{Display, Write};
-use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 
 use crate::types::{Skip, Skipped, UnreadSide, ViewMode, estimate_tokens};
-use tilth_core::Unit;
 use tilth_core::program::shown;
+use tilth_core::{LineRange, Unit};
 
 /// The noun that follows a count of `n`: `one` when `n` is exactly 1 and
 /// `many` otherwise, as in "0 lines", "1 line", "2 lines". In "3 of 5 lines"
@@ -157,17 +156,16 @@ pub(crate) fn unread_definitions_note(sides: &[UnreadSide], scope: &Path) -> Opt
     let names = names_phrase(sides.iter().map(|side| side.defines.as_str()));
     let places = sides
         .iter()
-        .map(|side| format!("{}:{}", rel(&side.path, scope), span(&side.lines)));
+        .map(|side| format!("{}:{}", rel(&side.path, scope), span(side.lines)));
     unread_sides_note(places, &format!("a definition of {names}"))
 }
 
 /// The first and last of `lines`, as in `7-8`, or the one line there is.
-pub(crate) fn span(lines: &RangeInclusive<u32>) -> String {
-    let (start, end) = (lines.start(), lines.end());
-    if start == end {
-        start.to_string()
+pub(crate) fn span(lines: LineRange) -> String {
+    if lines.count() == 1 {
+        lines.first().to_string()
     } else {
-        format!("{start}-{end}")
+        format!("{}-{}", lines.first(), lines.last())
     }
 }
 
@@ -197,17 +195,20 @@ pub fn file_header(path: &Path, byte_len: u64, line_count: u32, mode: ViewMode) 
 /// Build the header of a section read, which names the lines it shows and
 /// the file's length: `# path (lines 40-89 of 940, ~X tokens) [section]`,
 /// or `(3 sections of 940 lines, ...)` for several ranges, whose own
-/// delimiters name their lines. `ranges` are 1-indexed and inclusive,
-/// `byte_len` is the bytes they show, and `file_lines` the file's count.
+/// delimiters name their lines. `byte_len` is the bytes `ranges` show, and
+/// `file_lines` the file's count.
 pub fn section_header(
     path: &Path,
     byte_len: u64,
-    ranges: &[(usize, usize)],
+    ranges: &[LineRange],
     file_lines: usize,
 ) -> String {
     let lines = match ranges {
-        [(start, end)] if start == end => format!("line {start} of {file_lines}"),
-        [(start, end)] => format!("lines {start}-{end} of {file_lines}"),
+        [lines] => format!(
+            "{} {} of {file_lines}",
+            noun(lines.count(), "line", "lines"),
+            span(*lines)
+        ),
         _ => format!(
             "{} sections of {file_lines} {}",
             ranges.len(),

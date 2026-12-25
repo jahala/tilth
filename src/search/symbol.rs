@@ -1,5 +1,4 @@
 use std::collections::HashSet;
-use std::ops::RangeInclusive;
 use std::path::Path;
 use std::sync::Mutex;
 use std::time::SystemTime;
@@ -7,6 +6,7 @@ use std::time::SystemTime;
 use super::file_metadata;
 use tilth_core::program::definitions::{Definition, Definitions, Reader, Thing};
 use tilth_core::program::lang::outline_language;
+use tilth_core::program::lines::{line_of, lines_between};
 use tilth_core::program::outline::{heading_text, parse_markdown};
 use tilth_core::program::parser;
 use tilth_core::program::scope::{
@@ -18,7 +18,7 @@ use tilth_core::program::treesitter::{
     extract_definition_name, extract_impl_trait, extract_impl_type, extract_implemented_interfaces,
     is_body_of, is_or_body_of, node_text_simple, rebinds,
 };
-use tilth_core::{FileType, Lang, Walk, detect_file_type_with_content};
+use tilth_core::{FileType, Lang, LineRange, Walk, detect_file_type_with_content};
 
 use crate::error::{Error, QueryFault};
 use crate::search::rank;
@@ -207,7 +207,7 @@ struct FileDefs {
     constructors: usize,
     /// The lines of each side of a merge conflict that the parse left out and
     /// that defines the query.
-    unread_sides: Vec<RangeInclusive<u32>>,
+    unread_sides: Vec<LineRange>,
 }
 
 impl FileDefs {
@@ -513,7 +513,7 @@ fn find_defs_treesitter(
     if let Some((other, mut sides)) = parser::unread_sides(ts_lang, content, &tree) {
         let mut unread = definitions(&other).matches;
         unread.retain(|m| matches!(m.kind, HitKind::Definition { .. }));
-        sides.retain(|side| unread.iter().any(|m| side.contains(&m.line)));
+        sides.retain(|side| unread.iter().any(|m| side.holds(m.line)));
         found.unread_sides = sides;
     }
     found
@@ -539,14 +539,14 @@ impl DefinitionWalk<'_> {
     /// nest count, so wrappers, namespaces and type bodies are free (see
     /// [`adds_nesting`]). `parent` is `node`'s parent, passed down because
     /// tree-sitter finds a parent by walking from the root. `wrapper_start` is
-    /// the first row of the `export` or `declare` wrapper around `node`, which a
+    /// the start of the `export` or `declare` wrapper around `node`, which a
     /// definition's range covers.
     fn visit(
         &mut self,
         node: tree_sitter::Node,
         parent: Option<tree_sitter::Node>,
         depth: usize,
-        wrapper_start: Option<usize>,
+        wrapper_start: Option<tree_sitter::Point>,
     ) {
         if depth > 3 {
             return;
@@ -560,7 +560,7 @@ impl DefinitionWalk<'_> {
             let start = if node.kind() == "decorated_definition" {
                 wrapper_start
             } else {
-                Some(wrapper_start.unwrap_or_else(|| node.start_position().row))
+                Some(wrapper_start.unwrap_or_else(|| node.start_position()))
             };
             self.visit_children(node, depth, start);
             return;
@@ -580,7 +580,7 @@ impl DefinitionWalk<'_> {
         &mut self,
         node: tree_sitter::Node,
         depth: usize,
-        wrapper_start: Option<usize>,
+        wrapper_start: Option<tree_sitter::Point>,
     ) {
         let mut cursor = node.walk();
         for child in node.children(&mut cursor) {
@@ -589,7 +589,11 @@ impl DefinitionWalk<'_> {
     }
 
     /// Record `node` when it defines the wanted name.
-    fn add_definition(&mut self, node: tree_sitter::Node, wrapper_start: Option<usize>) {
+    fn add_definition(
+        &mut self,
+        node: tree_sitter::Node,
+        wrapper_start: Option<tree_sitter::Point>,
+    ) {
         let lines = self.lines;
         let defines = &spec(self.lang).defines;
         let binds = |n: tree_sitter::Node| {
@@ -613,23 +617,28 @@ impl DefinitionWalk<'_> {
             range: Some(range(node, wrapper_start)),
             weight: definition.weight(),
         };
-        self.found.matches.push(self.hit(name_row(node), kind));
+        self.found
+            .matches
+            .push(self.hit(line_of(name_of(node)), kind));
         self.found.constructors += usize::from(definition.thing() == Thing::Constructor);
     }
 
     /// Record `node` when it implements the wanted trait or interface: an
     /// `impl Trait for Type`, or a `class X implements Interface`.
-    fn add_implementation(&mut self, node: tree_sitter::Node, wrapper_start: Option<usize>) {
+    fn add_implementation(
+        &mut self,
+        node: tree_sitter::Node,
+        wrapper_start: Option<tree_sitter::Point>,
+    ) {
         let query = self.wanted.name;
-        let (row, label) = match node.kind() {
+        let (line, label) = match node.kind() {
             "impl_item" => {
                 if extract_impl_trait(node, self.lines).as_deref() != Some(query) {
                     return;
                 }
                 let implementor = extract_impl_type(node, self.lines);
                 let implementor = implementor.as_deref().unwrap_or("<unknown>");
-                let row = node.start_position().row;
-                (row, format!("impl {query} for {implementor}"))
+                (line_of(node), format!("impl {query} for {implementor}"))
             }
             "class_declaration" | "class_definition" | "abstract_class_declaration" => {
                 let interfaces = extract_implemented_interfaces(node, self.lines);
@@ -638,7 +647,10 @@ impl DefinitionWalk<'_> {
                 }
                 let class = extract_definition_name(node, self.lines);
                 let class = class.as_deref().unwrap_or("<anonymous>");
-                (name_row(node), format!("{class} implements {query}"))
+                (
+                    line_of(name_of(node)),
+                    format!("{class} implements {query}"),
+                )
             }
             _ => return,
         };
@@ -647,15 +659,15 @@ impl DefinitionWalk<'_> {
             target: query.to_string(),
             range: range(node, wrapper_start),
         };
-        self.found.matches.push(self.hit(row, kind));
+        self.found.matches.push(self.hit(line, kind));
     }
 
-    /// A hit of `kind` on the line of `row`.
-    fn hit(&self, row: usize, kind: HitKind) -> Hit {
+    /// A hit of `kind` on `line`.
+    fn hit(&self, line: u32, kind: HitKind) -> Hit {
         Hit::new(
             self.path,
-            row as u32 + 1,
-            self.lines.get(row).unwrap_or(&""),
+            line,
+            self.lines.get(line as usize - 1).unwrap_or(&""),
             true,
             self.file_lines,
             self.mtime,
@@ -688,20 +700,21 @@ impl DefinitionWalk<'_> {
         }
         self.found.others.push(OtherOwner {
             path: self.path.to_path_buf(),
-            line: name_row(node) as u32 + 1,
+            line: line_of(name_of(node)),
             owner,
         });
         false
     }
 }
 
-/// The first and last line of what `node` defines, from its wrapper or from
-/// the decorators beside it, whichever is first: an expanded result shows a
-/// route's decorator.
-fn range(node: tree_sitter::Node, wrapper_start: Option<usize>) -> (u32, u32) {
-    let own = wrapper_start.unwrap_or_else(|| node.start_position().row);
-    let start = decorators_start(node).map_or(own, |row| row.min(own));
-    (start as u32 + 1, node.end_position().row as u32 + 1)
+/// The lines of what `node` defines, from its wrapper or from the decorators
+/// beside it, whichever is first: an expanded result shows a route's
+/// decorator. A C macro's node ends on the line after it, and that line is in.
+fn range(node: tree_sitter::Node, wrapper_start: Option<tree_sitter::Point>) -> LineRange {
+    let own = wrapper_start.unwrap_or_else(|| node.start_position());
+    let start = decorators_start(node).map_or(own, |start| start.min(own));
+    let end = node.end_position();
+    lines_between(start, end).joined(lines_between(end, end))
 }
 
 /// Whether the children of `node` sit one nesting level deeper than `node`,
@@ -730,14 +743,14 @@ fn adds_nesting(
     !free
 }
 
-/// The row of a definition's name: below its first row when decorators or
+/// The name of definition `node`: below its first line when decorators or
 /// annotations open the node (`@Injectable()` above `class Service`). A
-/// definition with no name field is found on its first row.
-fn name_row(node: tree_sitter::Node) -> usize {
+/// definition with no name field stands for itself.
+fn name_of(node: tree_sitter::Node) -> tree_sitter::Node {
     ["name", "identifier", "declarator"]
         .iter()
         .find_map(|field| node.child_by_field_name(field))
-        .map_or_else(|| node.start_position().row, |n| n.start_position().row)
+        .unwrap_or(node)
 }
 
 /// The definition of `query` that `node` makes, if any. Most definitions bind
@@ -906,13 +919,12 @@ fn emit_md_section_match(
     if !contains_identifier(&text, query) {
         return;
     }
-    let heading_line = (heading.start_position().row + 1) as u32;
-    let raw_end = md_section_end_line(section);
-    let section_end = trim_trailing_blank_lines(lines, heading_line, raw_end);
+    let heading_line = line_of(heading);
+    let section = lines_between(heading.start_position(), section.end_position());
     defs.push(Hit::new(
         path,
         heading_line,
-        lines.get(heading.start_position().row).unwrap_or(&""),
+        lines.get(heading_line as usize - 1).unwrap_or(&""),
         true,
         file_lines,
         mtime,
@@ -920,31 +932,17 @@ fn emit_md_section_match(
         // analogue of a code definition's body.
         HitKind::Heading {
             name: query.to_string(),
-            section: (heading_line, section_end),
+            section: without_trailing_blanks(section, lines),
         },
     ));
 }
 
-/// 1-indexed inclusive last line of a tree-sitter section node.
-fn md_section_end_line(section: tree_sitter::Node) -> u32 {
-    let end = section.end_position();
-    if end.column == 0 {
-        end.row as u32
-    } else {
-        (end.row + 1) as u32
-    }
-}
-
-fn trim_trailing_blank_lines(lines: &[&str], start: u32, end: u32) -> u32 {
-    let mut e = end;
-    while e > start
-        && lines
-            .get((e - 1) as usize)
-            .is_some_and(|l| l.trim().is_empty())
-    {
-        e -= 1;
-    }
-    e
+/// The lines of `section` up to its last one with text, or its first alone.
+fn without_trailing_blanks(section: LineRange, lines: &[&str]) -> LineRange {
+    let blank = |line: &&&str| line.trim().is_empty();
+    let trailing = section.of(lines).iter().rev().take_while(blank).count();
+    let last = section.last().saturating_sub(trailing as u32);
+    LineRange::new(section.first(), last).unwrap_or_else(|| LineRange::one(section.first()))
 }
 
 /// True if `query` appears in `text` as a whole identifier — flanked by
@@ -1425,7 +1423,7 @@ Unrelated.
         let defs = md_find(content, "parseCitations");
         assert_eq!(defs.len(), 1);
         assert_eq!(defs[0].line, 1);
-        assert_eq!(defs[0].range(), Some((1, 3)));
+        assert_eq!(defs[0].range(), LineRange::new(1, 3));
     }
 
     #[test]
@@ -1445,7 +1443,7 @@ Body.
         let defs = md_find(content, "parseCitations");
         assert_eq!(defs.len(), 1);
         assert_eq!(defs[0].line, 3);
-        assert_eq!(defs[0].range(), Some((3, 5)));
+        assert_eq!(defs[0].range(), LineRange::new(3, 5));
     }
 
     #[test]
@@ -1466,7 +1464,7 @@ Subprose.
         let defs = md_find(content, "parseCitations");
         assert_eq!(defs.len(), 1);
         assert_eq!(defs[0].line, 1);
-        assert_eq!(defs[0].range(), Some((1, 7)));
+        assert_eq!(defs[0].range(), LineRange::new(1, 7));
     }
 
     #[test]
@@ -1480,7 +1478,7 @@ Body to end.
         assert_eq!(defs.len(), 1);
         assert_eq!(defs[0].line, 1);
         // Three content lines; trailing newline does not produce a 4th.
-        assert_eq!(defs[0].range(), Some((1, 3)));
+        assert_eq!(defs[0].range(), LineRange::new(1, 3));
     }
 
     #[test]
@@ -1493,7 +1491,7 @@ Body to end.
         let defs = md_find(content, "parseCitations");
         assert_eq!(defs.len(), 1);
         assert_eq!(defs[0].line, 1);
-        assert_eq!(defs[0].range(), Some((1, 1)));
+        assert_eq!(defs[0].range(), LineRange::new(1, 1));
     }
 
     #[test]
@@ -1877,7 +1875,7 @@ Body to end.
                 m.is_definition(),
                 "{query} on line {line} must be a definition"
             );
-            assert_eq!(m.range(), Some((line, line)), "{query} range");
+            assert_eq!(m.range(), LineRange::new(line, line), "{query} range");
         }
     }
 
@@ -2046,7 +2044,7 @@ func run() {
             .iter()
             .find(|m| m.is_definition())
             .expect("add has a definition");
-        assert_eq!(def.range(), Some((11, 13)));
+        assert_eq!(def.range(), LineRange::new(11, 13));
         assert_eq!(
             def.weight(),
             100,
@@ -2132,7 +2130,7 @@ func run() {
 
     /// Search `fixture`, written to `file`, and return the range of the one
     /// definition of `query`.
-    fn definition_range(file: &str, fixture: &str, query: &str) -> Option<(u32, u32)> {
+    fn definition_range(file: &str, fixture: &str, query: &str) -> Option<LineRange> {
         let dir = tempfile::tempdir().expect("tempdir");
         std::fs::write(dir.path().join(file), fixture).expect("write fixture");
         let result = search(
@@ -2311,11 +2309,14 @@ end
         // before it, in TypeScript and Python alike.
         let ts = "export function once() {}\n@Component({})\nexport class Widget {\n}\n";
         assert_definitions("app.ts", ts, &[("once", &[1]), ("Widget", &[3])]);
-        assert_eq!(definition_range("app.ts", ts, "Widget"), Some((2, 4)));
+        assert_eq!(
+            definition_range("app.ts", ts, "Widget"),
+            LineRange::new(2, 4)
+        );
 
         let py = "@decorator\n@other\ndef top():\n    pass\n";
         assert_definitions("svc.py", py, &[("top", &[3])]);
-        assert_eq!(definition_range("svc.py", py, "top"), Some((1, 4)));
+        assert_eq!(definition_range("svc.py", py, "top"), LineRange::new(1, 4));
     }
 
     #[test]
@@ -2611,7 +2612,7 @@ pub fn use_them(a: &A, b: &B) -> u8 {
         let m = &result.matches[0];
         assert_eq!(
             (m.line, m.is_definition(), m.range()),
-            (2, true, Some((1, 7)))
+            (2, true, LineRange::new(1, 7))
         );
 
         let java = "class S {\n  @Override\n  public void run() {}\n}\n";
@@ -2825,9 +2826,9 @@ impl Runner {
         let ts = "class Service {\n  @Get()\n  // route\n  @Auth()\n  handle() {\n    return 1;\n  }\n}\n";
         let rs = "#[test]\n#[ignore]\nfn slow() {}\n";
         for (file, fixture, query, line, range) in [
-            ("app.py", py, "read_items", 6, (4, 7)),
-            ("svc.ts", ts, "handle", 5, (2, 7)),
-            ("t.rs", rs, "slow", 3, (1, 3)),
+            ("app.py", py, "read_items", 6, LineRange::new(4, 7)),
+            ("svc.ts", ts, "handle", 5, LineRange::new(2, 7)),
+            ("t.rs", rs, "slow", 3, LineRange::new(1, 3)),
         ] {
             let dir = tempfile::tempdir().expect("tempdir");
             std::fs::write(dir.path().join(file), fixture).expect("write");
@@ -2843,7 +2844,7 @@ impl Runner {
                 .iter()
                 .find(|m| m.is_definition())
                 .expect("definition");
-            assert_eq!((def.line, def.range()), (line, Some(range)), "{file}");
+            assert_eq!((def.line, def.range()), (line, range), "{file}");
         }
     }
 
@@ -2860,7 +2861,7 @@ impl Runner {
             2,
             SystemTime::now(),
         );
-        assert_eq!((defs[0].line, defs[0].range()), (2, Some((1, 2))));
+        assert_eq!((defs[0].line, defs[0].range()), (2, LineRange::new(1, 2)));
     }
 
     /// `a::Store` asks for the trait that `a` holds; the types that implement
