@@ -37,12 +37,12 @@ annotation class Audited                    Audited 100                 class Au
 data class Line(val amount: Int)            Line 100                    class Line                      Class Line
 
 // object_declaration
-object Books {                              Books 90                    object Books                    Module Books
+object Books {                              Books 90                    object Books                    Object Books
 }                                           -                           object Books                    -
 
 // companion_object
 class Bank {                                Bank 100                    class Bank                      Class Bank
-companion object Vault {                    Vault 90                    object Bank.Vault               Module Vault
+companion object Vault {                    Vault 90                    object Bank.Vault               Object Vault
 fun close() {}                              close 100                   function Vault.close            Function close
 }                                           -                           object Bank.Vault               -
 }                                           -                           class Bank                      -

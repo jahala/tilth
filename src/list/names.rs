@@ -39,7 +39,10 @@ fn names(outline: &Outline) -> Vec<String> {
             _ => !imported.contains(&entry.start_line),
         };
         if named {
-            names.push(entry.name.clone());
+            names.push(match entry.kind {
+                OutlineKind::Impl => format!("impl {}", entry.name),
+                _ => entry.name.clone(),
+            });
         }
         pending.extend(entry.children.iter().rev());
     }
@@ -211,6 +214,16 @@ mod tests {
     fn a_default_export_of_a_name_lists_the_name_once() {
         let source = "const router = 1;\nexport default router;\n";
         assert_eq!(names_in("router.ts", source), "router");
+    }
+
+    /// The name of an impl's type alone reads as a second definition of it.
+    #[test]
+    fn an_impl_is_listed_as_an_impl() {
+        let source = "struct Till;\nimpl Till {\n    fn ring() {}\n}\nimpl Clone for Till {}\n";
+        assert_eq!(
+            names_in("till.rs", source),
+            "Till, impl Till, ring, impl Till"
+        );
     }
 
     /// A doc that names a kind (`fn`, `struct`) put a word of the doc in

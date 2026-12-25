@@ -122,11 +122,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
         ..CallForms::PLAIN
     },
     tests: TestRules::BY_TARGET,
-    words: OutlineWords {
-        interface: "protocol",
-        module: "extension",
-        ..OutlineWords::COMMON
-    },
+    words: OutlineWords::COMMON,
 };
 
 const IMPORTS: ImportRules = ImportRules {

@@ -900,7 +900,11 @@ fn collect_siblings(
         .collect();
     siblings.sort_by_key(|e| (e.kind != OutlineKind::Function, &e.name));
 
-    let label = |e: &OutlineEntry| e.signature.clone().unwrap_or_else(|| words.of(e).into());
+    let label = |e: &OutlineEntry| {
+        e.signature
+            .clone()
+            .unwrap_or_else(|| words.of(e.kind).into())
+    };
     siblings
         .into_iter()
         .map(|e| SiblingEntry {

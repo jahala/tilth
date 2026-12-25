@@ -1617,10 +1617,8 @@ which language it is. `tests/structure/languages.rs` reads the production
 code of both crates and fails, with the file and the line, on a `Lang::X`
 outside the languages' own files and that one dispatch, and on a string
 that is one of a language's extensions or file names. The test lists
-the items that still name a language, with the rule each holds: besides
-`Lang::ALL`, the diff's rule that a Rust `impl` is named by its trait too,
-and the ranking's list of files in which a line that opens with `#` is a
-comment.
+the items that may name a language, with the rule each holds: `Lang::ALL`
+and the dispatch itself.
 
 So a new language is its own file and the lines that point at it:
 

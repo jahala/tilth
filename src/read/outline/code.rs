@@ -249,8 +249,8 @@ fn format_entry(entry: &OutlineEntry, indent: usize, lang: Lang, detail: Detail)
     let prefix = "  ".repeat(indent);
     let range = format_range(entry.lines());
 
-    let word = spec(lang).words.of(entry);
-    // An `impl Store` and an `import Plug.Conn` start with their word.
+    let word = spec(lang).words.of(entry.kind);
+    // An `import Plug.Conn` starts with its word.
     let after_word = entry.name.strip_prefix(word);
     let title = if after_word.is_some_and(|rest| rest.starts_with(' ')) {
         entry.name.clone()
@@ -544,7 +544,7 @@ class UserService {
 
         assert!(outline.contains("mod App\\Services"));
         assert!(outline.contains("imports: App\\Support\\Client"));
-        assert!(outline.contains("interface LogsQueries"));
+        assert!(outline.contains("trait LogsQueries"));
         assert!(outline.contains("class UserService"));
         assert!(outline.contains("fn findUser"));
     }

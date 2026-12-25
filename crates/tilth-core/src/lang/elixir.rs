@@ -359,10 +359,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     is_callee_keyword: is_keyword,
     call_forms: CallForms::PLAIN,
     tests: TESTS,
-    words: OutlineWords {
-        interface: "protocol",
-        ..OutlineWords::COMMON
-    },
+    words: OutlineWords::COMMON,
 };
 
 const IMPORTS: ImportRules = ImportRules {

@@ -2,7 +2,7 @@
 
 use crate::lang::definitions::{Definitions, Row, Thing};
 use crate::lang::javascript::{
-    CALLEE_QUERY, EXPORT, MEMBER_FUNCTION, SIBLINGS, declaration, function_value,
+    CALLEE_QUERY, CONSTANT, EXPORT, MEMBER_FUNCTION, SIBLINGS, declaration, function_value,
 };
 use crate::lang::spec::{CallForms, EntryRules, LangSpec, StdlibRule, StripFamily};
 
@@ -23,8 +23,9 @@ pub(crate) const DEFINES: Definitions = Definitions::by_kind(&[
     Row::new("type_alias_declaration", Thing::Type),
     Row::new("internal_module", Thing::Module),
     Row::new("module", Thing::Module),
-    declaration("lexical_declaration"),
-    declaration("variable_declaration"),
+    CONSTANT,
+    declaration("lexical_declaration", Thing::Variable),
+    declaration("variable_declaration", Thing::Variable),
     Row::new("property_signature", Thing::Property),
     Row::new("public_field_definition", Thing::Field),
     EXPORT,

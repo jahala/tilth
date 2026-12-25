@@ -456,8 +456,6 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     tests: TESTS,
     words: OutlineWords {
         function: "def",
-        interface: "trait",
-        module: "object",
         ..OutlineWords::COMMON
     },
 };

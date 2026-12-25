@@ -29,7 +29,7 @@ const CALLEE_QUERY: &str = concat!(
 const DEFINES: Definitions = Definitions::by_kind(&[
     Row::new("function_definition", Thing::Function),
     Row::new("struct_specifier", Thing::Struct),
-    Row::new("union_specifier", Thing::Struct),
+    Row::new("union_specifier", Thing::Union),
     Row::new("enum_specifier", Thing::Enum),
     Row::new("type_definition", Thing::Type).binding(declarators, |_, _| true),
     Row::new("preproc_def", Thing::Define),

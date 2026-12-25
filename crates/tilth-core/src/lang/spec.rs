@@ -15,7 +15,7 @@ use crate::lang::definitions::Definitions;
 use crate::lang::entries::{doc_comment, signature_of};
 use crate::lang::import_rules::ImportRules;
 use crate::lang::test_calls::called_tests;
-use crate::types::{Lang, OutlineEntry, OutlineKind, TestEntry};
+use crate::types::{Lang, OutlineKind, TestEntry};
 
 /// Signature of [`LangSpec::callee_filter`]: the captured node and the file's
 /// bytes.
@@ -350,41 +350,41 @@ pub struct InSourceTests {
 pub struct OutlineWords {
     /// A function or method.
     pub(crate) function: &'static str,
-    /// An interface, a trait or a protocol.
-    pub(crate) interface: &'static str,
     /// A variable that can be assigned again.
     pub(crate) variable: &'static str,
-    /// A module, or an object that groups definitions as one does.
-    pub(crate) module: &'static str,
 }
 
 impl OutlineWords {
     /// tilth's own words, for a language that keeps none of its own.
     pub(crate) const COMMON: Self = Self {
         function: "fn",
-        interface: "interface",
         variable: "var",
-        module: "mod",
     };
 
-    /// The word for `entry`.
+    /// The word for an entry of `kind`.
     #[must_use]
-    pub fn of(&self, entry: &OutlineEntry) -> &'static str {
-        match entry.kind {
-            // A Rust `impl` is outlined as a module is, and named `impl Store`.
-            OutlineKind::Module if entry.name.starts_with("impl ") => "impl",
+    pub fn of(&self, kind: OutlineKind) -> &'static str {
+        match kind {
             OutlineKind::Function => self.function,
             OutlineKind::Class => "class",
+            OutlineKind::Actor => "actor",
             OutlineKind::Struct => "struct",
-            OutlineKind::Interface => self.interface,
+            OutlineKind::Union => "union",
+            OutlineKind::Interface => "interface",
+            OutlineKind::Trait => "trait",
+            OutlineKind::Protocol => "protocol",
             OutlineKind::TypeAlias => "type",
             OutlineKind::Enum => "enum",
             OutlineKind::Constant => "const",
+            OutlineKind::Static => "static",
             OutlineKind::ImmutableVariable => "val",
             OutlineKind::Variable => self.variable,
             OutlineKind::Export => "export",
             OutlineKind::Property => "prop",
-            OutlineKind::Module => self.module,
+            OutlineKind::Module => "mod",
+            OutlineKind::Object => "object",
+            OutlineKind::Extension => "extension",
+            OutlineKind::Impl => "impl",
             OutlineKind::Import => "import",
         }
     }

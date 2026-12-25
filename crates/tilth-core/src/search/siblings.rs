@@ -123,6 +123,7 @@ mod tests {
             kind,
             name: name.to_string(),
             binds: Vec::new(),
+            implements: None,
             start_line: line,
             end_line: line,
             signature: sig.map(str::to_string),

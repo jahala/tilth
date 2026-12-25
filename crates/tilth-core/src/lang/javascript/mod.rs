@@ -9,7 +9,7 @@ use crate::lang::spec::{
     CallForms, EntryRules, LangSpec, NameRule, OutlineWords, OwnObject, SiblingRules, StdlibRule,
     StripFamily, TestRules,
 };
-use crate::lang::treesitter::{NodeTextMode, node_text_simple};
+use crate::lang::treesitter::{NodeTextMode, has_child, node_text_simple};
 
 /// Callee query shared by JavaScript, TypeScript, and TSX.
 pub(crate) const CALLEE_QUERY: &str = concat!(
@@ -29,8 +29,8 @@ pub(crate) const NAMES: NameRule = NameRule {
     marks: &[],
 };
 
-/// The outline words of JavaScript, TypeScript, and TSX: `let` for each of
-/// `const`, `let` and `var`.
+/// The outline words of JavaScript, TypeScript, and TSX: `let` for a `var`
+/// too.
 pub(crate) const WORDS: OutlineWords = OutlineWords {
     variable: "let",
     ..OutlineWords::COMMON
@@ -69,8 +69,9 @@ const DEFINES: Definitions = Definitions::by_kind(&[
     Row::new("method_definition", Thing::Function),
     Row::new("class_declaration", Thing::Class),
     Row::new("class", Thing::Class),
-    declaration("lexical_declaration"),
-    declaration("variable_declaration"),
+    CONSTANT,
+    declaration("lexical_declaration", Thing::Variable),
+    declaration("variable_declaration", Thing::Variable),
     Row::new("field_definition", Thing::Field),
     EXPORT,
     MEMBER_FUNCTION,
@@ -81,9 +82,13 @@ const DEFINES: Definitions = Definitions::by_kind(&[
 
 /// A `const`, `let` or `var`: each of its declarators declares a name or a
 /// pattern.
-pub(crate) const fn declaration(kind: &'static str) -> Row {
-    Row::new(kind, Thing::Variable).binding(declared, |_, _| true)
+pub(crate) const fn declaration(kind: &'static str, thing: Thing) -> Row {
+    Row::new(kind, thing).binding(declared, |_, _| true)
 }
+
+/// A `const`, whatever its value: a function set to one is still a value.
+pub(crate) const CONSTANT: Row = declaration("lexical_declaration", Thing::Constant)
+    .when(|declaration| has_child(declaration, "const"));
 
 /// What the declarators of `declaration` declare.
 fn declared(declaration: Node) -> Vec<Node> {

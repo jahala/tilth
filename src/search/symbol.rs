@@ -1385,7 +1385,7 @@ Body to end.
         let dir = tempfile::tempdir().expect("tempdir");
         std::fs::write(
             dir.path().join("definitions.js"),
-            "export const fooBar = () => 1;\n",
+            "export let fooBar = () => 1;\n",
         )
         .expect("write code");
         let docs = dir.path().join("fooBar.md");

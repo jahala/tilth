@@ -29,11 +29,6 @@ const NAMED: &[(&str, &str, &str)] = &[
         "spec",
         "the one dispatch from a language to its table",
     ),
-    (
-        "src/diff/matching.rs",
-        "build_diff_symbols",
-        "a Rust impl is named by its trait too",
-    ),
 ];
 
 /// Each language `code` names, as `Lang::Go` or, in the type's own code,

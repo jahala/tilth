@@ -105,7 +105,7 @@ const DEFINES: Definitions = Definitions::by_kind(&[
     Row::new("function_item", Thing::Function),
     Row::new("function_signature_item", Thing::Signature),
     Row::new("struct_item", Thing::Struct),
-    Row::new("union_item", Thing::Struct),
+    Row::new("union_item", Thing::Union),
     Row::new("enum_item", Thing::Enum),
     Row::new("trait_item", Thing::Trait),
     Row::new("type_item", Thing::Type),
@@ -162,8 +162,5 @@ pub(crate) const SPEC: LangSpec = LangSpec {
         ..CallForms::PLAIN
     },
     tests: TESTS,
-    words: OutlineWords {
-        interface: "trait",
-        ..OutlineWords::COMMON
-    },
+    words: OutlineWords::COMMON,
 };

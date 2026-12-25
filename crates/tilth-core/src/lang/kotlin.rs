@@ -103,7 +103,6 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     tests: TestRules::BY_SOURCE_SET,
     words: OutlineWords {
         function: "fun",
-        module: "object",
         ..OutlineWords::COMMON
     },
 };
