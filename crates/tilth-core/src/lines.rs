@@ -5,7 +5,7 @@
 
 use std::ops::RangeInclusive;
 
-use tree_sitter::{Node, Point};
+use tree_sitter::{Node, Point, Range};
 
 /// The lines from a first one to a last, counted from 1, both included. It
 /// holds at least one.
@@ -87,6 +87,33 @@ impl LineRange {
     pub fn of<T>(self, lines: &[T]) -> &[T] {
         let end = lines.len().min(self.last as usize);
         lines.get(self.first as usize - 1..end).unwrap_or_default()
+    }
+}
+
+/// Where a line of a text starts, for the ranges of whole lines a parser reads.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct LineStart {
+    pub(crate) byte: usize,
+    pub(crate) row: usize,
+}
+
+impl LineStart {
+    /// Where the line below this one starts, whose text is `line`.
+    pub(crate) const fn after(self, line: &str) -> Self {
+        Self {
+            byte: self.byte + line.len(),
+            row: self.row + 1,
+        }
+    }
+
+    /// The lines from this one up to `end`.
+    pub(crate) const fn to(self, end: Self) -> Range {
+        Range {
+            start_byte: self.byte,
+            end_byte: end.byte,
+            start_point: Point::new(self.row, 0),
+            end_point: Point::new(end.row, 0),
+        }
     }
 }
 

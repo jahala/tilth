@@ -33,6 +33,7 @@ use std::ffi::OsStr;
 use std::path::Path;
 use std::sync::LazyLock;
 
+use crate::data::DataFormat;
 use crate::lang::table::spec;
 use crate::types::{FileType, Lang};
 
@@ -57,9 +58,10 @@ pub fn detect_file_type(path: &Path) -> FileType {
             // Non-code extensions stay enumerated here.
             match ext {
                 "md" | "mdx" | "rst" => FileType::Markdown,
-                "json" | "yaml" | "yml" | "toml" | "xml" | "ini" => FileType::StructuredData,
+                "xml" | "ini" => FileType::StructuredData,
                 "csv" | "tsv" => FileType::Tabular,
                 "log" => FileType::Log,
+                _ if DataFormat::of(path).is_some() => FileType::StructuredData,
                 _ => FileType::Other,
             }
         }

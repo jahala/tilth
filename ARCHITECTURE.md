@@ -83,6 +83,12 @@ crates/tilth-core/src/
 ├── conflict.rs      Merge conflicts in a text: the one place their
 │                    markers are recognised, and the ranges a parse
 │                    reads without them
+├── data/            DataOutline: the keys and list items of a JSON, YAML
+│   │                or TOML text, each with its lines
+│   ├── mod.rs           The types, and what the formats share
+│   ├── json.rs          What each grammar's tree says of keys, items
+│   ├── yaml.rs          and documents; yaml.rs reads past the lines
+│   └── toml.rs          its grammar stops at
 ├── imports/         Imports as data. Never asks which language it reads:
 │   │                each language's ImportRules answers
 │   ├── mod.rs           extract_imports: the walk over a file's import
@@ -291,7 +297,7 @@ src/
 │       ├── mod.rs       Dispatch by FileType
 │       ├── code.rs      Tree-sitter outline for code, tests included
 │       ├── markdown.rs  Tree-sitter-md outline: walks `section` nodes
-│       ├── structured.rs JSON/YAML/TOML "keys" view
+│       ├── data.rs      A DataOutline as rows, cut level by level
 │       ├── tabular.rs   CSV/TSV head/tail + column count
 │       └── fallback.rs  Last-resort head/tail
 │
@@ -349,7 +355,8 @@ The library's is `LIBRARY`, from the bottom up:
    rules about a path or a text.
 3. `error`, `source`: what fails, and how a file is read.
 4. `parser`: a grammar and a text give a tree. It knows no language.
-5. `manifests`: what a project's manifests say, which import rules read.
+5. `manifests`: what a project's manifests say, which import rules read;
+   `data`: the keys and items of a data file. It knows no language either.
 6. `lang`: what is true of each language, and the table that finds it.
 7. `parsed`: a text with its language and its tree.
 8. `test_structure`, `imports`, `index`: one question each about one file.
@@ -1578,8 +1585,13 @@ The `outline/` submodule dispatches on `FileType` through
 - `markdown.rs` — ATX headings outline via tree-sitter-md `section`
   walk (no manual fence pre-pass; the grammar handles fenced and
   indented code blocks).
-- `structured.rs` — JSON/YAML/TOML "keys" view (top-level keys + their
-  shapes).
+- `data.rs`: `Rows`, the keys, list items and documents of a JSON, YAML or
+  TOML file with their lines, from `tilth_core::DataOutline`. A budget keeps
+  them level by level, plain values after the lists and mappings beside
+  them, and of each list the first items; a row says how many of its keys
+  or items are left out. It takes the share of the file a code outline
+  does, but at least 1,000 tokens and at most what a file shown whole may.
+  The other `StructuredData` files (XML, INI, `.env`) show their first lines.
 - `tabular.rs`: CSV/TSV header + first/last few rows, rendered from
   the text's `Ends`.
 - `fallback.rs`: last-resort head/tail and the log view, rendered from
@@ -1599,6 +1611,27 @@ as it read them (`Related::AsRead`); the CLI names them relative to its
 scope (`Related::RelativeTo`), and gives a full read no hint, since its
 output may feed another program.
 Callee resolution asks the same rule for what each import gives.
+
+## Data files (`crates/tilth-core/src/data/`)
+
+`DataOutline::of` reads a JSON, YAML or TOML text with its grammar, through
+the same parser and bounds as code, and gives its entries: a key, a list
+item or a document, with its lines, a short form of its value, and the
+entries it holds. `by_path` names each from the top (`jobs.check.steps[2]`).
+
+A `DataFormat` is no `Lang`. A `Lang` has definitions, calls and imports, and
+every `Lang` is searched for them, so a YAML key named `run` would become a
+definition of `run` in symbol search.
+
+Two grammars need help. YAML's stops at the first line it cannot read and
+says nothing of the lines below, so `yaml.rs` takes the text apart at each
+`---` and reads a document again without the line that stopped it, up to a
+bound of bytes. The JSON grammar gives the pairs of a text whose brackets do
+not close without what holds them, so such a text has no entries. The lines
+nothing was read from are in `DataOutline::unread`, and a read names them.
+
+A TOML table can be written in several places. Its entry holds them all, and
+its lines run from the first part to the last.
 
 ## Language layer (`crates/tilth-core/src/lang/`)
 
@@ -2485,8 +2518,12 @@ Concrete "if you wanted to change X, edit Y":
   `types.rs` → partition rule in `search/facets.rs::facet` (and
   `totals`) → its heading and nouns in `facet_names` in
   `search/print.rs`.
-- **Add a new outline strategy** (e.g. for a non-code structured
-  format). `FileType` arm in `tilth-core`'s `types.rs` → extension match in
+- **Add a data format** whose files hold keys and lists. `DataFormat`
+  variant and its ending in `tilth-core`'s `data/mod.rs` → a file beside
+  `data/toml.rs` that turns its grammar's tree into entries.
+  `lang::detect_file_type` asks `DataFormat::of`, and the read view needs no
+  change.
+- **Add a new outline strategy** for any other file. `FileType` arm in `tilth-core`'s `types.rs` → extension match in
   `lang::detect_file_type` → outline file in `read/outline/` →
   dispatch arm in `read/outline/mod.rs`.
 - **Add a new edit policy** (e.g. structured-edit instead of

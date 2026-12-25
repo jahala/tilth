@@ -3,7 +3,8 @@
 The parsing substrate under [tilth](https://github.com/jahala/tilth), as a
 library. It detects a file's language, parses it with tree-sitter into outline
 entries and test structure, resolves imports, finds call sites, and analyses
-file-level dependencies. It returns data; the `tilth` binary renders that data
+file-level dependencies. It reads the keys and items of JSON, YAML and TOML
+files too. It returns data; the `tilth` binary renders that data
 for its CLI and MCP tools.
 
 ## The public surface
@@ -27,6 +28,9 @@ breaks a `match` that names every case, and comes with a version that says so.
 | `Outline::of(&Parsed, &Path) -> Outline` | What a file declares, uncapped: its `lang`, its `entries` (`outline_entries`), its `imports` (`extract_imports`), and its `tests` (`test_entries`) when `is_test_file` says it is a test file. |
 | `LineRange` | Lines from a `first()` to a `last()`, counted from 1, both included. `new(first, last)` gives `None` for a pair that is no range, so one you hold is never empty or the wrong way round. `OutlineEntry`, `TestEntry` and `Import` give theirs as `lines()`. |
 | `OutlineEntry`, `OutlineKind` | The shape of an outline. A JS/TS export clause gives one `Export` entry per specifier, named as exported, with `local_name` set where it renames. |
+| `DataOutline::of(&str, DataFormat) -> Option<DataOutline>` | What a JSON, YAML or TOML text holds: its `entries`, and in `unread` the lines that could not be read. `by_path()` gives every entry with its path, `jobs.check.steps[2]`. `None` for a parse past the bounds `Parsed::new` has. |
+| `DataEntry`, `DataKey` | One key, list item or document: its `key`, its `lines`, a short form of its `value` and the `entries` it holds. A `DataKey` prints as a step of a path. |
+| `DataFormat` | The three formats; `DataFormat::of(&Path)` tells one by the file's ending. They are no `Lang`: they define, call and import nothing. |
 | `is_test_file(&Path, &Path) -> bool` | Whether a file is a test file by its path, as each language's test tooling finds tests: by name (Go `*_test.go`, Python `test_*.py`, JavaScript and TypeScript `*.test.*`, Ruby `*_spec.rb`, Elixir `*_test.exs`, Bash `*.bats`, and more) or by a test directory such as `tests/`, `src/test/`, `__tests__/` or Kotlin's `src/commonTest/` below the scope the file was found under. |
 | `test_entries(&Parsed) -> Vec<TestEntry>` | The `describe`/`context`/`it`/`test`/`specify` calls and the Bats cases of a file as data, with lines and depth. |
 | `TestEntry`, `TestKind` | One suite or case. |

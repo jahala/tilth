@@ -48,7 +48,7 @@ const LIBRARY: Order = &[
     &["error", "source"],
     // A text and a grammar give a tree.
     &["parser"],
-    &["manifests"],
+    &["manifests", "data"],
     // What is true of each language.
     &["lang"],
     // A text, its language and its tree.
