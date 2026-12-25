@@ -46,7 +46,7 @@ Each tool is built the same way: a door (`src/main.rs`, or a file in `src/mcp/to
 | The binary takes a documented item from the library's root, and any other from `tilth_core::program`, which names each one. | `tests/structure/program.rs`; an item nothing uses is dead code to the compiler |
 | A line is a `u32` from 1, a tree's row a `usize` from 0, and only `lines.rs` turns one into the other. | `tests/structure/lines.rs` |
 | A range of lines is a `LineRange`, never a pair. | nothing yet |
-| A printer reads nothing. | a test in each `print.rs`, and in `src/diff/format.rs` |
+| A printer reads nothing. | a test beside each `print.rs` and `src/diff/format.rs` |
 | A function that can fail returns a typed error; only a door turns it into words. | `tests/typed_errors.rs` |
 | A lint's exception is an `#[expect(lint, reason = "by design: …")]`, never an `allow`. Code that breaks a lint for no such reason is fixed. | `allow_attributes`, `tests/expect_reasons.rs` |
 | A workflow has a time limit per job, and a new push ends the run before it. | `tests/workflows.rs` |
