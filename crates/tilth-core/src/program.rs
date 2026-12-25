@@ -46,7 +46,7 @@ pub mod outline {
     };
 }
 pub mod parser {
-    pub use crate::parser::{tree, tree_as_written};
+    pub use crate::parser::{tree, tree_as_written, unread_sides};
 }
 pub mod scope {
     pub use crate::search::scope::{
@@ -90,6 +90,7 @@ pub mod walk {
 /// Source and readers the tests of both crates share.
 #[cfg(any(test, feature = "test-fixtures"))]
 pub mod fixtures {
+    pub use crate::conflict::UNREAD_THEIRS_FIXTURE;
     pub use crate::lang::c::C_DEFINITIONS_FIXTURE;
     pub use crate::lang::cpp::CPP_DEFINITIONS_FIXTURE;
     pub use crate::lang::go::GO_DECLARATIONS_FIXTURE;

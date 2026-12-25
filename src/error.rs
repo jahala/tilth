@@ -13,8 +13,8 @@ use tilth_core::program::shown;
 use tilth_core::TilthError;
 
 use crate::exit::Exit;
-use crate::format::{names_phrase, noun, skipped_notes};
-use crate::types::Skipped;
+use crate::format::{names_phrase, noun, skipped_notes, unread_definitions_note};
+use crate::types::{Skipped, UnreadSide};
 
 /// Why a query failed. Its `Display` is what the user reads.
 #[derive(Debug, Error)]
@@ -34,13 +34,18 @@ pub enum Error {
     )]
     NotSearched {
         query: String,
-        skipped: Skipped,
+        skipped: Box<Skipped>,
         scope: PathBuf,
         suggestion: Option<String>,
     },
-    /// The file at `path` has no definition around `line`.
-    #[error("no definition encloses line {line} of {}", shown::path(path))]
-    NoDefinitionAt { path: PathBuf, line: u32 },
+    /// The file at `path` has no definition around `line`, but for one on the
+    /// side of a merge conflict that was not read.
+    #[error("no definition encloses line {line} of {}{}", shown::path(path), unread_line(unread.as_slice()))]
+    NoDefinitionAt {
+        path: PathBuf,
+        line: u32,
+        unread: Option<UnreadSide>,
+    },
     /// The language of the file at `path` has no grammar, so where its
     /// definitions start and end is unknown.
     #[error(
@@ -103,6 +108,14 @@ pub enum SectionFault {
 fn skipped_lines(query: &str, skipped: &Skipped, scope: &Path) -> String {
     let held = names_phrase([split_qualified(query).1]);
     skipped_notes(skipped, &held, scope).join("\n> ")
+}
+
+/// A quoted line on the unread `side`, if there is one, its file by name.
+fn unread_line(side: &[UnreadSide]) -> String {
+    let folder = side.first().and_then(|side| side.path.parent());
+    folder
+        .and_then(|folder| unread_definitions_note(side, folder))
+        .map_or_else(String::new, |note| format!("\n> {note}"))
 }
 
 fn did_you_mean(suggestion: Option<&str>) -> String {

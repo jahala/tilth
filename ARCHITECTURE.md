@@ -814,7 +814,9 @@ The biggest production-only file in the subsystem. Three layers stacked:
    and a file that holds the name but was not searched is listed in
    `skipped`, by why: too large, or minified (`Skip`). A file too large
    is always named; a minified one only when nothing was found, since it
-   is built from a source elsewhere. Returns a `SearchResult`.
+   is built from a source elsewhere. `skipped` also lists each side of a
+   merge conflict that the parse left out and that defines the name (see
+   "Caches and indexes"), which is always named. Returns a `SearchResult`.
 2. **Per-language definition extraction**:
    - `find_defs_treesitter` walks the tree-sitter tree and picks
      definitions whose name equals the query. What a node defines, and
@@ -1717,11 +1719,23 @@ of equals, and stops at one that leaves none. The parser is given the
 ranges to read (`set_included_ranges`) of the text as it stands, so every
 node keeps its line and offset, and a body that spans a conflict prints
 with its markers. `Parsed::lines` empties the lines left out, so a
-signature holds none. When both sides cannot be read together, a
-definition on the side left out is not found, and its name shows as a
-usage. Markdown's grammar reads any text and gives no sign of an error,
-but `=======` under a line makes that line a heading, so `parse_markdown`
-always leaves the markers out.
+signature holds none. Markdown's grammar reads any text and gives no sign
+of an error, but `=======` under a line makes that line a heading, so
+`parse_markdown` always leaves the markers out.
+
+When both sides cannot be read together, a definition on the side left
+out is not found, and its name shows as a usage, so the answer names that
+side (#623). The tree holds the ranges it was read from, and
+`parser::unread_sides` tells from them which side it left out: it parses
+the text once more, with that side in place of the other, and gives the
+tree and the side's lines. Only a file with a side left out pays for that
+parse. A symbol search keeps the sides that define the name in
+`Skipped.unread_sides`, and grok takes them from there, or for a
+`path:line` target looks for the definition around the line itself. An
+`Outline` holds the sides with more definitions, suites or cases. All
+three say it in the same words (``> 1 side of a merge conflict holds a
+definition of `run` and was not read: a.rs:7-8``). A side that only uses
+the name gets no note: its line is in the search's answer already.
 
 Parsing grows linearly on code, but a grammar's error recovery can grow
 without limit on broken input: 57 bytes took the Kotlin grammar 37
@@ -2195,8 +2209,9 @@ A handful of small files cut across every subsystem.
   one reads `1 line`. `and_more(total, limit)` ends a list cut to its
   first `limit` with `and N more`, and `capped_list` sets a comma list
   that way, as in `a, b, and 3 more`. `skipped_files_note` is the one
-  sentence for the files a walk did not search and why, and `names_phrase` the
-  names it looked for in them.
+  sentence for the files a walk did not search and why, `unread_sides_note`
+  the one for the sides of merge conflicts a parse left out, and
+  `names_phrase` the names looked for in them.
 - **`budget.rs`** — `apply(output, budget)` truncates a finished
   output string to a token budget.
   Only the map uses it.

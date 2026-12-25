@@ -20,7 +20,10 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use crate::error::{suggest_similar, Error, QueryFault};
-use crate::format::{self, names_phrase, rel, skipped_files_note, skipped_notes, FILES_SHOWN};
+use crate::format::{
+    self, names_phrase, rel, skipped_files_note, skipped_notes, unread_definitions_note,
+    FILES_SHOWN,
+};
 use crate::scope::is_denied;
 use crate::types::{SearchResult, Skip};
 use answer::{OtherReading, Reading};
@@ -42,7 +45,8 @@ fn parse_pattern(query: &str) -> (&str, bool) {
 }
 
 /// The notes on what a search did not read: the files the walk skipped
-/// although they hold what it looked for, and the files with a hit past the
+/// although they hold what it looked for, the sides of merge conflicts that
+/// define it, and the files with a hit past the
 /// part of a line a text search reads. Empty when there are none.
 fn unsearched_note(result: &SearchResult) -> String {
     let held = names_phrase(result.held.iter().map(String::as_str));
@@ -51,7 +55,8 @@ fn unsearched_note(result: &SearchResult) -> String {
         skipped_notes(skipped, &held, scope)
     } else {
         let large = skipped_files_note(Skip::TooLarge, &skipped.too_large, &held, scope);
-        large.into_iter().collect()
+        let sides = unread_definitions_note(&skipped.unread_sides, scope);
+        large.into_iter().chain(sides).collect()
     };
     let mut note = String::new();
     for sentence in skipped {
@@ -169,7 +174,8 @@ pub(crate) enum Find<'a> {
 /// A CLI query of no declared kind, by its shape.
 #[derive(Debug)]
 pub(crate) enum Guess<'a> {
-    /// A word: a symbol with a definition, else text, else any symbol hit.
+    /// A word: a symbol with a definition, read or on an unread side of a
+    /// merge conflict, else text, else any symbol hit.
     Word(&'a str),
     /// A phrase: the phrase, else its words near each other.
     Phrase(&'a str),
@@ -239,7 +245,7 @@ fn guessed(
     match *guess {
         Guess::Word(word) => {
             let symbols = symbol::search(word, walk, context, full)?;
-            if symbols.definitions > 0 {
+            if symbols.definitions > 0 || !symbols.skipped.unread_sides.is_empty() {
                 return show(&symbols);
             }
             let text = content::search(word, walk, false, context, full)?;
@@ -486,6 +492,7 @@ mod tests {
     use super::spec_tests::lines;
     use super::*;
     use crate::budget::DEFAULT_BUDGET;
+    use tilth_core::program::fixtures::UNREAD_THEIRS_FIXTURE;
     use tilth_core::WalkConfig;
 
     /// The answer to `find` over `walk`, the first `expand` hits with their
@@ -2040,6 +2047,45 @@ mod tests {
             let walk = Walk::new(dir.path(), WalkConfig::default());
             let out = answer_to(symbols(name), walk, 0, DEFAULT_BUDGET);
             assert!(!out.contains("minified"), "{out}");
+        }
+    }
+
+    /// A search for a definition on the side of a merge conflict that a parse
+    /// leaves out names the side: the hits call its line a usage, or, for a
+    /// qualified name, there are none.
+    #[test]
+    fn a_search_names_the_unread_side_of_a_conflict_that_defines_the_name() {
+        let method =
+            "struct S;\nimpl S {\n<<<<<<< HEAD\n    fn one(&self) {\n        1;\n=======\n    \
+                      fn two(&self) {\n        2;\n>>>>>>> topic\n    }\n}\n";
+        let of_trait =
+            "trait T {}\n<<<<<<< HEAD\nimpl T for A {\n=======\nimpl T for B {\n>>>>>>> topic\n}\n";
+        let dir = folder(&[
+            ("a.rs", UNREAD_THEIRS_FIXTURE),
+            ("m.rs", method),
+            ("impls.rs", of_trait),
+        ]);
+        let walk = Walk::new(dir.path(), WalkConfig::default());
+        for (query, name, side) in [
+            ("theirs", "theirs", "a.rs:7-8"),
+            ("two", "two", "m.rs:7-8"),
+            ("S::two", "two", "m.rs:7-8"),
+        ] {
+            let note = format!(
+                "\n\n> 1 side of a merge conflict holds a definition of `{name}` and was not read: {side}\n"
+            );
+            for out in [
+                answer_to(symbols(query), walk, 2, 1),
+                answer_to(symbols(query), walk, 0, DEFAULT_BUDGET),
+                cli(query, dir.path()).unwrap(),
+            ] {
+                assert!(out.contains(&note), "{query}: {out}");
+            }
+        }
+        // A name the side only uses is found where it is defined.
+        for query in ["shared", "ours", "one", "S", "T", "absent"] {
+            let out = answer_to(symbols(query), walk, 0, DEFAULT_BUDGET);
+            assert!(!out.contains("conflict"), "{query}: {out}");
         }
     }
 

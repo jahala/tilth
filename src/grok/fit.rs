@@ -146,6 +146,7 @@ pub(super) mod tests {
                 signature: None,
                 doc: None,
                 other_def_count: 0,
+                unread_sides: Vec::new(),
             },
             body: Body::slice("", 1, 1, 0),
             callees_internal: Vec::new(),
