@@ -145,6 +145,10 @@ pub(super) mod tests {
     /// The answer for `f`, a function nothing is known of but its lines.
     pub(in crate::grok) fn bare() -> Answer {
         Answer {
+            label: SymbolPath {
+                owner: None,
+                name: "f".into(),
+            },
             target: ResolvedTarget {
                 name: "f".into(),
                 path: PathBuf::from("/r/a.rs"),
@@ -166,6 +170,7 @@ pub(super) mod tests {
             tests: Capped::default(),
             tests_matched_by_name: false,
             calls_elsewhere: 0,
+            named_on: 0,
             delegate_body: None,
             skipped: Skipped::default(),
         }
@@ -251,7 +256,8 @@ pub(super) mod tests {
         let test = |i| TestMatch {
             path: file(i, 1),
             line: line(i),
-            test_name: named(format!("test{i}")),
+            name: named(format!("test{i}")),
+            calls: 1,
         };
         answer.tests = with_more((0..3).map(test), capped);
         answer.skipped.too_large = vec![PathBuf::from("/r/huge.rs")];
