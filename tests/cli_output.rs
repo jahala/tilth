@@ -587,8 +587,14 @@ fn what_a_command_names_and_is_not_there_exits_2() {
             (
                 2,
                 false,
+                "diff error: git knows no revision 'HEAD@{9999}'",
+                &["diff HEAD@{9999}", "diff --log HEAD@{9999}..HEAD"],
+            ),
+            (
+                2,
+                false,
                 "diff error: 'none' not found in diff",
-                &["diff HEAD~1 --scope none"],
+                &["diff HEAD~1 --scope none", "diff --log HEAD --scope none"],
             ),
         ],
     );

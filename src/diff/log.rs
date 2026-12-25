@@ -39,6 +39,7 @@ pub(super) fn log(
         .run()?;
     let mut summaries: Vec<CommitSummary> = Vec::new();
     let mut empty = None;
+    let mut is_named = false;
 
     for line in stdout.lines() {
         let mut fields = line.splitn(5, '\0');
@@ -68,6 +69,7 @@ pub(super) fn log(
         let mut overlays = cross_file_matching(patch_overlays(&raw, &sides, repo));
         if let Some(spec) = scope {
             overlays.retain(|o| spec.hit(o).is_some());
+            is_named |= !overlays.is_empty();
             // `file:function` keeps the commits that changed the function,
             // and names only it in them. A directory that is gone from disk
             // shows only in the commits that touched it.
@@ -89,7 +91,7 @@ pub(super) fn log(
 
         summaries.push(CommitSummary {
             hash: hash.to_string(),
-            timestamp: timestamp.parse().unwrap_or(0),
+            timestamp: timestamp.parse().ok(),
             message: message.to_string(),
             author: author.to_string(),
             overlays,
@@ -97,6 +99,9 @@ pub(super) fn log(
     }
 
     if summaries.is_empty() {
+        if let Some(spec) = scope.filter(|_| !is_named) {
+            spec.without_a_hit()?;
+        }
         return Ok(Answer::Nothing(Nothing::Commits));
     }
 
@@ -119,6 +124,41 @@ mod tests {
     use super::*;
     use crate::diff::tests::{commit_all, log_at, repo_with, setup_test_repo, write_files};
     use crate::git::tests::git;
+
+    #[test]
+    fn a_log_of_a_path_that_is_nowhere_is_refused() {
+        let dir = setup_test_repo();
+        let log = |scope| log_at(dir.path(), "HEAD", Some(scope));
+        let err = log("none.rs").unwrap_err();
+        assert!(matches!(err, DiffError::NotInDiff { .. }), "{err}");
+        // Each of these is there, and no commit of the range changed it.
+        write_files(dir.path(), &[("later.rs", "fn later() {}\n")]);
+        for scope in ["later.rs", "src/main.rs:nowhere"] {
+            assert_eq!(log(scope).unwrap(), "No commits found.", "{scope}");
+        }
+    }
+
+    /// Git stores a commit whose date it cannot read, and gives none for it.
+    #[test]
+    fn a_commit_with_no_readable_date_has_no_age() {
+        let dir = setup_test_repo();
+        let dated = git(dir.path(), &["cat-file", "commit", "HEAD"]);
+        let undated = dated.replace("+0000", "").replace("1767225600", "someday");
+        write_files(dir.path(), &[("commit.txt", &format!("{undated}\n"))]);
+        let hash = git(
+            dir.path(),
+            &[
+                "hash-object",
+                "--literally",
+                "-t",
+                "commit",
+                "-w",
+                "commit.txt",
+            ],
+        );
+        let out = log_at(dir.path(), &hash, None).unwrap();
+        assert!(out.contains("(date unknown, @tilth)"), "{out}");
+    }
 
     #[test]
     fn test_log_mode() {

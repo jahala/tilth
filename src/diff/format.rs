@@ -403,7 +403,10 @@ fn format_log(summaries: &[CommitSummary], scope: &str, now: i64, budget: Option
         .iter()
         .map(|summary| {
             let short_hash = &summary.hash[..summary.hash.len().min(7)];
-            let age = format_age(now - summary.timestamp);
+            let age = summary.timestamp.map_or_else(
+                || "date unknown".to_string(),
+                |committed| format_age(now - committed),
+            );
             Section {
                 heading: format!(
                     "\n## {short_hash} — \"{}\" ({age}, @{})\n",
@@ -1062,7 +1065,7 @@ mod tests {
         let overlay = make_overlay("src/lib.rs", vec![make_change("foo", ChangeType::Added)]);
         let summary = CommitSummary {
             hash: "abc1234def".to_string(),
-            timestamp: 0,
+            timestamp: Some(0),
             message: "add foo".to_string(),
             author: "alice".to_string(),
             overlays: vec![overlay],
@@ -1241,7 +1244,7 @@ mod tests {
             .zip(words('c', 100_000..100_005))
             .map(|(files, hash)| CommitSummary {
                 hash,
-                timestamp: 0,
+                timestamp: Some(0),
                 message: "m".to_string(),
                 author: "a".to_string(),
                 overlays: paths

@@ -2187,7 +2187,9 @@ position; the same diff prints the same bytes every run.
 HEAD~5..HEAD`) — runs `git log`, then diffs each commit against its first
 parent (a root commit against the empty tree) and emits a structural
 change list per commit into `Answer::Log`, whose `now` (seconds since
-the epoch, from the request's clock) each commit's age counts to.
+the epoch, from the request's clock) each commit's age counts to. A scope
+that no commit of the range touched is judged as one that a diff does not
+show (`ScopeSpec::without_a_hit`).
 
 ### Write (`src/write/`)
 
