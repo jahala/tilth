@@ -27,10 +27,9 @@ pub(super) fn log(
     // A directory known before any commit is read is refused once, here,
     // whether or not the range touched it.
     if let Some(spec) = scope
-        && let Some(f) = &spec.function
         && (spec.is_dir || spec.is_dir_on_disk)
     {
-        return Err(spec.function_needs_a_file(f));
+        spec.refuse_function()?;
     }
 
     // Fields end in NUL so a subject may hold any other character; the
@@ -78,7 +77,7 @@ pub(super) fn log(
             // shows only in the commits that touched it.
             if let Some(f) = &spec.function {
                 if overlays.iter().any(|o| spec.hit(o) == Some(Hit::Under)) {
-                    return Err(spec.function_needs_a_file(f));
+                    spec.refuse_function()?;
                 }
                 for overlay in &mut overlays {
                     overlay

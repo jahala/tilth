@@ -45,14 +45,18 @@ pub(super) struct ScopeSpec {
     pub function: Option<String>,
 }
 
-#[derive(Debug, PartialEq, Eq)]
-pub(super) enum Selection {
-    File(usize),
-    Files(Vec<usize>),
-    Nothing,
+/// How the files a scope names show.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum View<'a> {
+    Overview,
+    /// The one file, whole.
+    File,
+    /// The function of this name in the one file.
+    Function(&'a str),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// How a scope names a file, the best first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum Hit {
     /// The scope is this file (or its path before a rename).
     Exact,
@@ -90,12 +94,14 @@ impl ScopeSpec {
         }
     }
 
-    /// The refusal of `dir:function`: a function is looked up in one file.
-    pub fn function_needs_a_file(&self, function: &str) -> DiffError {
-        DiffError::FunctionInDirectory {
-            scope: self.raw.clone(),
-            function: function.to_owned(),
-        }
+    /// Refuses `dir:function`: a function is looked up in one file.
+    pub fn refuse_function(&self) -> Result<(), DiffError> {
+        self.function.as_ref().map_or(Ok(()), |function| {
+            Err(DiffError::FunctionInDirectory {
+                scope: self.raw.clone(),
+                function: function.clone(),
+            })
+        })
     }
 
     pub fn hit(&self, overlay: &FileOverlay) -> Option<Hit> {
@@ -123,48 +129,45 @@ impl ScopeSpec {
         }
     }
 
-    /// Pick the files this scope names. An exact path wins over a directory,
-    /// and both win over a trailing-name match, which must be unique.
-    pub fn select<'a>(
+    /// The files this scope names and how they show, or `None` when nothing
+    /// changed there. Only the best kind of [`Hit`] counts, and a trailing
+    /// part of a path must be that of one file.
+    pub fn select(
         &self,
-        overlays: impl Iterator<Item = &'a FileOverlay>,
-    ) -> Result<Selection, DiffError> {
-        let hits: Vec<(usize, Hit, &FileOverlay)> = overlays
-            .enumerate()
-            .filter_map(|(i, o)| self.hit(o).map(|h| (i, h, o)))
-            .collect();
-        let of = |kind: Hit| hits.iter().filter(move |(_, h, _)| *h == kind);
-        if let Some((i, _, _)) = of(Hit::Exact).next() {
-            return Ok(Selection::File(*i));
-        }
-        let under: Vec<usize> = of(Hit::Under).map(|(i, _, _)| *i).collect();
-        if !under.is_empty() {
-            return Ok(Selection::Files(under));
-        }
-        let suffix: Vec<&(usize, Hit, &FileOverlay)> = of(Hit::Suffix).collect();
-        match suffix.as_slice() {
-            [(i, _, _)] => return Ok(Selection::File(*i)),
-            [] => {}
-            many => {
+        mut files: Vec<FileOverlay>,
+    ) -> Result<Option<(View<'_>, Vec<FileOverlay>)>, DiffError> {
+        let Some(best) = files.iter().filter_map(|file| self.hit(file)).min() else {
+            // With no repository top, an absolute scope matches no path, so
+            // its existing on disk says nothing about the diff.
+            return if self.from_top.is_none() && self.suffix.is_none() {
+                Err(DiffError::UnplacedScope {
+                    scope: self.raw.clone(),
+                })
+            } else if self.exists || self.is_dir {
+                Ok(None)
+            } else {
+                Err(DiffError::NotInDiff {
+                    scope: self.raw.clone(),
+                })
+            };
+        };
+        files.retain(|file| self.hit(file) == Some(best));
+        match best {
+            Hit::Under => {
+                self.refuse_function()?;
+                return Ok(Some((View::Overview, files)));
+            }
+            Hit::Suffix if files.len() > 1 => {
                 return Err(DiffError::AmbiguousScope {
                     scope: self.raw.clone(),
-                    matches: many.iter().map(|(_, _, o)| o.path.clone()).collect(),
+                    matches: files.into_iter().map(|file| file.path).collect(),
                 });
             }
+            // A path can be one file's now and was another's before.
+            Hit::Exact | Hit::Suffix => files.truncate(1),
         }
-        // With no repository top, an absolute scope matches no path, so its
-        // existing on disk says nothing about the diff.
-        if self.from_top.is_none() && self.suffix.is_none() {
-            return Err(DiffError::UnplacedScope {
-                scope: self.raw.clone(),
-            });
-        }
-        if self.exists || self.is_dir {
-            return Ok(Selection::Nothing);
-        }
-        Err(DiffError::NotInDiff {
-            scope: self.raw.clone(),
-        })
+        let view = self.function.as_deref().map_or(View::File, View::Function);
+        Ok(Some((view, files)))
     }
 }
 

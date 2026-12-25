@@ -29,7 +29,7 @@ use self::log::log;
 use self::moves::cross_file_matching;
 use self::overlay::patch_overlays;
 use self::parse::FileStatus;
-use self::scope::{ScopeSpec, Selection, checkout, function};
+use self::scope::{ScopeSpec, View, checkout, function};
 pub use self::sides::Source;
 use self::sides::{Side, expand_parent_shorthand, resolve_sides, run_git_diff, source_label};
 use self::warnings::{Warning, compute_blast, signature_warnings};
@@ -224,35 +224,19 @@ pub(crate) fn answer(request: &Request) -> Result<Answer, DiffError> {
         return Ok(Answer::Nothing(Nothing::Changes));
     }
 
-    // Scope selects one file for a detail view, or the files under a
-    // directory for an overview. Moves were matched across every file first,
-    // so a symbol moved in from outside the scope still reads as moved.
-    let mut detail_fn: Option<&str> = None;
-    let mut detail = false;
+    // Moves were matched across every file first, so a symbol moved in from
+    // outside the scope still reads as moved.
+    let mut view = View::Overview;
     if let Some(spec) = &scope {
-        match spec.select(files.iter())? {
-            Selection::File(i) => {
-                files = vec![files.swap_remove(i)];
-                detail = true;
-                detail_fn = spec.function.as_deref();
-            }
-            Selection::Files(keep) => {
-                if let Some(f) = &spec.function {
-                    return Err(spec.function_needs_a_file(f));
-                }
-                files = files
-                    .into_iter()
-                    .enumerate()
-                    .filter_map(|(i, f)| keep.contains(&i).then_some(f))
-                    .collect();
-            }
-            Selection::Nothing => return Ok(Answer::Nothing(Nothing::InScope(spec.raw.clone()))),
-        }
+        let Some(selected) = spec.select(files)? else {
+            return Ok(Answer::Nothing(Nothing::InScope(spec.raw.clone())));
+        };
+        (view, files) = selected;
     }
     // Signature warnings count every selected file, before the search
     // filter narrows them.
     let mut warnings = signature_warnings(&files);
-    if untracked_left_out > 0 && !detail {
+    if untracked_left_out > 0 && view == View::Overview {
         warnings.push(Warning::UntrackedLeftOut(untracked_left_out));
     }
 
@@ -280,21 +264,25 @@ pub(crate) fn answer(request: &Request) -> Result<Answer, DiffError> {
         }
     }
 
-    if !detail {
-        return Ok(Answer::Overview {
+    // Only an overview shows more than one file.
+    Ok(match view {
+        View::Overview => Answer::Overview {
             label: source_label(from),
             expanded: expanded(&files, expand),
             files,
             warnings,
-        });
-    }
-    let file = files.swap_remove(0);
-    Ok(match detail_fn {
-        Some(name) => Answer::Function {
-            function: function(&file, name),
-            file,
         },
-        None => Answer::File { file, warnings },
+        View::File => Answer::File {
+            file: files.swap_remove(0),
+            warnings,
+        },
+        View::Function(name) => {
+            let file = files.swap_remove(0);
+            Answer::Function {
+                function: function(&file, name),
+                file,
+            }
+        }
     })
 }
 
