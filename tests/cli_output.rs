@@ -849,6 +849,17 @@ fn what_nobody_may_read_is_one_fault_in_every_command() {
     assert_one_ending(
         &root,
         4,
+        "shut [permission denied]",
+        &[
+            "main --scope shut",
+            "main --callers --scope shut",
+            "--map --scope shut",
+            "grok main --scope shut",
+        ],
+    );
+    assert_one_ending(
+        &root,
+        4,
         "shut/in [permission denied]",
         &[
             "main --scope shut/in",

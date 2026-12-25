@@ -214,9 +214,10 @@ pub(crate) fn section(ranges: &[LineRange]) -> String {
 }
 
 /// `values` as the argument that takes them: `one` for a single value, `many`
-/// for a list.
+/// for a list. A quote in one is escaped, so that it can be copied into a call.
 pub(crate) fn argument(one: &str, many: &str, values: &[String]) -> String {
-    match values {
+    let values: Vec<String> = values.iter().map(|v| v.replace('"', "\\\"")).collect();
+    match &values[..] {
         [value] => format!("{one} \"{value}\""),
         values => format!("{many} [\"{}\"]", values.join("\", \"")),
     }
@@ -276,13 +277,18 @@ pub fn section_header(
     )
 }
 
-/// `~X tokens` for `byte_len` bytes, as `~X.Xk tokens` from a thousand up.
+/// `~X tokens` for `byte_len` bytes, `X` as [`rounded`] writes it.
 fn token_estimate(byte_len: u64) -> String {
     let tokens = estimate_tokens(byte_len);
+    format!("{} {}", rounded(tokens), noun(tokens, "token", "tokens"))
+}
+
+/// `~743`, or from a thousand tokens up `~1.2k`.
+pub(crate) fn rounded(tokens: u64) -> String {
     if tokens >= 1000 {
-        format!("~{}.{}k tokens", tokens / 1000, (tokens % 1000) / 100)
+        format!("~{}.{}k", tokens / 1000, (tokens % 1000) / 100)
     } else {
-        format!("~{tokens} {}", noun(tokens, "token", "tokens"))
+        format!("~{tokens}")
     }
 }
 
@@ -478,6 +484,14 @@ mod tests {
             names_phrase(["a", "b", "c", "d", "e"]),
             "`a`, `b`, `c` or 2 other names"
         );
+    }
+
+    #[test]
+    fn an_argument_escapes_a_quote_in_its_value() {
+        let one = argument("path", "paths", &["a \"b\".md".to_owned()]);
+        assert_eq!(one, r#"path "a \"b\".md""#);
+        let two = argument("path", "paths", &["a\"".to_owned(), "b".to_owned()]);
+        assert_eq!(two, r#"paths ["a\"", "b"]"#);
     }
 
     #[test]

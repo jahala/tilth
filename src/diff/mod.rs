@@ -97,14 +97,19 @@ impl<'a> Ask<'a> {
                 return Err(DiffError::OptionLike { argument });
             }
         }
-        let has_pair = a.is_some() || b.is_some();
-        let given = match (patch, log) {
-            (Some(_), Some(_)) => Some("patch and log"),
-            (Some(_), None) if has_pair => Some("patch and the pair a and b"),
-            (None, Some(_)) if has_pair => Some("log and the pair a and b"),
-            _ => None,
-        };
-        if let Some(given) = given {
+        // What a call with no source gets, so naming it beside another says
+        // nothing against that one.
+        let source = source.filter(|source| !matches!(*source, "uncommitted" | "working"));
+        let given: Vec<&str> = [
+            ("source", source.is_some()),
+            ("patch", patch.is_some()),
+            ("log", log.is_some()),
+            ("the pair a and b", a.is_some() || b.is_some()),
+        ]
+        .into_iter()
+        .filter_map(|(argument, is_given)| is_given.then_some(argument))
+        .collect();
+        if given.len() > 1 {
             return Err(DiffError::TwoSources { given });
         }
         let scope = scope.map(str::to_owned);
@@ -125,7 +130,7 @@ impl<'a> Ask<'a> {
                 (Some(_), None, _) | (None, Some(_), _) => {
                     return Err(DiffError::HalfAPair);
                 }
-                (None, None, None | Some("uncommitted" | "working")) => Source::Uncommitted,
+                (None, None, None) => Source::Uncommitted,
                 (None, None, Some("staged")) => Source::Staged,
                 (None, None, Some(rev)) => Source::Rev(expand_parent_shorthand(rev)?),
             }

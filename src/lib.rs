@@ -365,10 +365,30 @@ mod tests {
         assert_eq!(phrase.total_found, 0, "the phrase must not match verbatim");
     }
 
-    /// `--full --expand=0` lands here: `expand == 0` sends a guess through the
-    /// cascade, and every search it reaches used to receive a hardcoded
-    /// `false`, handing back 10 of the up-to-100 matches `--full` had asked
-    /// for.
+    /// `--expand` adds source to an answer. What was searched and found is the
+    /// same without it.
+    #[test]
+    fn expand_changes_no_header() {
+        let dir = fixture();
+        let cache = OutlineCache::new();
+        let headers = |query: &str, expand: usize| -> Vec<String> {
+            let flags = Flags {
+                expand: Some(expand),
+                ..Flags::default()
+            };
+            let walk = Walk::new(dir.path(), WalkConfig::default());
+            let out = run(query, walk, flags, &cache).expect(query);
+            let headers = out.lines().filter(|line| line.starts_with("# Search:"));
+            headers.map(str::to_owned).collect()
+        };
+        for &(query, path) in UNEXPANDED_QUERIES {
+            assert_eq!(headers(query, 2), headers(query, 0), "{path}: {query:?}");
+        }
+    }
+
+    /// Every search of the cascade takes `--full`: each used to receive a
+    /// hardcoded `false`, handing back 10 of the up-to-100 matches `--full`
+    /// had asked for.
     #[test]
     fn full_at_expand_zero_raises_match_cap_on_every_unexpanded_path() {
         let dir = fixture();

@@ -19,7 +19,7 @@ use std::fmt::Write;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-use crate::error::{Error, QueryFault, suggest_similar};
+use crate::error::{Error, QueryFault, meant, suggest_similar};
 use crate::format::{
     self, FILES_SHOWN, names_phrase, rel, skipped_files_note, skipped_notes,
     unread_definitions_note,
@@ -275,8 +275,7 @@ fn found(
 }
 
 /// The CLI's cascade for a guess: each stage searches only when the one
-/// before found nothing it takes. A word or a phrase that shows source is
-/// searched as what it most likely is.
+/// before found nothing it takes.
 fn guessed(
     guess: &Guess<'_>,
     query: &Query<'_>,
@@ -287,7 +286,6 @@ fn guessed(
         walk,
         context,
         full,
-        expand,
         ..
     } = *query;
     let show = |found: &SearchResult| Ok(single(found, query, cache, bloom));
@@ -315,10 +313,6 @@ fn guessed(
                 Some(symbols) if text.total_found == 0 => show(symbols),
                 _ => show(&text),
             }
-        }
-        Guess::Word(word) if expand > 0 => show(&symbol::search(word, walk, context, full)?),
-        Guess::Phrase(phrase) if expand > 0 => {
-            show(&content::search(phrase, walk, false, context, full)?)
         }
         Guess::Word(word) => {
             let symbols = symbol::search(word, walk, context, full)?;
@@ -351,7 +345,7 @@ fn guessed(
                 Error::PermissionDenied { path: missing }
             } else {
                 Error::NotFound {
-                    suggestion: suggest_similar(&missing),
+                    suggestion: meant(&missing),
                     path: missing,
                 }
             })
@@ -591,15 +585,6 @@ fn fitted(
     .iter()
     .map(with_footer)
     .collect()
-}
-
-/// Format a token count into a human-readable string (e.g. "~1.2k" or "~743").
-pub(crate) fn format_token_count(tokens: u64) -> String {
-    if tokens >= 1000 {
-        format!("~{}.{}k", tokens / 1000, (tokens % 1000) / 100)
-    } else {
-        format!("~{tokens}")
-    }
 }
 
 #[cfg(test)]

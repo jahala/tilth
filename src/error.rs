@@ -210,7 +210,23 @@ impl SectionFault {
 /// diff, a grok and `--deps` all fail in these words, whichever step hit the
 /// error. A missing path names a similar one.
 pub(crate) fn path_error(path: &Path, source: io::Error) -> Error {
-    Error::from_io(path, source, || suggest_similar(path))
+    Error::from_io(path, source, || meant(path))
+}
+
+/// What a caller that names the missing `path` probably means: lines of a
+/// file, or a file of a similar name.
+pub(crate) fn meant(path: &Path) -> Option<String> {
+    lines_of_a_file(path).or_else(|| suggest_similar(path))
+}
+
+/// The read `path` asks for where it is a file with lines written after it, as
+/// `main.rs:40-60` or, from a link, `main.rs#L40-L60`.
+fn lines_of_a_file(path: &Path) -> Option<String> {
+    let (file, lines) = path.file_name()?.to_str()?.rsplit_once([':', '#'])?;
+    let lines = lines.replace('L', "");
+    let is_range = lines.split('-').all(|line| line.parse::<u32>().is_ok());
+    let is_file = is_range && path.with_file_name(file).is_file();
+    is_file.then(|| format!("{} with section \"{lines}\"", shown::path(file)))
 }
 
 /// Suggest a similar file name from the parent directory (edit distance),
@@ -512,6 +528,26 @@ mod tests {
     /// distance, not byte-level — locks in the contract `strsim::levenshtein`
     /// provides via its char-iterating wrapper. If `strsim` ever switches
     /// to a byte-level distance, this test fails loudly.
+    /// A missing path with lines after a file's name is a read of those lines.
+    #[test]
+    fn a_path_with_lines_after_it_means_a_section_of_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("main.rs"), "fn main() {}\n").unwrap();
+        let meant = |name: &str| meant(&dir.path().join(name));
+        for (name, lines) in [
+            ("main.rs#4-9", "4-9"),
+            ("main.rs:4-9", "4-9"),
+            ("main.rs:4", "4"),
+            ("main.rs#L4-L9", "4-9"),
+        ] {
+            let read = format!("main.rs with section \"{lines}\"");
+            assert_eq!(meant(name), Some(read), "{name}");
+        }
+        assert_eq!(meant("none.rs#4-9"), None);
+        assert_eq!(meant("main.rs#usage"), None);
+        assert_eq!(meant("mian.rs"), Some("main.rs".to_owned()));
+    }
+
     #[test]
     fn edit_distance_is_unicode_aware() {
         // 设置 (Settings) and 設定 (Configuration) — different chars,

@@ -17,7 +17,7 @@ use super::answer::{
 };
 use super::callers::called_name;
 use super::symbol::word_pattern;
-use super::{Door, format_token_count, other_owners_note, unsearched_note, window};
+use super::{Door, other_owners_note, unsearched_note, window};
 use crate::fit;
 use crate::format::{
     self, FILES_SHOWN, calls_by_name_note, capped_list, elsewhere_note, lower_bound, noun, rel,
@@ -146,7 +146,7 @@ fn other_reading(out: &mut String, other: &OtherReading, scope: &Path) {
 /// tokens.
 pub(super) fn footer(out: &mut String) {
     out.truncate(out.trim_end_matches('\n').len());
-    let tokens = format_token_count(estimate_tokens(out.len() as u64));
+    let tokens = format::rounded(estimate_tokens(out.len() as u64));
     let _ = write!(out, "\n\n({tokens} tokens)");
 }
 

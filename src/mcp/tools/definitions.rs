@@ -268,7 +268,7 @@ fn diff_definition() -> Value {
             "properties": {
                 "source": {
                     "type": "string",
-                    "description": "Diff source: 'uncommitted' (default), 'staged', or a git ref (e.g. 'HEAD~1', 'main..feat'). Ignored when a, b, patch, or log is set."
+                    "description": "Diff source: 'uncommitted' (default), 'staged', or a git ref (e.g. 'HEAD~1', 'main..feat'). Not with a, b, patch or log."
                 },
                 "scope": {
                     "type": "string",

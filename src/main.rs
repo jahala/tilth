@@ -13,7 +13,7 @@ use clap::parser::ValueSource;
 use clap::{CommandFactory, FromArgMatches, Parser};
 use clap_complete::Shell;
 use tilth::config::{Config, env_var, launch_dir};
-use tilth::diff::DiffError;
+use tilth::diff::{DEFAULT_BUDGET, DiffError};
 use tilth::error::Error;
 use tilth::exit::Exit;
 use tilth::install::InstallError;
@@ -55,9 +55,10 @@ struct Cli {
     #[arg(long)]
     section: Option<String>,
 
-    /// Max tokens in response. Reduces detail to fit: 24000 when not given,
-    /// except for a file read and --map, which have no default.
-    #[arg(long)]
+    #[arg(long, help = format!(
+        "Max tokens in response. Reduces detail to fit: {DEFAULT_BUDGET} when not given, \
+         except for a file read and --map, which have no default"
+    ))]
     budget: Option<u64>,
 
     /// Force full output (effect depends on query type — see --help).
@@ -209,7 +210,7 @@ struct DiffArgs {
     expand: usize,
 
     /// Max tokens in response; 0 for no limit.
-    #[arg(long, default_value_t = tilth::diff::DEFAULT_BUDGET)]
+    #[arg(long, default_value_t = DEFAULT_BUDGET)]
     budget: u64,
 
     /// Wrap the result in JSON: {"query": ..., "output": ...}, where query
@@ -231,8 +232,9 @@ struct GrokArgs {
     #[arg(long)]
     full: bool,
 
-    /// Max tokens in response. Reduces detail to fit: 24000 when not given.
-    #[arg(long)]
+    #[arg(long, help = format!(
+        "Max tokens in response. Reduces detail to fit: {DEFAULT_BUDGET} when not given"
+    ))]
     budget: Option<u64>,
 
     /// Wrap the result in JSON: {"query": ..., "output": ...}.

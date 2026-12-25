@@ -35,7 +35,8 @@ pub enum ScopeError {
         shown::path(scope)
     )]
     MissingWithoutRoot { scope: PathBuf, hint: Hint },
-    /// `--scope` lies in a directory that may not be searched.
+    /// The scope is a directory that may not be listed, or lies in one that
+    /// may not be searched.
     #[error("{} [permission denied]", shown::path(scope))]
     Denied { scope: PathBuf },
     /// The scope is a file where only a directory has a use, which `role`
@@ -253,6 +254,24 @@ impl Scope {
         }
     }
 
+    /// What `path` names, where the caller wrote `raw`. A directory that may
+    /// not be listed is refused: a walk of it finds nothing, which reads as a
+    /// real result.
+    fn listable(path: &Path, raw: &Path) -> Result<Option<Self>, ScopeError> {
+        let scope = Self::at(path);
+        match &scope {
+            Some(Self::Dir(dir))
+                if fs::read_dir(dir)
+                    .is_err_and(|e| e.kind() == io::ErrorKind::PermissionDenied) =>
+            {
+                Err(ScopeError::Denied {
+                    scope: raw.to_path_buf(),
+                })
+            }
+            _ => Ok(scope),
+        }
+    }
+
     /// The directory answers show paths relative to: the scope itself, or
     /// the file's directory.
     #[must_use]
@@ -324,7 +343,8 @@ impl Scope {
 /// the settings the search would use.
 pub fn cli(raw: &Path, walk: WalkConfig) -> Result<Scope, ScopeError> {
     let path = canonical::path(raw).unwrap_or_else(|_| raw.to_path_buf());
-    Scope::at(&path).ok_or_else(|| ScopeError::nothing_at(raw, &path, Path::new("."), walk))
+    Scope::listable(&path, raw)?
+        .ok_or_else(|| ScopeError::nothing_at(raw, &path, Path::new("."), walk))
 }
 
 /// The MCP tools' rule: a call's `scope`, placed by its `root`
@@ -355,7 +375,7 @@ pub(crate) fn mcp(
 
     let anchored = anchor_path(raw, root, "scope")?;
     let resolved = canonical::path(&anchored).unwrap_or(anchored);
-    if let Some(scope) = Scope::at(&resolved) {
+    if let Some(scope) = Scope::listable(&resolved, raw)? {
         return Ok((scope, None));
     }
     // The scope does not exist at all, usually a typo. Falling back to root
