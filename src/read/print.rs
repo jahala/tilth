@@ -10,6 +10,7 @@ use super::outline;
 use super::{
     Batch, Block, Body, FileAnswer, Head, Outlined, Related, Show, Whole, outline_saves_enough,
 };
+use crate::anchor::anchored;
 use crate::fit::{bytes, counted, fair_share, left_out, longest};
 use crate::format;
 use crate::types::{ViewMode, estimate_tokens};
@@ -393,7 +394,7 @@ impl Head {
 /// The file whole, under its header.
 fn full_view<'a>(head: &Head, whole: &'a Whole) -> Text<'a> {
     let text = if whole.anchors && !head.lossy {
-        format::hashlines(&whole.text, 1).into()
+        anchored(whole.text.lines(), 1).into()
     } else {
         Cow::Borrowed(whole.text.as_str())
     };
@@ -460,7 +461,7 @@ fn section_header(head: &Head, blocks: &[Block]) -> String {
 fn lines(block: &Block, anchors: bool) -> String {
     let start = block.lines.first();
     if anchors {
-        format::hashlines(&block.text, start)
+        anchored(block.text.lines(), start as usize)
     } else {
         format::number_lines(&block.text, start)
     }
@@ -513,7 +514,7 @@ fn signature(head: &Head, text: &str, outline: &tilth_core::Outline) -> Text<'st
         if head.lossy {
             let _ = writeln!(body, "{number}  {line}");
         } else {
-            body.push_str(&format::hashlines_of([line], number));
+            body.push_str(&anchored([line], number as usize));
         }
     }
     body.truncate(body.trim_end().len());

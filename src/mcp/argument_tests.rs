@@ -80,10 +80,7 @@ fn calls_without_gitignore(dir: &Path) -> [(&'static str, bool, Value); 5] {
     let lib = dir.join("src/lib.rs");
     let lib = lib.to_str().unwrap();
     let next = dir.join("src/next.rs");
-    let anchor = format!(
-        "1:{:03x}",
-        crate::format::line_hash(LIB.trim_end().as_bytes())
-    );
+    let anchor = crate::anchor::Anchor::of(1, LIB.trim_end()).to_string();
     [
         ("tilth_read", false, json!({ "path": lib })),
         (
@@ -399,11 +396,11 @@ fn an_unknown_name_in_an_entry_fails_that_file_alone() {
     let root = canonical::path(dir.path()).unwrap();
     std::fs::write(root.join("e.txt"), "one\n").unwrap();
     let services = Services::new(Config::default(), true, Some(ServerRoot::named(&root)));
-    let hash = crate::format::line_hash(b"one");
+    let anchor = crate::anchor::Anchor::of(1, "one").to_string();
     let arguments = json!({
         "files": [
             { "path": "a.txt", "mode": "overwrite", "contents": "a\n" },
-            { "path": "e.txt", "edits": [{ "line": format!("1:{hash:03x}"), "content": "two" }] },
+            { "path": "e.txt", "edits": [{ "line": anchor, "content": "two" }] },
             { "file": "b.txt", "mode": "overwrite", "content": "b\n" },
             { "path": "c.txt", "mode": "overwrite", "content": "c\n" },
         ],
