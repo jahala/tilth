@@ -4,8 +4,9 @@
 
 use std::path::Path;
 
+use super::answer::{Body, FileAnswer, Whole, answered};
 use super::outline::lists_entries;
-use super::{Body, FileAnswer, Whole, answered, default_view, read_text};
+use super::{default_view, read_text};
 use crate::error::Error;
 use tilth_core::program::cache::OutlineCache;
 use tilth_core::program::source::strip_bom;

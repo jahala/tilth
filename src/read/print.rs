@@ -5,10 +5,10 @@ use std::borrow::Cow;
 use std::fmt::Write as _;
 use std::path::Path;
 
+use super::answer::{Batch, Block, Body, FileAnswer, Head, Outlined, Related, Whole};
 use super::fit::{Holds, Lines, Text, argument, rows};
 use super::outline;
 use super::size::outline_saves_enough;
-use super::{Batch, Block, Body, FileAnswer, Head, Outlined, Related, Whole};
 use crate::anchor::anchored;
 use crate::fit::{bytes, counted, fair_share, left_out, longest};
 use crate::format;
@@ -564,21 +564,10 @@ mod tests {
     use tilth_core::Lang;
     use tilth_core::program::lang::outline_language;
 
-    /// What the printer may take from the read module: the answer's types and
-    /// the fit, outline and size modules. Anything else of `super` may read.
-    const FROM_READ: [&str; 11] = [
-        "Batch",
-        "Block",
-        "Body",
-        "FileAnswer",
-        "Head",
-        "Outlined",
-        "Related",
-        "Whole",
-        "fit",
-        "outline",
-        "size",
-    ];
+    /// The files of the read module the printer may take from. Anything else of
+    /// `super` may read. So does its function `answer`, which takes the cache
+    /// that `READS` forbids.
+    const FROM_READ: [&str; 4] = ["answer", "fit", "outline", "size"];
 
     /// The code of print.rs and fit.rs before their tests.
     #[expect(
