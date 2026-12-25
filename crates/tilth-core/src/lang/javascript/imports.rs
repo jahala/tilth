@@ -8,7 +8,7 @@ use tree_sitter::Node;
 
 use crate::lang::import_rules::{
     Around, Binding, CommonJsExport, Import, ImportRules, Origin, Outside, Passes, ReExports,
-    Reference, Resolver, Statements, Target, module_by_directory, source_by_shape, text, unquote,
+    Reference, Resolver, Statements, Target, module_by_directory, text, unquote,
 };
 use crate::manifests::Manifests;
 
@@ -29,7 +29,6 @@ pub(crate) const IMPORTS: ImportRules = ImportRules {
         read,
     },
     is_external,
-    source_in: source_by_shape,
     resolver: Some(Resolver {
         target,
         reached_by_import: |_, _| true,

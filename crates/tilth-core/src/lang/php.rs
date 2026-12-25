@@ -8,7 +8,7 @@ use crate::lang::definitions::{Definitions, Row, Thing};
 use crate::lang::entries::DocMarks;
 use crate::lang::import_rules::{
     Binding, Import, ImportRules, Members, Package, Reference, Resolver, Statements, Target,
-    ancestors, compact, is_under, join_path, last_name, module_by_stem, source_by_shape, text,
+    ancestors, compact, is_under, join_path, last_name, module_by_stem, text,
 };
 use crate::lang::spec::{
     Bases, CallForms, EntryRules, LangSpec, NameRule, OutlineWords, OwnObject, SiblingRules,
@@ -16,7 +16,7 @@ use crate::lang::spec::{
 };
 use crate::lang::treesitter::{declared_name, is_bodiless};
 use crate::manifests::Manifests;
-use crate::parser::{self, plain_text};
+use crate::parser::plain_text;
 
 const CALLEE_QUERY: &str = concat!(
     "(function_call_expression function: [\n",
@@ -116,13 +116,6 @@ const IMPORTS: ImportRules = ImportRules {
         },
     },
     is_external: |source| !source.starts_with('.'),
-    source_in: |statement| {
-        if opens_include(statement) {
-            included_path(statement).unwrap_or_default()
-        } else {
-            source_by_shape(statement)
-        }
-    },
     resolver: Some(Resolver {
         target: included_file,
         // An autoloader finds most classes, and no statement names their file.
@@ -197,23 +190,6 @@ fn names_type(node: Node, src: &str) -> bool {
         }
         _ => false,
     }
-}
-
-/// Whether `line` opens with one of the four expressions that include a file.
-fn opens_include(line: &str) -> bool {
-    let word = line.split(|c| !SPEC.names.continues(c)).next();
-    matches!(
-        word,
-        Some("include" | "include_once" | "require" | "require_once")
-    )
-}
-
-/// The path that `statement`, the text of an `include`, names.
-fn included_path(statement: &str) -> Option<String> {
-    let code = format!("<?php {statement};");
-    let tree = parser::tree(&tree_sitter_php::LANGUAGE_PHP.into(), &code)?;
-    let include = tree.root_node().named_child(1)?.named_child(0)?;
-    spelled_path(include.named_child(0)?, &code)
 }
 
 /// Read an `include` or a `require`, which declares in the file all that the

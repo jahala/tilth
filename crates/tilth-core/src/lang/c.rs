@@ -9,7 +9,7 @@ use crate::lang::definitions::{Definitions, Difference, Row, Thing};
 use crate::lang::entries::{DocMarks, header, header_end};
 use crate::lang::import_rules::{
     Binding, Import, ImportRules, Reference, Resolver, Statements, Target, after_include,
-    header_name, module_by_stem, source_by_shape, text,
+    header_name, module_by_stem, text,
 };
 use crate::lang::spec::{
     CallForms, EntryRules, LangSpec, NameRule, OutlineWords, StdlibRule, StripFamily, TestRules,
@@ -308,7 +308,6 @@ pub(crate) const IMPORTS: ImportRules = ImportRules {
         read: read_include,
     },
     is_external,
-    source_in: source_by_shape,
     resolver: Some(Resolver {
         target: included_file,
         // What uses a source file includes its header, and seldom the file
@@ -542,7 +541,7 @@ mod tests {
     use std::path::PathBuf;
 
     use super::*;
-    use crate::imports::{extract_import_source, extract_imports, reached_by_import};
+    use crate::imports::{extract_imports, reached_by_import};
     use crate::lang::detect_file_type_with_content;
     use crate::parsed::parse;
     use crate::test_imports::{related, sources, write_tree};
@@ -720,14 +719,5 @@ mod tests {
             ],
         );
         assert_eq!(related(tmp.path(), "a.c"), ["util.h", "b.h"]);
-    }
-
-    #[test]
-    fn an_includes_text_names_its_header_without_the_comment() {
-        for lang in [Lang::C, Lang::Cpp] {
-            for statement in ["#include \"a.h\" // why", "#  include \"a.h\" /* why */"] {
-                assert_eq!(extract_import_source(statement, lang), "\"a.h\"");
-            }
-        }
     }
 }

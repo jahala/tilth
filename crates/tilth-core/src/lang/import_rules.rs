@@ -19,9 +19,6 @@ pub(crate) struct ImportRules {
     /// project (`imports::is_external`). Some imports it calls external are
     /// the project's own, which only the disk tells the `resolver`.
     pub(crate) is_external: fn(&str) -> bool,
-    /// The module a statement names, read from its text without the space
-    /// around it and a closing `;` (`imports::extract_import_source`).
-    pub(crate) source_in: fn(&str) -> String,
     /// How an import finds what it names on disk. `None` where only a build
     /// system knows.
     pub(crate) resolver: Option<Resolver>,
@@ -60,7 +57,6 @@ impl ImportRules {
     pub(crate) const NONE: Self = Self {
         statements: Statements::None,
         is_external: |_| true,
-        source_in: source_by_shape,
         resolver: None,
         module_name: module_by_stem,
         around: None,
@@ -439,43 +435,6 @@ pub(crate) enum CommonJsExport {
     /// The module itself, so the file's exports are the module's:
     /// `module.exports = require("m")`, TypeScript's `export = require("m")`.
     Module,
-}
-
-/// The module a statement names, by the form of the statement: a Rust or PHP
-/// `use`, an `import` with or without a `from`, an `export … from`, a Python
-/// `from`, and a C `#include`, whose quotes or angle brackets `is_external`
-/// reads. The last word of any other.
-pub(crate) fn source_by_shape(statement: &str) -> String {
-    if let Some(path) = after_use(statement) {
-        let stem = path.split_once('{').map_or(path, |(stem, _)| stem);
-        return stem.trim().trim_end_matches("::").to_string();
-    }
-    let source = if statement.starts_with("import") || statement.starts_with("export") {
-        statement
-            .split_once("from ")
-            .map(|(_, source)| source)
-            .or_else(|| statement.strip_prefix("import "))
-            .unwrap_or_default()
-            .trim()
-            .trim_matches(['"', '\'', ';'])
-    } else if let Some(module) = statement.strip_prefix("from ") {
-        module.split_whitespace().next().unwrap_or_default()
-    } else if let Some(rest) = after_include(statement) {
-        header_name(rest)
-    } else {
-        statement.split_whitespace().last().unwrap_or(statement)
-    };
-    source.to_string()
-}
-
-/// What follows the `use` that `line` opens, under any visibility of Rust's:
-/// `pub`, `pub(crate)`, `pub(in a::b)`.
-fn after_use(line: &str) -> Option<&str> {
-    let item = line.strip_prefix("pub").map_or(line, |rest| {
-        let scope = rest.strip_prefix('(').and_then(|rest| rest.split_once(')'));
-        scope.map_or(rest, |(_, item)| item).trim_start()
-    });
-    item.strip_prefix("use ")
 }
 
 /// What follows the directive when `line` opens a C `#include` or `#import`,

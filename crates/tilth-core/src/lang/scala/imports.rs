@@ -5,7 +5,7 @@ use tree_sitter::Node;
 
 use crate::lang::import_rules::{
     Binding, Import, ImportRules, Members, Package, Reference, Statements, ancestors, compact,
-    is_under, join_path, last_name, module_by_stem, source_by_shape, text,
+    is_under, join_path, last_name, module_by_stem, text,
 };
 
 pub(crate) const IMPORTS: ImportRules = ImportRules {
@@ -16,7 +16,6 @@ pub(crate) const IMPORTS: ImportRules = ImportRules {
         read,
     },
     is_external: |_| true,
-    source_in: source_by_shape,
     resolver: None,
     module_name: module_by_stem,
     around: None,

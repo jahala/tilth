@@ -6,7 +6,7 @@ use crate::lang::definitions::{Definitions, Row, Thing};
 use crate::lang::entries::DocMarks;
 use crate::lang::import_rules::{
     Binding, Import, ImportRules, Members, Package, Reference, Statements, ancestors, compact,
-    is_under, module_by_stem, source_by_shape, text,
+    is_under, module_by_stem, text,
 };
 use crate::lang::spec::{
     Bases, CallForms, EntryRules, LangSpec, NameRule, OutlineWords, OwnObject, SiblingRules,
@@ -157,7 +157,6 @@ const IMPORTS: ImportRules = ImportRules {
         read: read_using,
     },
     is_external: |_| true,
-    source_in: source_by_shape,
     resolver: None,
     module_name: module_by_stem,
     around: None,

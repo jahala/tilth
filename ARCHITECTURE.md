@@ -1495,11 +1495,10 @@ So a new language is its own file and the lines that point at it:
   `lang/<lang>/imports.rs` where they would bury the table entry.
   `statements` is the query that finds an import statement, the function
   that reads one into `Reference`s, and the node kinds an outline lists
-  as imports; `is_external` judges a source by its text, and `source_in`
-  finds the module in a statement's text; `resolver` finds the files or
-  the package an import names, says which files an import can name, and
-  tells which imports leave the project (`Outside`, `None` where nothing
-  tells it);
+  as imports; `is_external` judges a source by its text; `resolver` finds
+  the files or the package an import names, says which files an import can
+  name, and tells which imports leave the project (`Outside`, `None` where
+  nothing tells it);
   `module_name` is the name an import gives a file; `package` reads the
   packages whose names the code at a node can use as they stand, and
   says where the files that share one are; `names_type` says whether an

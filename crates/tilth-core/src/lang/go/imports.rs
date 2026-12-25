@@ -8,7 +8,7 @@ use crate::canonical::normalize_path;
 use crate::lang::import_rules::{
     Binding, Import, ImportRules, Members, Origin, Outside, Package, Reference, Resolver,
     Statements, Target, ancestors, is_under, module_by_directory, module_by_stem, one_package,
-    source_by_shape, text, unquote,
+    text, unquote,
 };
 use crate::manifests::Manifests;
 
@@ -20,7 +20,6 @@ pub(crate) const IMPORTS: ImportRules = ImportRules {
         read: |node, src, out| specs(node, node, src, out),
     },
     is_external: |_| true,
-    source_in: source_by_shape,
     resolver: Some(Resolver {
         target,
         reached_by_import,

@@ -8,7 +8,7 @@ use tree_sitter::Node;
 use crate::lang::import_rules::{
     Around, Binding, Import, ImportRules, ModDecl, Origin, Outside, Passes, ReExports, Reference,
     Resolver, Statements, Target, ancestors, compact, join_path, last_name, module_by_directory,
-    source_by_shape, spelled_exactly, text, unquote,
+    spelled_exactly, text, unquote,
 };
 use crate::lang::treesitter::has_child;
 use crate::lines::line_of;
@@ -27,7 +27,6 @@ pub(crate) const IMPORTS: ImportRules = ImportRules {
             || source.starts_with("self::")
             || source.starts_with("super::"))
     },
-    source_in: source_by_shape,
     resolver: Some(Resolver {
         target,
         reached_by_import: |_, _| true,

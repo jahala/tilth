@@ -127,7 +127,6 @@ const IMPORTS: ImportRules = ImportRules {
         read: read_source,
     },
     is_external,
-    source_in: sourced_path,
     resolver: Some(Resolver {
         target: sourced_file,
         reached_by_import: |_, _| true,
@@ -277,35 +276,6 @@ fn leading_bash_command(mut node: tree_sitter::Node) -> Option<tree_sitter::Node
     (node.kind() == "command").then_some(node)
 }
 
-/// What follows the command's name when `line` opens a `source` or `.`
-/// command.
-fn after_source(line: &str) -> Option<&str> {
-    line.strip_prefix("source")
-        .or_else(|| line.strip_prefix('.'))
-        .filter(|rest| rest.starts_with(char::is_whitespace))
-}
-
-/// The path a `source` or `.` line names: its first argument, which ends at
-/// a space or an operator outside quotes.
-fn sourced_path(statement: &str) -> String {
-    let arguments = after_source(statement).unwrap_or(statement).trim_start();
-    let mut quote = None;
-    let end = arguments.find(|c: char| match quote {
-        Some(open) => {
-            if c == open {
-                quote = None;
-            }
-            false
-        }
-        None if matches!(c, '"' | '\'') => {
-            quote = Some(c);
-            false
-        }
-        None => c.is_whitespace() || ";&|<>()".contains(c),
-    });
-    spelled_path(end.map_or(arguments, |end| &arguments[..end])).to_string()
-}
-
 /// The path an argument spells, without its quotes. Empty where an expansion
 /// is part of it.
 fn spelled_path(argument: &str) -> &str {
@@ -318,7 +288,7 @@ fn spelled_path(argument: &str) -> &str {
 
 #[cfg(test)]
 mod tests {
-    use crate::imports::{extract_import_source, extract_imports};
+    use crate::imports::extract_imports;
     use crate::parsed::parse;
     use crate::test_imports::{related, sources, write_tree};
     use crate::types::Lang;
@@ -330,6 +300,9 @@ mod tests {
             ". ./a.sh\n",
             ". './a.sh' arg\n",
             "source \"./a.sh\";\n",
+            "source\t./a.sh\n",
+            "source ./a.sh; echo\n",
+            ". ./a.sh>/dev/null\n",
             "source \\\n  ./a.sh\n",
             "[ -r ./a.sh ] && . ./a.sh\n",
             "true || . ./a.sh || exit 1\n",
@@ -375,24 +348,6 @@ mod tests {
         assert_eq!((import.line, import.start_line, import.end_line), (3, 2, 3));
     }
 
-    #[test]
-    fn a_source_statements_text_names_its_first_argument() {
-        for (statement, path) in [
-            ("source ./a.sh # helpers", "./a.sh"),
-            (". \"./a b.sh\" arg", "./a b.sh"),
-            ("source ./a.sh; echo", "./a.sh"),
-            (". ./a.sh>/dev/null", "./a.sh"),
-            ("source \"$dir\"/a.sh", ""),
-            ("source `dirname x`/a.sh", ""),
-        ] {
-            assert_eq!(
-                extract_import_source(statement, Lang::Bash),
-                path,
-                "{statement}"
-            );
-        }
-    }
-
     /// The shell looks a bare name up on its `PATH`, so only a path relative
     /// to the script names a file beside it.
     #[test]
@@ -410,44 +365,6 @@ mod tests {
             ],
         );
         assert_eq!(related(tmp.path(), "main.sh"), ["lib/a.sh"]);
-    }
-
-    #[test]
-    fn bash_extract_import_source_source_keyword() {
-        let line = "source ./lib/utils.sh";
-        let result = extract_import_source(line, Lang::Bash);
-        assert_eq!(result, "./lib/utils.sh");
-    }
-
-    #[test]
-    fn bash_extract_import_source_dot_keyword() {
-        let line = ". ./config.sh";
-        let result = extract_import_source(line, Lang::Bash);
-        assert_eq!(result, "./config.sh");
-    }
-
-    #[test]
-    fn bash_extract_import_source_quoted() {
-        let line = r#"source "./lib/helpers.sh""#;
-        let result = extract_import_source(line, Lang::Bash);
-        assert_eq!(result, "./lib/helpers.sh");
-    }
-
-    #[test]
-    fn bash_extract_import_source_variable_expanded_returns_empty() {
-        let line = r#"source "$DIR/lib.sh""#;
-        let result = extract_import_source(line, Lang::Bash);
-        assert!(
-            result.is_empty(),
-            "variable-expanded source should return empty, got: {result:?}"
-        );
-    }
-
-    #[test]
-    fn bash_extract_import_source_tab_separated() {
-        // `source\t./lib.sh` (tab separator) must be parsed correctly.
-        let result = extract_import_source("source\t./lib/utils.sh", Lang::Bash);
-        assert_eq!(result, "./lib/utils.sh");
     }
 }
 

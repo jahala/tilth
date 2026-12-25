@@ -367,7 +367,6 @@ const IMPORTS: ImportRules = ImportRules {
         read: read_directive,
     },
     is_external: |_| true,
-    source_in: directive_module,
     resolver: None,
     module_name: module_by_stem,
     around: None,
@@ -459,19 +458,6 @@ fn read_directive(node: tree_sitter::Node, src: &str, out: &mut Vec<Reference>) 
         let bound = bindings(&source);
         Import::new(node, at, source, bound).into()
     }));
-}
-
-/// The module a directive names, without its options.
-fn directive_module(statement: &str) -> String {
-    DIRECTIVES
-        .iter()
-        .find_map(|directive| statement.strip_prefix(directive)?.strip_prefix(' '))
-        .map_or(statement, |rest| {
-            rest.split_once(',')
-                .map_or(rest, |(module, _)| module)
-                .trim()
-        })
-        .to_string()
 }
 
 #[cfg(test)]
