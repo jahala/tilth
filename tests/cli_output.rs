@@ -996,3 +996,30 @@ fn flags_that_contradict_each_other_are_refused_by_name() {
         }
     }
 }
+
+#[test]
+fn an_unknown_regex_flag_is_refused_with_the_ones_that_exist() {
+    let dir = project();
+    let fault = |query, flag| {
+        format!(
+            "invalid query \"{query}\": read as /pattern/flags, `{flag}` is no flag: \
+             the flags are i, m, s, x, U\n"
+        )
+    };
+    for (query, flag) in [
+        ("/main/q", 'q'),
+        ("/ma.*n/g", 'g'),
+        ("/(main|lib)/gi", 'g'),
+        ("/user id/g", 'g'),
+        (r"/src\/main/g", 'g'),
+    ] {
+        for args in [&[query][..], &[query, "--kind", "regex"]] {
+            let (code, stdout, stderr) = run(args, dir.path());
+            assert_eq!(
+                (code, stdout.as_str(), stderr),
+                (Some(3), "", fault(query, flag)),
+                "{args:?}"
+            );
+        }
+    }
+}

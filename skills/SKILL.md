@@ -32,7 +32,7 @@ The shape of the query picks the mode:
 | One identifier | Symbol search: definitions, then usages | `tilth WeekService` |
 | Several words | Literal text search | `tilth "study start date"` |
 | Contains `*`, `?`, `{` or `[`, no spaces | File listing, the first 20 by path | `tilth "*.swift"` |
-| `/pattern/` or `/pattern/flags` | Regex search | `tilth "/week/i"` |
+| `/pattern/` or `/pattern/flags` | Regex search; the flags are `i`, `m`, `s`, `x` and `U` | `tilth "/week/i"` |
 | An existing file path | Read the file | `tilth src/main.rs` |
 
 When the shape misleads, `--kind symbol|content|regex|callers` says what to search for: `tilth config --kind content` finds the text `config` inside longer words too, and `tilth src/main.rs --kind content` finds the places that name the file.

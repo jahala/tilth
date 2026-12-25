@@ -704,7 +704,8 @@ ladder that returns a `Classified`: a file to `Read`, a `Glob`, or a
    before glob detection because `[`, `{`, `*` overlap. The metachar
    guard means `/src/` isn't misclassified as regex when it's actually
    a path, and an existing path whose last part spells flags (`/tmp/s`)
-   stays a path.
+   stays a path. An unknown flag is refused (`/week/q`, `/a|b/gi`). Where
+   the letters may as well end a path (`/usr/bin`), it is one.
 2. **Glob** — contains `*`, `?`, `{`, or `[` and no spaces. The
    no-spaces guard distinguishes real globs from content like
    `import { X }`. A query in this shape that also uses syntax no file

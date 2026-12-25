@@ -25,15 +25,17 @@ pub(crate) fn classify<'a>(query: &'a str, scope: &Path) -> Result<Classified<'a
     //    ([, {, *) overlap with glob syntax. What a path may be stays one: `/src/`, which
     //    holds no metacharacter and no space, and a path that exists whose last component
     //    happens to spell flags (`/tmp/s`).
-    if let Some(pattern) = slashed_regex(query) {
-        let path = if query.ends_with('/') {
+    let path = || {
+        if query.ends_with('/') {
             !has_regex_metachar(query) && !query.contains(' ')
         } else {
             scope.join(query).try_exists().unwrap_or(false)
-        };
-        if !path {
-            return Ok(Classified::Search(Find::Regex(pattern)));
         }
+    };
+    match slashed_regex(query) {
+        Ok(Some(pattern)) if !path() => return Ok(Classified::Search(Find::Regex(pattern))),
+        Err(unknown_flag) if !path() => return Err(unknown_flag),
+        _ => {}
     }
 
     // 1. Glob — check first because globs can contain path separators.
@@ -128,29 +130,49 @@ pub(crate) fn classify<'a>(query: &'a str, scope: &Path) -> Result<Classified<'a
 /// A name cannot, so a search for one refuses it.
 pub(crate) fn declared(query: &str, kind: Kind) -> Result<Find<'_>, Error> {
     match (kind, slashed_regex(query)) {
-        (Kind::Regex, Some(pattern)) => Ok(Find::Regex(pattern)),
-        (Kind::Symbol | Kind::Callers, Some(_)) => Err(Error::InvalidQuery {
+        (_, Ok(None)) | (Kind::Content, _) => kind.find(query),
+        (Kind::Regex, Ok(Some(pattern))) => Ok(Find::Regex(pattern)),
+        (Kind::Regex, Err(unknown_flag)) => Err(unknown_flag),
+        (Kind::Symbol | Kind::Callers, _) => Err(Error::InvalidQuery {
             query: query.to_owned(),
             reason: QueryFault::PatternForName,
         }),
-        (_, None) | (Kind::Content, _) => kind.find(query),
     }
 }
 
 /// The regex `query` writes as `/pattern/` or `/pattern/flags`, its flags as
-/// an inline group.
-fn slashed_regex(query: &str) -> Option<Cow<'_, str>> {
-    let (pattern, flags) = query.strip_prefix('/')?.rsplit_once('/')?;
-    if pattern.is_empty() {
-        return None;
-    }
+/// an inline group. A flag that does not exist is refused where the query is
+/// no path by its shape: it ends in one letter, or in several that other
+/// tools take as flags after a pattern with a metacharacter (`/a|b/gi`), and
+/// no bare slash stands inside the pattern.
+fn slashed_regex(query: &str) -> Result<Option<Cow<'_, str>>, Error> {
+    const FLAGS: &str = "imsxU";
+    const FLAGS_ELSEWHERE: &str = "dguvy";
+    let written = query.strip_prefix('/').and_then(|q| q.rsplit_once('/'));
+    let Some((pattern, flags)) = written.filter(|(pattern, _)| !pattern.is_empty()) else {
+        return Ok(None);
+    };
     if flags.is_empty() {
-        return Some(pattern.into());
+        return Ok(Some(pattern.into()));
     }
-    flags
-        .bytes()
-        .all(|b| matches!(b, b'i' | b'm' | b's' | b'x' | b'U'))
-        .then(|| format!("(?{flags}){pattern}").into())
+    let Some(unknown) = flags.chars().find(|&flag| !FLAGS.contains(flag)) else {
+        return Ok(Some(format!("(?{flags}){pattern}").into()));
+    };
+    let one_letter = flags.len() == 1 && unknown.is_ascii_alphabetic();
+    let from_elsewhere = has_regex_metachar(pattern)
+        && flags
+            .chars()
+            .all(|flag| FLAGS.contains(flag) || FLAGS_ELSEWHERE.contains(flag));
+    if (one_letter || from_elsewhere) && !pattern.replace(r"\/", "").contains('/') {
+        return Err(Error::InvalidQuery {
+            query: query.to_owned(),
+            reason: QueryFault::UnknownFlag {
+                unknown,
+                known: FLAGS,
+            },
+        });
+    }
+    Ok(None)
 }
 
 /// Does this single-token query look like an exact symbol name?
@@ -392,23 +414,51 @@ mod tests {
             classify("/a.b/im", &scope),
             Ok(Classified::Search(Find::Regex(p))) if p == "(?im)a.b"
         ));
-        // Letters that are not regex flags are not flags.
-        assert!(!matches!(
-            classify("/week/z", &scope),
-            Ok(Classified::Search(Find::Regex(_)))
-        ));
-        assert!(!matches!(
-            classify("/usr/bin", &scope),
-            Ok(Classified::Search(Find::Regex(_)))
-        ));
-        // An existing path whose last component looks like a flag stays a path.
+        for query in ["/week/z", "/a.*b/g", "/(a|b)/gi", "/user id/g", r"/a\/b/g"] {
+            assert!(
+                matches!(
+                    classify(query, &scope),
+                    Err(Error::InvalidQuery {
+                        reason: QueryFault::UnknownFlag { .. },
+                        ..
+                    })
+                ),
+                "{query}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_path_or_a_text_that_ends_like_a_regex_with_flags_is_none() {
+        let scope = PathBuf::from(".");
+        for query in [
+            "/nowhere/bin",
+            "/nowhere/ui",
+            "/nowhere/app/q",
+            "/nowhere/(auth)/page",
+            "/nowhere/1",
+            "// n/a",
+            "/* a */ b/c",
+        ] {
+            assert!(
+                matches!(
+                    classify(query, &scope),
+                    Ok(Classified::Glob(_)
+                        | Classified::Search(Find::Text(_) | Find::Guess(Guess::Path(_))))
+                ),
+                "{query}"
+            );
+        }
+        // An existing path whose last component looks like a flag, known or not.
         let tmp = tempfile::tempdir().unwrap();
-        std::fs::create_dir(tmp.path().join("i")).unwrap();
-        let existing = format!("{}/i", tmp.path().to_str().unwrap());
-        assert!(
-            matches!(classify(&existing, &scope), Ok(Classified::Read(_))),
-            "an existing path must not become a regex"
-        );
+        for name in ["i", "q"] {
+            std::fs::create_dir(tmp.path().join(name)).unwrap();
+            let existing = format!("{}/{name}", tmp.path().to_str().unwrap());
+            assert!(
+                matches!(classify(&existing, &scope), Ok(Classified::Read(_))),
+                "{name}"
+            );
+        }
     }
 
     /// A slash-wrapped phrase cannot be a path, since a path holds no space,
