@@ -141,8 +141,10 @@ fn other_reading(out: &mut String, other: &OtherReading, scope: &Path) {
     );
 }
 
-/// The line that ends an answer: what it is worth in tokens.
+/// The line that ends an answer, after one that is blank: what it is worth in
+/// tokens.
 pub(super) fn footer(out: &mut String) {
+    out.truncate(out.trim_end_matches('\n').len());
     let tokens = format_token_count(estimate_tokens(out.len() as u64));
     let _ = write!(out, "\n\n({tokens} tokens)");
 }
@@ -508,12 +510,11 @@ pub(super) fn callers(answer: &Callers<'_>) -> String {
             for part in parts {
                 caller_part(&mut out, part, answer);
                 out.push_str(match part {
-                    CallerPart::Sites(sites) if sites.skipped.is_empty() => "\n",
-                    CallerPart::Sites(_) | CallerPart::NoSites { .. } => "\n\n",
+                    CallerPart::Sites(_) => "\n",
+                    CallerPart::NoSites { .. } => "\n\n",
                 });
             }
-            let tokens = format_token_count(estimate_tokens(out.len() as u64));
-            let _ = write!(out, "\n({tokens} tokens)");
+            footer(&mut out);
         }
     }
     out
