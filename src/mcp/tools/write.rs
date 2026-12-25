@@ -1512,7 +1512,7 @@ mod tests {
             }]),
         );
         assert!(
-            out.contains("--- before\n+++ after\n- old caf\u{fffd}\n- old two\n+ new\n"),
+            out.ends_with("--- before\n+++ after\n- old caf\u{fffd}\n- old two\n+ new"),
             "{out}"
         );
         assert_eq!(std::fs::read(&p).unwrap(), b"new\n");
@@ -1542,7 +1542,7 @@ mod tests {
             "{out}"
         );
         assert!(
-            out.contains("--- before (binary)\n+++ after\n+ text\n"),
+            out.ends_with("--- before (binary)\n+++ after\n+ text"),
             "{out}"
         );
         assert_eq!(std::fs::read(&app).unwrap(), b"\x89PNG\0\xff\ntail\n");

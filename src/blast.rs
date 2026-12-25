@@ -367,7 +367,7 @@ struct SymbolCallers {
 
 impl fmt::Display for Blast {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("\n── blast radius ──\n")?;
+        f.write_str("── blast radius ──\n")?;
         match self {
             Self::Callers(callers) => f.write_str(&format_callers(callers)),
             Self::NotChecked { touched, why } => {

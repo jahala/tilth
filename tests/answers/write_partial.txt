@@ -6,13 +6,11 @@ Hash mismatch at line 2 (expected 000, got 210):
 2:210|    w * h
 3:8a8|}
 
-
 ---
 
 ## TREE/src/fresh.rs
 created: 18 bytes, 1 line
 1:505|pub fn fresh() {}
-
 
 ---
 

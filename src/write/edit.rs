@@ -1210,8 +1210,8 @@ mod tests {
             vec![(&path, vec![edit_line(text, 3, "}\n\n")])],
             dir.path(),
         ));
-        let empty = format!("\n{}|\n", Anchor::of(4, ""));
-        assert!(out.contains(&empty), "{out}");
+        let empty = format!("\n{}|", Anchor::of(4, ""));
+        assert!(out.ends_with(&empty), "{out}");
     }
 
     /// The lines of `path` whose anchors in `edit` it is refused for, each

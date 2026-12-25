@@ -7,7 +7,6 @@ Hash mismatch at line 2 (expected 000, got 210):
 2:210|    w * h
 3:8a8|}
 
-
 ---
 
 ## TREE/notes.txt
