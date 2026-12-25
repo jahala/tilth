@@ -105,12 +105,14 @@ crates/tilth-core/src/
 │   │                    .tilthignore, gitignore switch, glob filter,
 │   │                    the Cancel flag that stops a walk)
 │   ├── callers.rs       find_callers_batch: call sites of N symbols in one walk
-│   ├── callees.rs       Resolve function calls inside a definition
+│   ├── callees.rs       Tie the calls inside a definition to what they
+│   │                    can mean
 │   ├── callee_query.rs  Per-language tree-sitter call-expression queries,
 │   │                    shared by callers and callees
 │   ├── deps/            mod.rs: analyze_deps → DepsResult; names.rs: what
 │   │                    the names in a file mean of the target; taken.rs:
-│   │                    the names the target takes from what it imports
+│   │                    what a file takes from what it imports, asked by
+│   │                    callees too
 │   ├── bloom_walk.rs    Shared walker preamble (size gating, mtime,
 │   │                    bloom filter) factored out of callers/callees
 │   ├── siblings.rs      resolve_siblings: the parent's members a
@@ -331,7 +333,8 @@ pieces come first, then `spec`, which is made of them, then the languages,
 then `table`. So no language's file can ask the table, and none reads
 another's rules but those that share a family: C++ reads C's, Kotlin
 Java's, TypeScript and TSX JavaScript's. In `search` (`SEARCH`) `callers`
-and `callees` build on `scope` and the walk, and `deps` on both.
+builds on `scope` and the walk, `deps` on `callers`, and `callees` on the
+part of `deps` that says what a file takes from its imports.
 
 The test reads each module's production code through its syntax tree,
 `use` lines and paths alike. It fails with the file, the line and the
@@ -1066,10 +1069,30 @@ machinery:
   holds a caller's name.
 - **Callees** (`callees.rs`) — resolve outgoing calls inside a
   definition body. Drives the `-- calls --` footer under each
-  expanded match. A name resolves to a definition with a body before
-  a bodiless declaration (`OutlineEntry::bodiless`: an interface or
-  trait method, an abstract method, an overload), which it takes only
-  when no body is found.
+  expanded match and grok's callees. A call means what its form says
+  (`Through`):
+  - a bare name or a path is what the file's own scope defines, the
+    nearest module first, or what its imports give, by the rule deps
+    asks (`User::led` in `deps/taken.rs`). In Go the package's other
+    files count as its own. A name passed on by a re-export is followed
+    to its definition. Where a language's imports resolve to no file, as
+    Java's, only the file itself is in reach.
+  - a call on `self`, `this` or the Go receiver is a member of the type
+    around it.
+  - a call on a value says nothing of the value's type, so it is tied by
+    name (`Reach::by_name`) and the row is marked. It is shown when one
+    type in reach has the member: a body counts before a declaration,
+    and a type the file names before one it does not. The type around
+    the call counts only when the code names it. A member of a type with
+    a base (`CallForms::bases`, empty for a language whose code writes no
+    types for its values) needs the type or its base named too, since
+    the other types of that base have the member. What is left out is
+    counted.
+
+  Of the definitions one call can mean, one with a body comes before a
+  bodiless declaration (an interface or trait method, an abstract
+  method, an overload). What a language's calls look like is in its
+  `CallForms`.
 - **Siblings** (`siblings.rs`, `tilth-core`) — `resolve_siblings`
   lists the members of the expanded definition's parent that it uses
   through `self`, `this` or its Go receiver, methods first. Drives the
@@ -1472,7 +1495,7 @@ only where the budget leaves it room (`print::takes_hint`). MCP names paths
 as it read them (`Related::AsRead`); the CLI names them relative to its
 scope (`Related::RelativeTo`), and gives a full read no hint, since its
 output may feed another program.
-Callee resolution reads the same imports as files.
+Callee resolution asks the same rule for what each import gives.
 
 ## Language layer (`crates/tilth-core/src/lang/`)
 
@@ -1499,6 +1522,7 @@ So a new language is its own file and the lines that point at it:
   reads), whether other languages compile to it, the tree-sitter grammar
   (or `None` to skip outlines), what its nodes define (`Definitions`),
   the callee query with its filter and the keywords that parse as calls,
+  what the form of a call says of what it calls (`CallForms`),
   how a member names its own object (`SiblingRules`), its `StripFamily`,
   where its tests are (`TestRules`: the names of test files and of
   folders that hold tests in this language alone, tests inside

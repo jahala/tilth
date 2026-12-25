@@ -227,7 +227,7 @@ fn grok_definition() -> Value {
     serde_json::json!({
         "name": "tilth_grok",
         "annotations": { "readOnlyHint": true },
-        "description": "Get everything structural about a symbol in one call — definition, body, signature, doc, callees, callers, siblings, tests. Use ONLY for 'understand this symbol' questions. Do NOT use for concept search (use tilth_search) or reading file contents (use tilth_read).",
+        "description": "Get everything structural about a symbol in one call — definition, body, signature, doc, callees, callers, siblings, tests. A callee marked `(by name)` is called on a value of unknown type, so check it before relying on it. Use ONLY for 'understand this symbol' questions. Do NOT use for concept search (use tilth_search) or reading file contents (use tilth_read).",
         "inputSchema": {
             "type": "object",
             "required": ["target"],

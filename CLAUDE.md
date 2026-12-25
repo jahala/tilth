@@ -13,7 +13,7 @@ crates/tilth-core/src/
   lang/
     mod.rs             What a path, a name or a text says of a language: detect_file_type(), outline_language() (its grammar), is_test_file(), package_root().
     table.rs           spec(), the one dispatch from a Lang to its LangSpec.
-    spec.rs            LangSpec, one per language, and the types of its fields (grammar, what its nodes define, callee query and keywords, sibling rules, import rules, stdlib rule, name rule, test rules, outline entries and words).
+    spec.rs            LangSpec, one per language, and the types of its fields (grammar, what its nodes define, callee query and keywords, what the form of a call says, sibling rules, import rules, stdlib rule, name rule, test rules, outline entries and words).
     definitions.rs     What a language's nodes define: Definitions, a table per language whose rows give a node kind its Thing (label, weight, outline kind and whether it holds members follow from it, the same in every language), and read(), the one answer symbol search, scope.rs and outline.rs share. All three know the same definitions: a Difference in a row is an answer that does not follow from its thing, and one that keeps a definition from a reader states a fact of the language.
     import_rules.rs    ImportRules, how a language's files name other modules and which files those are: the statement query and reader, is_external, source_in, the resolver, a file's module name, the packages around a node and their files, where a type's name can stand, re-exports, private names. Also the data a reader gives (Import, Binding, ModDecl, Reference) and the node helpers the readers share.
     entries.rs         signature_of() and doc_comment(): what most languages' outline entries say of a node. header_end(): where a definition's header stops and its code starts, from the tree.
@@ -24,7 +24,7 @@ crates/tilth-core/src/
   search/
     walk.rs            The shared directory walker: Walk (scope, file, glob, WalkConfig), WalkConfig (threads, gitignore, Cancel), SKIP_DIRS, .tilthignore, glob filter. A set Cancel stops every walk in the walker itself.
     callers.rs         Structural call-site detection (tree-sitter + memchr pre-filter): find_callers_batch(), CallerMatch.
-    callees.rs         Callee extraction and resolution for expanded definitions.
+    callees.rs         The calls inside a definition, each tied to what it can mean by how it is written; a call on a value is tied by name and marked.
     callee_query.rs    Per-language tree-sitter call-expression queries, shared by callers.rs and callees.rs.
     siblings.rs        Sibling members: the parent's fields and methods a definition uses through self/this or its Go receiver.
     scope.rs           Enclosing-scope lookup: nearest definition at a line as a SymbolPath (owner and name apart), and Caller, the one a call sits in.

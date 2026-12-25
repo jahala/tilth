@@ -64,6 +64,8 @@ tilth uses the syntax tree to tell a definition from a mention, and it lists def
 
 An expanded definition ends with a `-- calls --` footer. It lists the functions the definition calls, each with its file, line range and signature. An agent can follow a call chain from there without searching again.
 
+A callee is there because of how the call is written. `run()` and `tax.rate()` are what the file defines or imports under those names, and `self.run()` is a method of the type around it. For `pool.get()` tilth does not know the type of `pool`. It then shows a `get` only when one type in reach has it, and marks the row `(by name)`. The other names it leaves out, and counts them: `... and 2 more by name only`.
+
 A qualified name such as `Engine::handleHTTPRequest` or `Context.reset` finds the definition that type holds, in search and in grok. A qualifier that names a module or package (`gin.New`, `crate::search::symbol::search`) finds the function at the top level of that module, and `Self::new`, `self.run` or `this.handle` find the name in whichever type holds it. Its usages are the lines that spell the qualified name, and the header says so: a call through a receiver, such as `e.run()`, is found by `--callers`.
 
 When a search finds more than it shows, the header says so, for example `10 of 43 matches`, and the answer lists where all 43 are, a row per file:
@@ -176,7 +178,7 @@ def get_typed_signature(call: Callable[..., Any]) -> inspect.Signature
     [277]   in get_dependant()
 ```
 
-The callers section of a method carries the same line as `--callers` when a call may be another type's method of the same name.
+The callees carry the same `(by name)` mark and count as the `-- calls --` footer. The callers section of a method carries the same line as `--callers` when a call may be another type's method of the same name.
 
 In MCP mode, use the `tilth_grok` tool.
 
@@ -217,6 +219,7 @@ An agent with grep can find where a piece of text appears. To find out who calls
 ## What it doesn't do
 
 - tilth parses syntax. It does not resolve types.
+- A callee marked `(by name)` can be the wrong one: tilth knows the name of the method, and not the type of the value it is called on.
 - Callers and dependencies are matched by name. tilth cannot tell apart two functions with the same name in different modules, and it cannot follow dynamic dispatch.
 - A language without a tree-sitter grammar in tilth gets text search and plain file reading only.
 
@@ -401,7 +404,7 @@ tilth is about 29,000 lines of Rust, plus as many again in tests, with no runtim
 - A `.tilthignore` file uses the `.gitignore` syntax and is always honored, whatever the gitignore setting. It applies to its own directory and everything below, also when the search scope starts deeper. Use it for folders tilth should never search.
 - **DashMap** holds the outline cache: text outlines keyed by file and line cap, and each file's text with its parsed tree, keyed by file, each invalidated when its file's modified time changes; and what a code file declares, keyed by file and kept only for the text it was made from.
 
-Definitions and usages are searched in parallel through `rayon::join`. Callees are resolved when a definition is expanded. tilth extracts the callee names with tree-sitter queries and looks them up in the file's own outline and in the files it imports. The callers query runs the same patterns in reverse across the codebase, with a `memchr` pre-filter to skip files that cannot match.
+Definitions and usages are searched in parallel through `rayon::join`. Callees are resolved when a definition is expanded. tilth finds the calls with tree-sitter queries and ties each to what it can mean in the file itself, in the files it imports and, in Go, in the rest of its package. The callers query runs the same patterns in reverse across the codebase, with a `memchr` pre-filter to skip files that cannot match.
 
 tilth makes no network calls, so your code stays on your machine.
 
