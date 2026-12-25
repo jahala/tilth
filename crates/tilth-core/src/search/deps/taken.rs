@@ -14,7 +14,7 @@ use super::names::{Exports, Written, parts};
 use super::read_code;
 use crate::bloom::BloomFilterCache;
 use crate::imports::{Taken, written_out};
-use crate::lang::definitions::{Definition, Reader, Thing};
+use crate::lang::definitions::{Reader, Thing};
 use crate::lang::detect_file_type_with_content;
 use crate::lang::import_rules::{Binding, Import, Members, Reference, is_under};
 use crate::lang::spec::{Bases, LangSpec};
@@ -165,54 +165,6 @@ pub(crate) struct Place {
     /// The type it is a member of builds on another, whose member it can be
     /// too.
     pub(crate) has_base: bool,
-}
-
-/// What is around a node of a file, on the way down from its root.
-#[derive(Clone, Default)]
-struct Around {
-    /// The nearest module.
-    module: Option<Rc<str>>,
-    in_type: bool,
-    /// The type it is in builds on another.
-    has_base: bool,
-}
-
-impl Around {
-    /// Where `definition` stands: the one at `node`, in `parsed`, the file at
-    /// place `file`, whose lines are `lines`.
-    fn place_of(
-        &self,
-        definition: &Definition,
-        node: Node,
-        file: usize,
-        parsed: &Parsed,
-        lines: &[&str],
-    ) -> Place {
-        let lang = parsed.lang();
-        let thing = definition.thing();
-        let owner = definition_owner(node, lines, lang);
-        let is_member =
-            self.in_type || thing == Thing::Field || owner.as_deref() != self.module.as_deref();
-        let last = owner.and_then(|name| parts(&name).pop());
-        let held = if node.kind() == "assignment_expression" {
-            Held::Object(object_set(node, lines))
-        } else if is_member {
-            Held::Type(last)
-        } else {
-            Held::Alone(last)
-        };
-        let extended = spec(lang).call_forms.extended_type;
-        let extended = extended.and_then(|read| read(node, parsed.text()));
-        Place {
-            file,
-            lines: lines_of(node),
-            thing,
-            is_outlined: definition.outlined().is_some(),
-            held,
-            extends: extended.and_then(|name| parts(name).pop()),
-            has_base: self.has_base,
-        }
-    }
 }
 
 /// What a name is reached through where it is defined, by the last name of
@@ -609,29 +561,59 @@ impl Defined {
                 imports,
                 ..
             } = spec(lang);
-            let mut nodes = vec![(parsed.root(), Around::default())];
-            while let Some((node, around)) = nodes.pop() {
+            // Each node to look in, the module around it, whether it is in a
+            // type, and whether that type has a base.
+            let mut nodes: Vec<(Node, Option<Rc<str>>, bool, bool)> =
+                vec![(parsed.root(), None, false, false)];
+            while let Some((node, module, in_type, in_derived)) = nodes.pop() {
                 let mut cursor = node.walk();
                 for child in node.named_children(&mut cursor) {
-                    let mut around = around.clone();
+                    let (mut module, mut in_type) = (module.clone(), in_type);
+                    let mut in_derived = in_derived;
                     match defines.read(child, &lines, Reader::Search) {
-                        Some(module) if module.thing() == Thing::Module => {
-                            defined.modules.extend(parts(module.name()));
-                            around.module = Some(module.name().into());
+                        Some(definition) if definition.thing() == Thing::Module => {
+                            defined.modules.extend(parts(definition.name()));
+                            module = Some(definition.name().into());
                         }
                         definition => {
                             if let Some(definition) = definition {
-                                let place =
-                                    around.place_of(&definition, child, file, parsed, &lines);
+                                let owner = definition_owner(child, &lines, lang);
+                                let is_member = in_type
+                                    || definition.thing() == Thing::Field
+                                    || owner.as_deref() != module.as_deref();
+                                let last = owner.and_then(|name| parts(&name).pop());
+                                let thing = definition.thing();
+                                let is_outlined = definition.outlined().is_some();
+                                let held = if child.kind() == "assignment_expression" {
+                                    Held::Object(object_set(child, &lines))
+                                } else if is_member {
+                                    Held::Type(last)
+                                } else {
+                                    Held::Alone(last)
+                                };
+                                let extends = call_forms
+                                    .extended_type
+                                    .and_then(|read| read(child, parsed.text()))
+                                    .and_then(|name| parts(name).pop());
+                                let place = Place {
+                                    file,
+                                    lines: lines_of(child),
+                                    thing,
+                                    is_outlined,
+                                    held,
+                                    extends,
+                                    has_base: in_derived,
+                                };
                                 for name in definition.names() {
                                     let places = defined.names.entry(name.text.clone());
                                     places.or_default().push(place.clone());
                                 }
                             }
                             // One without a name, as C's can be, has fields.
-                            if defines.is_type(child, &lines) {
-                                around.in_type = true;
-                                around.has_base = match call_forms.bases {
+                            let is_type = defines.is_type(child, &lines);
+                            in_type |= is_type;
+                            if is_type {
+                                in_derived = match call_forms.bases {
                                     Bases::Typed(kinds) => {
                                         kinds.iter().any(|kind| has_child(child, kind))
                                     }
@@ -641,7 +623,7 @@ impl Defined {
                         }
                     }
                     if !FUNCTION_KINDS.contains(&child.kind()) {
-                        nodes.push((child, around));
+                        nodes.push((child, module, in_type, in_derived));
                     }
                 }
             }
