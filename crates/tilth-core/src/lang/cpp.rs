@@ -151,6 +151,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     callee_filter: Some(callee_is_call),
     calls_into: &[Lang::C],
     call_forms: CallForms {
+        own: &["this"],
         members_bare: true,
         dot_follows_value: true,
         macros_open_scopes: true,

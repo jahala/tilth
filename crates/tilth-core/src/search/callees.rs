@@ -149,12 +149,7 @@ fn through<'t>(callee: Node<'t>, parsed: &'t Parsed) -> Through<'t> {
     let Some(receiver) = receiver_of(callee, text) else {
         return Through::Nothing;
     };
-    // Rust's `self::` is the module around the call.
-    let is_module = receiver == "self"
-        && callee
-            .parent()
-            .is_some_and(|path| path.kind() == "scoped_identifier");
-    if !is_module && is_own(receiver, callee, text) {
+    if is_own(receiver, callee, parsed) {
         return Through::Own;
     }
     // Kotlin's `this@Till` and Java's `Till.this` name the type they are of.

@@ -77,6 +77,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     callee_filter: None,
     calls_into: &[Lang::Kotlin, Lang::Scala],
     call_forms: CallForms {
+        own: &["this"],
         members_bare: true,
         bases: Bases::Typed(&["superclass", "super_interfaces"]),
         type_mark: Some("new"),

@@ -8,8 +8,8 @@ use tree_sitter::Node;
 use crate::lang::definitions::{Definitions, Difference, Row, Thing};
 use crate::lang::entries::header_end;
 use crate::lang::spec::{
-    Bases, CallForms, EntryRules, InSourceTests, LangSpec, NameRule, OutlineWords, OwnObject,
-    SiblingRules, StdlibRule, StripFamily, TestRules,
+    Bases, CallForms, EntryRules, InSourceTests, LangSpec, ModuleAround, NameRule, OutlineWords,
+    OwnObject, SiblingRules, StdlibRule, StripFamily, TestRules,
 };
 use crate::types::Lang;
 
@@ -107,6 +107,32 @@ const TESTS: TestRules = TestRules {
     ..TestRules::BY_DIRECTORY
 };
 
+/// The module that `words` name before the call of `callee`, where they are
+/// `self` and `super` alone: `super::run()`.
+fn module_around<'t>(words: &str, callee: Node, text: &'t str) -> Option<ModuleAround<'t>> {
+    if !text[..callee.start_byte()].trim_end().ends_with("::") {
+        return None;
+    }
+    let mut up = 0;
+    for word in words.split("::") {
+        match word.trim() {
+            "self" => {}
+            "super" => up += 1,
+            _ => return None,
+        }
+    }
+    let around = std::iter::successors(callee.parent(), Node::parent);
+    let mut inline = around.filter(|node| node.kind() == "mod_item");
+    let skipped = inline.by_ref().take(up).count();
+    Some(match inline.next() {
+        Some(module) => {
+            ModuleAround::Inline(&text[module.child_by_field_name("name")?.byte_range()])
+        }
+        None if skipped == up => ModuleAround::File(imports::file_module),
+        None => ModuleAround::Outside,
+    })
+}
+
 /// Whether `#[proc_macro]` stands above `function`, which makes a macro of it:
 /// it is called with a `!` alone.
 fn is_proc_macro(function: Node, lines: &[&str]) -> bool {
@@ -174,6 +200,8 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     callee_filter: Some(callee_is_call),
     calls_into: &[Lang::C],
     call_forms: CallForms {
+        own: &["self", "Self"],
+        around: Some(module_around),
         dot_follows_value: true,
         bases: Bases::Typed(&["for"]),
         macro_mark: Some('!'),

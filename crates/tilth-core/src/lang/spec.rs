@@ -21,8 +21,19 @@ use crate::types::{Lang, OutlineKind, TestEntry};
 /// bytes.
 pub(crate) type CalleeFilterFn = fn(&tree_sitter::Node, &[u8]) -> bool;
 
+/// Signature of [`CallForms::around`]: what the call is written through, the
+/// called name, and the file's text.
+pub(crate) type AroundFn = for<'t> fn(&str, Node, &'t str) -> Option<ModuleAround<'t>>;
+
 /// What the form of a call says, in one language, of what it calls.
 pub(crate) struct CallForms {
+    /// What names the object or the type the code is in, where that is a word
+    /// of the language's own: `this`, `self`, PHP's `static`. A name that each
+    /// method gives is [`OwnObject::Receiver`].
+    pub(crate) own: &'static [&'static str],
+    /// Reads the module that words of the language's own name before a call:
+    /// Rust's `super::run()`.
+    pub(crate) around: Option<AroundFn>,
     /// The code in a type calls a member of it by its bare name.
     pub(crate) members_bare: bool,
     /// What stands before a `.` is always a value, as `::` parts the names of
@@ -41,6 +52,17 @@ pub(crate) struct CallForms {
     /// The word before the name of a type where a value of it is made, and
     /// before no other name that is called.
     pub(crate) type_mark: Option<&'static str>,
+}
+
+/// A module around a call.
+#[derive(Clone, Copy)]
+pub(crate) enum ModuleAround<'t> {
+    /// The one its file is, whose name this reads from the file's path.
+    File(fn(&Path) -> Option<String>),
+    /// One in its file, of this name.
+    Inline(&'t str),
+    /// One its file is in.
+    Outside,
 }
 
 /// The nodes of a type that name what it builds on.
@@ -65,6 +87,8 @@ impl CallForms {
     /// A language where a bare name is no member's, and where only what a name
     /// is bound to tells a value from a module.
     pub(crate) const PLAIN: Self = Self {
+        own: &[],
+        around: None,
         members_bare: false,
         dot_follows_value: false,
         macros_open_scopes: false,

@@ -468,7 +468,7 @@ fn a_qualified_target_finds_the_calls_of_its_name() {
     std::fs::write(
         dir.path().join("engine.go"),
         "package gin\n\ntype Engine struct{}\n\nfunc (e *Engine) handle() {}\n\n\
-         func (e *Engine) ServeHTTP() {\n\te.handle()\n}\n",
+         func (e *Engine) ServeHTTP(o *Engine) {\n\to.handle()\n}\n",
     )
     .unwrap();
     let bare = callers_of(

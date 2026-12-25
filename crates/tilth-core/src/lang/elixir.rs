@@ -352,7 +352,10 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     strip_family: None,
     callee_filter: Some(callee_is_call),
     calls_into: &[],
-    call_forms: CallForms::PLAIN,
+    call_forms: CallForms {
+        own: &["__MODULE__"],
+        ..CallForms::PLAIN
+    },
     tests: TESTS,
     words: OutlineWords::COMMON,
 };

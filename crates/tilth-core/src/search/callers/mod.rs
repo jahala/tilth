@@ -13,7 +13,7 @@ use ignore::DirEntry;
 use tree_sitter::Node;
 
 use super::callee_query::each_callee;
-use super::scope::{Caller, call_head, call_qualifier, walk_to_enclosing_definition};
+use super::scope::{Caller, call_head, call_qualifier, named_owner, walk_to_enclosing_definition};
 use crate::error::TilthError;
 use crate::lang::table::spec;
 use crate::lang::treesitter::{FUNCTION_KINDS, nodes};
@@ -41,6 +41,7 @@ pub struct CallerMatch {
     /// `Engine::run()`, `e` in `e.run()`, `self` in `self.run()`. `None` for
     /// a bare call and for one through an expression (`make().run()`).
     pub qualifier: Option<String>,
+    named_owner: Option<String>,
     /// The first name the call is written with: `json` in
     /// `json.API.Marshal()`, the called name in a bare call. `None` when an
     /// expression starts it (`make().run()`).
@@ -65,12 +66,12 @@ pub struct CallerMatch {
 }
 
 impl CallerMatch {
-    /// The owner the call's own syntax names for the definition it calls:
-    /// its `qualifier`, or, when that is `self`, `Self`, `this` or `cls`, the
-    /// last segment of the owner of its `caller`.
+    /// The owner the call's own syntax names for the definition it calls, by
+    /// its last name: `Engine` in `Engine::run()`, and in `self.run()` in a
+    /// method of `Engine`; `e` in `e.run()`. `None` for a bare call.
     #[must_use]
     pub fn named_owner(&self) -> Option<&str> {
-        super::scope::named_owner(self.qualifier.as_deref(), &self.caller)
+        self.named_owner.as_deref()
     }
 
     /// Whether the call is made by a test: in test code, or in a file that is
@@ -479,6 +480,7 @@ pub(super) fn call_sites_at<'t>(
         let site = CallerMatch {
             path: path.to_path_buf(),
             line: line_of(node),
+            named_owner: named_owner(node, path, parsed, &caller),
             caller,
             call_text: line.map_or(name, |line| line.trim()).to_owned(),
             qualifier: call_qualifier(node, text),
