@@ -504,9 +504,8 @@ over stdio. The body is a hand-rolled loop, not a framework.
 Startup (`Connection::new`) resolves a project root in priority order:
 explicit `--scope` argument > MCP `roots/list` response > nearest
 `package_root(cwd)` > `cwd`. The root is a value in `Services`: a call
-with no `root` argument resolves its relative paths against it, and one
-with no `scope` searches it. The process's working directory never
-changes. This was added specifically to handle MCP hosts (Codex was the
+with no `scope` and no absolute `root` searches it. The process's working
+directory never changes. This was added specifically to handle MCP hosts (Codex was the
 documented case) that launch tilth with `cwd=/`.
 
 The root of the file system and the user's home folder hold every
@@ -527,6 +526,11 @@ naming the close directories (`missing_scope_hint`). When the launch
 directory cannot be read and no other root arrives, the server warns on
 stderr once it knows none is coming, and each call that needs the root
 fails with the words of `ScopeError::NoServerRoot` in its result.
+
+A relative path or scope is placed by the call's absolute `root`
+(`scope::anchor_path`) and refused without one, since the server cannot see
+the caller's working directory. `tilth_write` alone then places it in the
+server's root, and warns when that is another worktree.
 
 Both doors resolve a scope in `src/scope.rs`, each by its own rule:
 `scope::cli` and `scope::mcp`. Per call, a `scope` that does not exist
