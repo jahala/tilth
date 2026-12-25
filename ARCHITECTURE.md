@@ -1512,6 +1512,14 @@ body's elision count everything they do not show. The last line counts
 what the budget left out, which a larger `budget` shows, apart from what
 the caps did, which `full` raises.
 
+A row of the tests section is a test, with the line of its first call and
+how many calls it makes (`×3`), so the cap counts tests. The siblings a cap
+keeps are those nearest the target, functions first, in the order of the
+file. The header names the target as a caller's label does, with the type
+that holds it (`Shape.area`). Where nothing calls the target, a symbol search
+counts the other lines that use its name, and the callers section says so: a
+function handed on as a value has no call to list.
+
 ## Read subsystem (`src/read/`)
 
 Both doors build one `read::Request`. `Request::One` reads one file and

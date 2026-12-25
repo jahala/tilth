@@ -10,7 +10,7 @@ use super::{Answer, Body, Request};
 use crate::fit::DEFAULT_BUDGET;
 use crate::fit::{counted, left_out};
 use crate::format::{
-    BY_NAME, and_more, calls_by_name_note, elsewhere_note, more_by_name, noun, rel,
+    BY_NAME, and_more, calls_by_name_note, elsewhere_note, more_by_name, noun, rel, times,
     unread_calls_notes, unread_definitions_note,
 };
 use crate::search::window;
@@ -97,7 +97,7 @@ impl Page<'_> {
         let _ = writeln!(
             out,
             "# grok: {} [{path}:{}]",
-            target.name,
+            self.answer.label,
             target.lines.first()
         );
         out.push_str(skipped);
@@ -202,11 +202,12 @@ impl Page<'_> {
     fn callers(&self, out: &mut String) {
         let answer = self.answer;
         let elsewhere = elsewhere_note(answer.calls_elsewhere, [answer.target.name.as_str()]);
-        if answer.callers.rows.is_empty() && elsewhere.is_none() {
+        let uncalled = uncalled_note(answer.named_on, &answer.target.name);
+        if answer.callers.rows.is_empty() && elsewhere.is_none() && uncalled.is_none() {
             return;
         }
         self.counted_heading(out, Step::Caller, answer.callers_matched_by_name);
-        if let Some(note) = elsewhere {
+        for note in elsewhere.into_iter().chain(uncalled) {
             let _ = writeln!(out, "> {note}");
         }
         let kept = &answer.callers.rows[..count(self.kept, Step::Caller)];
@@ -248,7 +249,8 @@ impl Page<'_> {
         self.counted_heading(out, Step::Test, answer.tests_matched_by_name);
         for test in &answer.tests.rows[..count(self.kept, Step::Test)] {
             let path = rel(&test.path, self.scope());
-            let _ = writeln!(out, "{:<35} {path}:{}", test.test_name, test.line);
+            let calls = times(test.calls);
+            let _ = writeln!(out, "{:<35} {path}:{}{calls}", test.name, test.line);
         }
         self.and_more(out, Step::Test);
     }
@@ -320,6 +322,18 @@ impl Page<'_> {
         }
         left_out(&kinds(left), budget, &how)
     }
+}
+
+/// The sentence for a target `name` that nothing calls and that `lines` lines
+/// use.
+fn uncalled_note(lines: usize, name: &str) -> Option<String> {
+    (lines > 0).then(|| {
+        format!(
+            "No call found. {lines} other {} `{name}`, as a value, a type or in text. \
+             Search for the name to see where.",
+            noun(lines, "line names", "lines name")
+        )
+    })
 }
 
 /// What `count` counts of each kind of step, in words: `2 body lines and 1

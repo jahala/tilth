@@ -293,14 +293,18 @@ fn part<'a>(
 /// What each of `calls` shows of the function that makes it, while the
 /// `left` slots last: its source, which spends one, or for a function among
 /// the `shown`, whose source is higher up in the answer, a pointer at it. A
-/// call in no function shows neither.
+/// call in no function shows neither, nor does one in a caller of one line,
+/// which the answer shows as it is.
 fn bodies(
     calls: &[CallerMatch],
     mut left: usize,
     shown: &mut HashSet<ShownBody>,
 ) -> Vec<Option<CallerBody>> {
     let body = |call: &CallerMatch| {
-        let range = call.caller_range.filter(|_| left > 0)?;
+        let range = call.caller_range.filter(|range| range.count() > 1)?;
+        if left == 0 {
+            return None;
+        }
         if !shown.insert((call.path.clone(), range.first())) {
             return Some(CallerBody::Above(range));
         }
@@ -742,7 +746,7 @@ mod tests {
             .join(" + ");
         std::fs::write(
             dir.path().join("lib.rs"),
-            format!("pub fn target_fn() -> u32 {{ 1 }}\nfn caller() -> u32 {{ {pad} + target_fn() + {pad} }}\n"),
+            format!("pub fn target_fn() -> u32 {{ 1 }}\nfn caller() -> u32 {{\n{pad} + target_fn() + {pad}\n}}\n"),
         )
         .unwrap();
         let out = callers_of(
@@ -1301,5 +1305,20 @@ mod tests {
             let out = callers_in(&[("c.rs", conflict)], "shared");
             assert!(out.contains(note), "{out}");
         }
+    }
+
+    /// The `->` line is all of a caller that is one line, so its source would
+    /// say it twice, and one blank line stands before the footer.
+    #[test]
+    fn a_caller_of_one_line_shows_no_source() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = "const app = target();\nfunction top() {\n  target();\n}\n";
+        std::fs::write(dir.path().join("a.js"), source).unwrap();
+        let walk = Walk::new(dir.path(), WalkConfig::default());
+        let out = callers_of("target", walk, 1, false);
+        assert_eq!(out.matches("const app = target();").count(), 1, "{out}");
+        assert!(out.contains("```a.js:2-4\n"), "{out}");
+        let (before, _) = out.rsplit_once("\n(~").unwrap();
+        assert!(before.ends_with("```\n"), "{out}");
     }
 }
