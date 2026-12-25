@@ -16,14 +16,14 @@ use tilth_core::program::treesitter::{
     PASS_THROUGH_KINDS, WRAPPER_KINDS, decorators_start, extract_impl_type,
     extract_implemented_interfaces, is_body_of, is_or_body_of, rebinds,
 };
-use tilth_core::{FileType, Lang, LineRange, Parsed, Walk, detect_file_type_with_content};
+use tilth_core::{
+    FileType, Lang, LineRange, Parsed, UnreadSide, Walk, detect_file_type_with_content,
+};
 
 use crate::error::{Error, QueryFault};
 use crate::format::contains_identifier;
 use crate::search::rank;
-use crate::types::{
-    FileMatches, Hit, HitKind, OtherOwner, SearchResult, Skip, Skipped, UnreadSide, UsagesAre,
-};
+use crate::types::{FileMatches, Hit, HitKind, OtherOwner, SearchResult, Skip, Skipped, UsagesAre};
 use grep_regex::RegexMatcher;
 use grep_searcher::Searcher;
 use grep_searcher::sinks::UTF8;
@@ -280,7 +280,7 @@ fn walk_scope(
                 let unread_sides = found.unread_sides.into_iter().map(|lines| UnreadSide {
                     path: file.path().to_path_buf(),
                     lines,
-                    defines: wanted.name.to_owned(),
+                    name: wanted.name.to_owned(),
                 });
                 walked.skipped.unread_sides.extend(unread_sides);
             }

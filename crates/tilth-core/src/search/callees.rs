@@ -1,9 +1,9 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
-use streaming_iterator::StreamingIterator;
-use tree_sitter::{Node, Point, QueryCursor};
+use tree_sitter::Node;
 
+use super::callee_query::each_callee;
 use super::deps::read_code;
 use super::deps::taken::{Files, Held, Place, User, Uses, Word, passed_on};
 use super::scope::{is_own, is_word_char, owners_around, receiver};
@@ -11,10 +11,7 @@ use crate::imports::written_out;
 use crate::index::bloom::BloomFilterCache;
 use crate::lang::definitions::Thing;
 use crate::lang::import_rules::Binding;
-use crate::lang::outline_language;
-use crate::lang::spec::LangSpec;
 use crate::lang::table::spec;
-use crate::lang::treesitter::compiled_query;
 use crate::lines::{LineRange, line_of};
 use crate::manifests::Manifests;
 use crate::outline::outline_entries;
@@ -125,56 +122,23 @@ impl<'t> Call<'t> {
 /// The calls on the lines of `range` in `parsed`, each way of
 /// writing one once, in the order of the names.
 fn calls(parsed: &Parsed, range: LineRange) -> Vec<Call<'_>> {
-    let LangSpec {
-        callee_query,
-        callee_filter,
-        is_callee_keyword,
-        ..
-    } = *spec(parsed.lang());
-    let grammar = outline_language(parsed.lang());
-    let query = grammar.zip(callee_query);
-    let Some(query) = query.and_then(|(grammar, query)| compiled_query(&grammar, query)) else {
-        return Vec::new();
-    };
-    let Some(callee) = query.capture_index_for_name("callee") else {
-        return Vec::new();
-    };
-
     let text = parsed.text();
-    let row = |line: u32| Point::new(line.saturating_sub(1) as usize, 0);
-    let mut cursor = QueryCursor::new();
-    cursor.set_point_range(row(range.first())..row(range.last() + 1));
-    let mut matches = cursor.matches(query, parsed.root(), text.as_bytes());
     let mut seen = HashSet::new();
     let mut calls = Vec::new();
-    while let Some(found) = matches.next() {
-        for capture in found.captures().iter().filter(|c| c.index == callee) {
-            let node = capture.node;
-            let name = &text[node.byte_range()];
-            if !range.holds(line_of(node)) || is_callee_keyword(name) {
-                continue;
-            }
-            let way = (name, receiver_of(node, text));
-            // Some patterns match more than a call (see `callee_filter`),
-            // and the filter's look is not free (Ruby's walks back through
-            // the scope).
-            if !seen.contains(&way)
-                && callee_filter.is_none_or(|is_call| is_call(&node, text.as_bytes()))
-            {
-                seen.insert(way);
-                calls.push(Call::at(node, parsed));
-            }
+    each_callee(parsed, Some(range), |node, name| {
+        let way = (name, receiver_of(node, text));
+        if !seen.contains(&way) && spec(parsed.lang()).is_call(&node, text) {
+            seen.insert(way);
+            calls.push(Call::at(node, parsed));
         }
-    }
+    });
     calls.sort_by_key(|call| call.name);
     calls
 }
 
 /// The text the call of `callee` is written through.
 fn receiver_of<'t>(callee: Node, text: &'t str) -> Option<&'t str> {
-    // C#'s `lib.Run<int>()` has the name in a node of its own.
-    let generic = callee.parent().filter(|p| p.kind() == "generic_name");
-    receiver(generic.unwrap_or(callee), text).filter(|receiver| !receiver.is_empty())
+    receiver(callee, text).filter(|receiver| !receiver.is_empty())
 }
 
 /// What the call of `callee` is written through.

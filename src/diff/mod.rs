@@ -254,7 +254,7 @@ pub(crate) fn answer(request: &Request) -> Result<Answer, DiffError> {
         // Callers are counted under the caller's root, which may sit below
         // the repository top that git commands run in, or under the
         // scope's repository when the scope lies outside the root's.
-        warnings.extend(compute_blast(&files, &callers_root, walk));
+        warnings.extend(compute_blast(&files, repo, &callers_root, walk));
     }
 
     // Git writes conflict markers only into files it tracks.

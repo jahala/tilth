@@ -20,13 +20,13 @@ use tilth_core::program::table::spec;
 use tilth_core::program::{canonical, scope, shown};
 use tilth_core::{
     BloomFilterCache, Caller, CallerMatch, FileType, Lang, LineRange, OutlineEntry, OutlineKind,
-    Parsed, Walk, WalkConfig, detect_file_type, is_test_file, outline_entries,
+    Parsed, UnreadSide, Walk, WalkConfig, detect_file_type, outline_entries,
 };
 
 use crate::config::Config;
 use crate::error::{Error, QueryFault, path_error};
 use crate::scope::{Fallback, Scope};
-use crate::types::{Capped, UnreadSide};
+use crate::types::{Capped, Skipped};
 
 /// One question to [`grok`], as both doors ask it.
 #[derive(Debug)]
@@ -240,7 +240,7 @@ fn unread_side_at(path: &Path, parsed: &Parsed, line: u32) -> Option<UnreadSide>
     Some(UnreadSide {
         path: path.to_path_buf(),
         lines: sides.swap_remove(at),
-        defines: entry.name.clone(),
+        name: entry.name.clone(),
     })
 }
 
@@ -561,9 +561,8 @@ pub(crate) struct Answer {
     /// internal callee with no external callees), this holds that callee and
     /// its body. `None` otherwise.
     pub delegate_body: Option<(ResolvedCallee, Body)>,
-    /// Code files the caller walk skipped for size although they name the
-    /// target.
-    pub skipped_large: Vec<PathBuf>,
+    /// What the caller walk did not read although it names the target.
+    pub skipped: Skipped,
 }
 
 /// Resolve the spec, then gather the structural neighborhood within `caps`.
@@ -598,7 +597,7 @@ fn gather(
     let callees = parsed.as_ref().map_or_else(Callees::default, |parsed| {
         callees_of(&target, &canonical_target, parsed, bloom)
     });
-    let (calls, skipped_large) = find_calls(
+    let (calls, skipped) = find_calls(
         &target,
         &canonical_target,
         parsed.as_ref(),
@@ -640,7 +639,7 @@ fn gather(
         }),
         calls_elsewhere: elsewhere,
         delegate_body,
-        skipped_large,
+        skipped,
     })
 }
 
@@ -718,8 +717,8 @@ impl Calls {
     }
 }
 
-/// Find what calls the target, in one walk, and the files of
-/// [`Answer::skipped_large`]. Its callers and tests are found
+/// Find what calls the target, in one walk, and what that did not read
+/// ([`Answer::skipped`]). Its callers and tests are found
 /// by its bare name; its definition's holder, its owner or else its module,
 /// tells which of them may call another definition of the name, however the
 /// target was spelled.
@@ -730,15 +729,20 @@ fn find_calls(
     walk: Walk<'_>,
     bloom: &BloomFilterCache,
     caps: GrokCaps,
-) -> Result<(Calls, Vec<PathBuf>), Error> {
+) -> Result<(Calls, Skipped), Error> {
     let holder = parsed.and_then(|parsed| {
         scope::definition_holder_at(parsed, &target.path, target.lines.first(), &target.name)
     });
     let sought = Sought {
         names: &HashSet::from([target.name.clone()]),
+        known: &HashSet::new(),
         owners_of: &HashSet::new(),
         limits: None,
-        defined_in: parsed.map(|parsed| (canonical_target, parsed)),
+        defined_in: &HashMap::from([(
+            target.name.clone(),
+            HashSet::from([canonical_target.to_path_buf()]),
+        )]),
+        before: parsed.map(|parsed| (canonical_target, parsed)),
     };
     let found: Mutex<HashMap<Lead, Calls>> = Mutex::new(HashMap::new());
     let (walked, leads) = find_callers(sought, walk, bloom, |sites, _| {
@@ -751,7 +755,7 @@ fn find_calls(
             let by_name = holder
                 .as_ref()
                 .is_some_and(|h| h.matched_by_name(site.named_owner()));
-            if site.in_test || is_test_file(&site.path, walk.scope) {
+            if site.is_of_a_test(walk.scope) {
                 file.tests.add(site, by_name, caps.tests);
             } else {
                 file.callers.add(site, by_name, caps.callers);
@@ -770,7 +774,8 @@ fn find_calls(
             calls.merge(found, caps);
         }
     }
-    Ok((calls, walked.skipped_large))
+    let skipped = Skipped::by_calls(walked.skipped_large, walked.unread_sides);
+    Ok((calls, skipped))
 }
 
 /// Call sites counted in full, with only the first ones kept, up to a cap:
@@ -1642,7 +1647,21 @@ mod tests {
         let out = whole(&result, tmp.path());
         let note = elsewhere_note(2, ["New"]).unwrap();
         assert!(
-            out.contains(&format!("## callers (1)\n{note}\n  app/main.go\n")),
+            out.contains(&format!("## callers (1)\n> {note}\n  app/main.go\n")),
+            "{out}"
+        );
+    }
+
+    /// A merge conflict is parsed on one side alone, and the other may call.
+    #[test]
+    fn grok_names_the_unread_side_of_a_conflict_that_calls_the_target() {
+        let tmp = tempfile::tempdir().unwrap();
+        write_fixture(tmp.path(), "c.rs", UNREAD_THEIRS_FIXTURE);
+        let out = whole(&grok_fx_c(tmp.path(), "shared"), tmp.path());
+        let note =
+            "> 1 side of a merge conflict holds a call of `shared` and was not read: c.rs:7-8\n";
+        assert!(
+            out.contains("## callers (1)\n") && out.contains(note),
             "{out}"
         );
     }

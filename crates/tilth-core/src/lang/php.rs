@@ -73,7 +73,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     line_comment: "//",
     strip_family: None,
     callee_filter: None,
-    is_callee_keyword: |_| false,
+    calls_into: &[],
     call_forms: CallForms {
         bases: &["base_clause", "class_interface_clause"],
         ..CallForms::PLAIN

@@ -2,6 +2,7 @@
 
 use crate::lang::javascript::{CALLEE_QUERY, SIBLINGS};
 use crate::lang::spec::{CallForms, LangSpec, StdlibRule, StripFamily};
+use crate::types::Lang;
 
 pub(crate) const SPEC: LangSpec = LangSpec {
     display: "TSX",
@@ -21,7 +22,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     line_comment: "//",
     strip_family: Some(StripFamily::JsTs),
     callee_filter: None,
-    is_callee_keyword: |_| false,
+    calls_into: &[Lang::JavaScript, Lang::TypeScript],
     call_forms: CallForms {
         bases: &["class_heritage"],
         ..CallForms::PLAIN

@@ -6,7 +6,6 @@ mod names;
 pub(super) mod taken;
 
 use crate::canonical;
-use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
@@ -25,7 +24,9 @@ use crate::lang::{
 use crate::manifests::Manifests;
 use crate::outline::outline_entries;
 use crate::parsed::Parsed;
-use crate::search::callers::{CallerMatch, Scan, call_sites_at, split_scans, walk_naming};
+use crate::search::callers::{
+    CallerMatch, Named, Scan, Tally, call_sites_at, split_scans, walk_naming,
+};
 use crate::search::scope::{Caller, after_qualifier, is_word_char, receiver};
 use crate::search::walk::{Walk, WalkConfig};
 use crate::source::{file_mentions, mentions};
@@ -503,8 +504,12 @@ fn callers_of(
     let mut words: HashSet<String> = searched.iter().map(|name| word(name)).collect();
     let program_wide = exports.and_then(Exports::program_wide);
     let is_only_that = program_wide.is_some_and(|word| words.insert(word.to_string()));
-    let (found, mut skipped) = walk_naming(
-        || Cow::Borrowed(&words),
+    let Named {
+        files: found,
+        skipped_large: mut skipped,
+        ..
+    } = walk_naming(
+        &Tally::new(&words, None),
         walk,
         |_| {},
         bloom,

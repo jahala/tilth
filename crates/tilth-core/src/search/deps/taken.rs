@@ -335,11 +335,12 @@ impl<'t> User<'t> {
         names_type: fn(Node, &str) -> bool,
     ) -> Option<usize> {
         let text = self.parsed.text();
-        let is_callee = spec(self.parsed.lang()).callee_filter;
-        let is_callee = |node| is_callee.is_none_or(|is| is(&node, text.as_bytes()));
         let head = word.path[0];
         let is_function = files.defined().has(head) && !self.own().has(head);
-        if is_function && !names_type(word.node, text) && is_callee(word.node) {
+        if is_function
+            && !names_type(word.node, text)
+            && spec(self.parsed.lang()).is_call(&word.node, text)
+        {
             return Some(0);
         }
         let types = self.types_of(files);

@@ -3,23 +3,27 @@
 //! tree-sitter pass over the files that survive.
 
 use std::borrow::Cow;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use ignore::DirEntry;
-use streaming_iterator::StreamingIterator;
+use tree_sitter::Node;
 
+use super::callee_query::each_callee;
+use super::scope::{Caller, call_head, call_qualifier, walk_to_enclosing_definition};
 use crate::error::TilthError;
-use crate::lang::treesitter::{FUNCTION_KINDS, compiled_query};
-use crate::lang::{detect_file_type, detect_file_type_with_content, outline_language};
+use crate::lang::table::spec;
+use crate::lang::treesitter::FUNCTION_KINDS;
+use crate::lang::{
+    detect_file_type, detect_file_type_with_content, is_test_file, outline_language,
+};
 use crate::lines::{LineRange, line_of, lines_of};
 use crate::parsed::Parsed;
-use crate::search::scope::Caller;
-use crate::search::walk::Walk;
-use crate::types::FileType;
+use crate::search::walk::{Walk, read_each, rounds, walker};
+use crate::types::{FileType, Lang};
 
 /// A single caller match — a call site of a target symbol.
 #[derive(Debug)]
@@ -47,6 +51,10 @@ pub struct CallerMatch {
     /// variable that holds the function this call is in. False at the top
     /// level and for a variable whose value makes the call.
     pub caller_is_callable: bool,
+    /// The caller is a type or a module.
+    pub caller_is_type: bool,
+    /// The language of the file.
+    pub lang: Lang,
     /// The call sits in test code inside a file that need not be a test
     /// file: a Rust `#[test]` function or `#[cfg(test)]` module. Whether the
     /// file is a test file is `is_test_file`'s answer.
@@ -64,6 +72,13 @@ impl CallerMatch {
     pub fn named_owner(&self) -> Option<&str> {
         super::scope::named_owner(self.qualifier.as_deref(), &self.caller)
     }
+
+    /// Whether the call is made by a test: in test code, or in a file that is
+    /// one below `scope`.
+    #[must_use]
+    pub fn is_of_a_test(&self, scope: &Path) -> bool {
+        self.in_test || is_test_file(&self.path, scope)
+    }
 }
 
 /// What a caller walk returns.
@@ -74,11 +89,26 @@ pub struct CallerWalk<T> {
     pub per_file: Vec<T>,
     /// The code files skipped for size although they name a target, sorted.
     pub skipped_large: Vec<PathBuf>,
-    /// The targets the walk found their limit of call sites for (see
-    /// [`find_callers_batch`]). It stopped looking for them there, so counts
-    /// of their sites drawn from `per_file` are lower bounds. Always empty
+    /// The targets the walk stopped looking for at their limit of call sites
+    /// (see [`find_callers_batch`]) with files left to read, so counts of
+    /// their sites drawn from `per_file` are lower bounds. Always empty
     /// without limits.
     pub retired: HashSet<String>,
+    /// The sides of merge conflicts that `per_file` got no call site of
+    /// although they call a target, in path order.
+    pub unread_sides: Vec<UnreadSide>,
+}
+
+/// A side of a merge conflict that the parse of its file left out although
+/// it names what is looked for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnreadSide {
+    /// The file it is in.
+    pub path: PathBuf,
+    /// Its lines.
+    pub lines: LineRange,
+    /// The name it holds.
+    pub name: String,
 }
 
 /// Find every call site of any symbol in `targets` in the files `walk`
@@ -99,8 +129,9 @@ pub struct CallerWalk<T> {
 /// after which the walk retires it: it stops looking for that target and
 /// goes on for the others, so a busy name does not use up a quiet name's
 /// allowance. A target without a limit is never retired. The walk ends
-/// once every target is retired, and `retired` names them. Which files the
-/// walk reached for a retired target depends on thread timing.
+/// once every target is retired, and `retired` names them. It then reads the
+/// files in path order, a fixed number at a time, and retires a target only
+/// between two such rounds, so what it finds is the same on every run.
 #[expect(
     clippy::implicit_hasher,
     reason = "by design: the std hasher is part of the signature dependents pin; a generic one would change it for every caller"
@@ -117,9 +148,8 @@ where
     F: Fn(Vec<(String, CallerMatch)>) -> T + Sync,
 {
     let tally = Tally::new(targets, limits);
-    let live = || tally.live(targets);
-    let (per_file, skipped_large) = walk_naming(
-        live,
+    let named = walk_naming(
+        &tally,
         walk,
         |_| {},
         bloom,
@@ -128,18 +158,76 @@ where
             for (target, _) in &sites {
                 tally.add(target);
             }
-            (!sites.is_empty()).then(|| per_file(sites))
+            let found = (!sites.is_empty()).then(|| per_file(sites));
+            FileCalls::new(path, parsed, live, found)
         },
     )?;
-    Ok(CallerWalk {
-        per_file,
-        skipped_large,
-        retired: tally.retired(),
-    })
+    Ok(named.into())
+}
+
+/// What a caller walk makes of one file.
+pub(super) struct FileCalls<T> {
+    /// What `per_file` made of its call sites.
+    found: Option<T>,
+    unread_sides: Vec<UnreadSide>,
+}
+
+impl<T> FileCalls<T> {
+    /// `found` in `parsed`, the file at `path`, with the sides of its merge
+    /// conflicts that call one of `targets` and were not read. `None` when it
+    /// has neither.
+    pub(super) fn new(
+        path: &Path,
+        parsed: &Parsed,
+        targets: &HashSet<String>,
+        found: Option<T>,
+    ) -> Option<Self> {
+        let unread_sides = parsed
+            .unread_sides()
+            .map_or_else(Vec::new, |(other, sides)| {
+                let calls = call_sites(path, targets, &other);
+                let of_side = |lines: LineRange| {
+                    let calls = calls.iter().filter(move |(_, call)| lines.holds(call.line));
+                    let names: BTreeSet<&String> = calls.map(|(name, _)| name).collect();
+                    names.into_iter().map(move |name| UnreadSide {
+                        path: path.to_path_buf(),
+                        lines,
+                        name: name.clone(),
+                    })
+                };
+                sides.into_iter().flat_map(of_side).collect()
+            });
+        (found.is_some() || !unread_sides.is_empty()).then_some(Self {
+            found,
+            unread_sides,
+        })
+    }
+}
+
+impl<T> From<Named<FileCalls<T>>> for CallerWalk<T> {
+    fn from(named: Named<FileCalls<T>>) -> Self {
+        let Named {
+            files,
+            skipped_large,
+            retired,
+        } = named;
+        let (mut per_file, mut unread_sides) = (Vec::new(), Vec::new());
+        for file in files {
+            per_file.extend(file.found);
+            unread_sides.extend(file.unread_sides);
+        }
+        Self {
+            per_file,
+            skipped_large,
+            retired,
+            unread_sides,
+        }
+    }
 }
 
 /// The call sites a walk has found of each target, against its limits.
 pub(super) struct Tally<'a> {
+    targets: &'a HashSet<String>,
     found: HashMap<&'a str, AtomicUsize>,
     limits: Option<&'a HashMap<String, usize>>,
 }
@@ -153,7 +241,11 @@ impl<'a> Tally<'a> {
             .iter()
             .map(|t| (t.as_str(), AtomicUsize::new(0)))
             .collect();
-        Self { found, limits }
+        Self {
+            targets,
+            found,
+            limits,
+        }
     }
 
     pub(super) fn add(&self, target: &str) {
@@ -163,65 +255,61 @@ impl<'a> Tally<'a> {
     }
 
     /// The walk has found `target`'s limit of call sites.
-    fn is_retired(&self, target: &str) -> bool {
-        let Some(&limit) = self.limits.and_then(|l| l.get(target)) else {
-            return false;
-        };
-        self.found
-            .get(target)
-            .is_some_and(|n| n.load(Ordering::Relaxed) >= limit)
-    }
-
-    /// The targets whose limit it has found.
-    pub(super) fn retired(&self) -> HashSet<String> {
-        let targets = self.found.keys();
-        let retired = targets.filter(|target| self.is_retired(target));
-        retired.map(|target| (*target).to_owned()).collect()
-    }
-
-    /// The targets still looked for. Until one is retired that is all of
-    /// them, borrowed, so a walk without limits copies nothing.
-    pub(super) fn live<'t>(&self, targets: &'t HashSet<String>) -> Cow<'t, HashSet<String>> {
-        if targets.iter().any(|t| self.is_retired(t)) {
-            Cow::Owned(
-                targets
-                    .iter()
-                    .filter(|t| !self.is_retired(t))
-                    .cloned()
-                    .collect(),
-            )
-        } else {
-            Cow::Borrowed(targets)
-        }
+    fn is_spent(&self, target: &str) -> bool {
+        let limit = self.limits.and_then(|limits| limits.get(target));
+        limit.is_some_and(|&limit| self.found[target].load(Ordering::Relaxed) >= limit)
     }
 }
 
+/// What a walk found in the files that name one of its targets.
+pub(super) struct Named<T> {
+    /// What was made of each, in path order.
+    pub(super) files: Vec<T>,
+    /// Those over `MAX_FILE_SIZE`, which it did not read, sorted.
+    pub(super) skipped_large: Vec<PathBuf>,
+    /// The targets it stopped looking for with files left.
+    pub(super) retired: HashSet<String>,
+}
+
 /// What `per_file` gives of each code file `walk` visits whose text holds one
-/// of the words `live` gives at that time, in path order, and the files that
-/// hold one and are over `MAX_FILE_SIZE`, sorted. A file is parsed once. The
-/// walk ends when no word is live. `visit` is given every file it comes by.
-pub(super) fn walk_naming<'w, T, F>(
-    live: impl Fn() -> Cow<'w, HashSet<String>> + Sync,
+/// of the targets of `tally` that is still looked for, which it is given too.
+/// A file is parsed once. `visit` is given every file it comes by.
+pub(super) fn walk_naming<T, F>(
+    tally: &Tally,
     walk: Walk<'_>,
     visit: impl Fn(&Path) + Sync,
     bloom: &crate::index::bloom::BloomFilterCache,
     per_file: F,
-) -> Result<(Vec<T>, Vec<PathBuf>), TilthError>
+) -> Result<Named<T>, TilthError>
 where
     T: Send,
     F: Fn(&Path, &Parsed, &HashSet<String>) -> Option<T> + Sync,
 {
-    let files = super::walk::walker(walk)?.collect(|| {
-        |path: &Path| {
-            let live = live();
-            if live.is_empty() {
-                return ControlFlow::Break(None);
+    let read = |path: &Path, live: &HashSet<String>| {
+        visit(path);
+        read_naming(path, live, bloom, &per_file)
+    };
+    let mut live = Cow::Borrowed(tally.targets);
+    let mut files = Vec::new();
+    if tally.limits.is_none() {
+        files = walker(walk)?.collect(|| |path: &Path| ControlFlow::Continue(read(path, &live)));
+    } else {
+        for round in rounds(walk)? {
+            if live.iter().any(|target| tally.is_spent(target)) {
+                live.to_mut().retain(|target| !tally.is_spent(target));
             }
-            visit(path);
-            ControlFlow::Continue(read_naming(path, &live, bloom, &per_file))
+            if live.is_empty() {
+                break;
+            }
+            files.extend(read_each(&round, walk.config, |path| read(path, &live)));
         }
-    });
-    Ok(split_scans(files))
+    }
+    let (files, skipped_large) = split_scans(files);
+    Ok(Named {
+        files,
+        skipped_large,
+        retired: tally.targets.difference(&live).cloned().collect(),
+    })
 }
 
 /// What a walk that reads the code files with a word in them makes of one.
@@ -349,134 +437,67 @@ pub(super) fn call_sites_at<'t>(
     path: &Path,
     targets: &HashSet<String>,
     parsed: &'t Parsed,
-) -> Vec<(tree_sitter::Node<'t>, String, CallerMatch)> {
-    let (content, lang) = (parsed.text(), parsed.lang());
-    let content_bytes = content.as_bytes();
-    let lines: Vec<&str> = content.lines().collect();
-
-    // Get the query string for this language
-    let Some(query_str) = super::callee_query::callee_query_str(lang) else {
-        return Vec::new();
-    };
-
-    // One Arc per file — all call sites share the same allocation.
-    let shared_content: Arc<String> = Arc::new(content.to_string());
-
-    let callee_filter = crate::lang::table::spec(lang).callee_filter;
-    // Test code in a file that is not a test file.
-    let in_source = crate::lang::table::spec(lang).tests.in_source.as_ref();
-
-    let Some(query) =
-        outline_language(lang).and_then(|grammar| compiled_query(&grammar, query_str))
-    else {
-        return Vec::new();
-    };
-    let Some(callee_idx) = query.capture_index_for_name("callee") else {
-        return Vec::new();
-    };
-
-    let mut cursor = tree_sitter::QueryCursor::new();
-    let mut matches = cursor.matches(query, parsed.root(), content_bytes);
-    let mut callers = Vec::new();
-
-    while let Some(m) = matches.next() {
-        for cap in m.captures() {
-            if cap.index != callee_idx {
-                continue;
-            }
-
-            // Check if the captured text matches any of our target symbols
-            let Ok(text) = cap.node.utf8_text(content_bytes) else {
-                continue;
-            };
-
-            if !targets.contains(text) {
-                continue;
-            }
-
-            // Some patterns match more than a call (see `callee_filter`).
-            if callee_filter.is_some_and(|keep| !keep(&cap.node, content_bytes)) {
-                continue;
-            }
-
-            let matched_target = text.to_string();
-
-            // Found a call site! Now walk up to find the calling function
-            let line = line_of(cap.node);
-
-            // Get the call text (the whole call expression, not just the
-            // callee). When the parent spans lines no single line is the
-            // call, so show the callee's own line instead of the bare name.
-            // Applies to every language; a macro's token tree makes it the
-            // common case for Rust.
-            let call_node = cap.node.parent().unwrap_or(cap.node);
-            let same_line = call_node.start_position().row == call_node.end_position().row;
-            let row = if same_line {
-                call_node.start_position().row
-            } else {
-                cap.node.start_position().row
-            };
-            let call_text: String = lines
-                .get(row)
-                .map_or_else(|| matched_target.clone(), |l| l.trim().to_string());
-
-            // Walk up the tree to find the enclosing function
-            let (caller, caller_range, caller_is_callable) =
-                find_enclosing_function(cap.node, &lines, lang);
-
-            callers.push((
-                cap.node,
-                matched_target,
-                CallerMatch {
-                    path: path.to_path_buf(),
-                    line,
-                    caller,
-                    call_text,
-                    qualifier: super::scope::call_qualifier(cap.node, content),
-                    head: super::scope::call_head(cap.node, content),
-                    caller_range,
-                    caller_is_callable,
-                    in_test: in_source.is_some_and(|tests| (tests.holds)(&cap.node, content_bytes)),
-                    content: Arc::clone(&shared_content),
-                },
-            ));
+) -> Vec<(Node<'t>, String, CallerMatch)> {
+    let (text, lang) = (parsed.text(), parsed.lang());
+    let lines: Vec<&str> = text.lines().collect();
+    let content = Arc::new(text.to_owned());
+    let in_source = spec(lang).tests.in_source.as_ref();
+    let mut sites = Vec::new();
+    each_callee(parsed, None, |node, name| {
+        if !targets.contains(name) || !spec(lang).is_call(&node, text) {
+            return;
         }
-    }
-
+        // A call over several lines shows the one its name is on. A macro's
+        // tokens make it the common case for Rust.
+        let call = node.parent().unwrap_or(node);
+        let is_one_line = call.start_position().row == call.end_position().row;
+        let shown = if is_one_line { call } else { node };
+        let line = lines.get(shown.start_position().row);
+        let around = walk_to_enclosing_definition(node, &lines, lang);
+        let (caller, caller_range, caller_is_callable, caller_is_type) = match around {
+            Some((definition, thing, path)) => (
+                Caller::Definition(path),
+                Some(lines_of(definition)),
+                !thing.is_binding() || is_in_function_of(definition, node),
+                thing.holds_members(),
+            ),
+            None => (Caller::TopLevel, None, false, false),
+        };
+        let site = CallerMatch {
+            path: path.to_path_buf(),
+            line: line_of(node),
+            caller,
+            call_text: line.map_or(name, |line| line.trim()).to_owned(),
+            qualifier: call_qualifier(node, text),
+            head: call_head(node, text),
+            caller_range,
+            caller_is_callable,
+            caller_is_type,
+            lang,
+            in_test: in_source.is_some_and(|tests| (tests.holds)(&node, text.as_bytes())),
+            content: Arc::clone(&content),
+        };
+        sites.push((node, name.to_owned(), site));
+    });
     // Stable, so two calls on one line keep the query's order.
-    callers.sort_by_key(|(.., m)| m.line);
-    callers
+    sites.sort_by_key(|(.., site)| site.line);
+    sites
 }
 
-/// Walk up the AST from a node to the definition it sits in. Returns the
-/// caller, the definition's line range and whether code may call it (see
-/// [`CallerMatch::caller_is_callable`]).
-fn find_enclosing_function(
-    node: tree_sitter::Node,
-    lines: &[&str],
-    lang: crate::types::Lang,
-) -> (Caller, Option<LineRange>, bool) {
-    match super::scope::walk_to_enclosing_definition(node, lines, lang) {
-        Some((definition, thing, path)) => {
-            let holds_function = || {
-                std::iter::successors(node.parent(), tree_sitter::Node::parent)
-                    .take_while(|around| *around != definition)
-                    .any(|around| FUNCTION_KINDS.contains(&around.kind()))
-            };
-            let is_callable = !thing.is_binding() || holds_function();
-            let range = lines_of(definition);
-            (Caller::Definition(path), Some(range), is_callable)
-        }
-        None => (Caller::TopLevel, None, false),
-    }
+/// Whether a function in `definition` holds `node`.
+fn is_in_function_of(definition: Node, node: Node) -> bool {
+    std::iter::successors(node.parent(), Node::parent)
+        .take_while(|around| *around != definition)
+        .any(|around| FUNCTION_KINDS.contains(&around.kind()))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::canonical;
+    use crate::conflict::UNREAD_THEIRS_FIXTURE;
     use crate::search::scope::SymbolPath;
-    use crate::search::walk::WalkConfig;
+    use crate::search::walk::{ROUND, WalkConfig};
     use std::collections::{BTreeMap, HashMap};
 
     fn path(owner: Option<&str>, name: &str) -> SymbolPath {
@@ -1580,6 +1601,68 @@ mod tests {
         }
     }
 
+    /// Type arguments after the called name, and a cast of the object the code
+    /// is in, hide nothing of what the call is written through.
+    #[test]
+    fn a_call_site_names_its_owner_past_type_arguments_and_casts() {
+        let own = Some("Engine");
+        for (file, source, want) in [
+            (
+                "M.cs",
+                "class Engine {\n void Go(B b) {\n  b.Run<int>();\n  N.Run<int>();\n  Run<int>();\n  ((IFile)this).Run();\n  ((IFile)b).Run();\n }\n}\n",
+                &[Some("b"), Some("N"), None, own, None][..],
+            ),
+            (
+                "m.cpp",
+                "struct Engine {\n void go(B b) {\n  b.Run<int>();\n  N::Run<int>();\n  Run<int>();\n  ((Base*)this)->Run();\n }\n};\n",
+                &[Some("b"), Some("N"), None, own],
+            ),
+            (
+                "m.ts",
+                "class Engine {\n go(b: B) {\n  b.Run<number>();\n  Run<number>();\n  (this as Base).Run();\n  (b as Base).Run();\n }\n}\n",
+                &[Some("b"), None, own, None],
+            ),
+            (
+                "M.java",
+                "class Engine {\n void go(B b) {\n  ((Base) this).Run();\n  ((Base) b).Run();\n }\n}\n",
+                &[own, None],
+            ),
+            (
+                "m.kt",
+                "class Engine {\n fun go(b: B) {\n  b.Run<Int>()\n  Run<Int>()\n  (this as Base).Run()\n }\n}\n",
+                &[Some("b"), None, own],
+            ),
+            (
+                "m.swift",
+                "class Engine {\n func go(b: B) {\n  (self as Base).Run()\n  (b as Base).Run()\n }\n}\n",
+                &[own, None],
+            ),
+            (
+                "m.rs",
+                "impl Engine {\n fn go(&self, b: B) {\n  b.Run::<u8>();\n  N::Run::<u8>();\n  Run::<u8>();\n }\n}\n",
+                &[Some("b"), Some("N"), None],
+            ),
+        ] {
+            let found = sites(file, source, "Run", CallerMatch::named_owner);
+            let owners: Vec<Option<&str>> = found.iter().map(|(_, o)| o.as_deref()).collect();
+            assert_eq!(owners, want, "{file}");
+        }
+    }
+
+    /// Elixir's directives and definitions parse as calls. Only through a
+    /// module does one of their names call a function.
+    #[test]
+    fn an_elixir_keyword_is_no_call_site() {
+        let source =
+            "defmodule A do\n  use GenServer\n  import B\n  def go(x), do: Repo.import(x)\nend\n";
+        assert_eq!(caller_labels("a.ex", source, "use"), []);
+        assert_eq!(caller_labels("a.ex", source, "def"), []);
+        assert_eq!(
+            caller_labels("a.ex", source, "import"),
+            labels(&[(4, "A.go")])
+        );
+    }
+
     /// A call site's head is the first name it is written with, whatever
     /// separators follow it, or the called name when the call is bare. A
     /// call that an expression starts has none.
@@ -1762,39 +1845,83 @@ mod tests {
         assert_eq!(names, ["word.rs"]);
     }
 
-    /// A target is retired exactly when the walk found its limit of sites,
-    /// so a caller labels a count a lower bound only when it may be one.
-    #[test]
-    fn a_target_is_retired_when_the_walk_found_its_limit_of_sites() {
+    /// What `find_callers_batch` returns of the calls of `go` in `files` files
+    /// with two each.
+    fn walk_of_go(files: usize, limit: Option<usize>, threads: usize) -> CallerWalk<PathBuf> {
         let dir = tempfile::tempdir().unwrap();
-        std::fs::write(
-            dir.path().join("a.rs"),
-            "fn a() {\n    go();\n    go();\n}\n",
-        )
-        .unwrap();
-        let bloom = crate::index::bloom::BloomFilterCache::new();
-        let targets: HashSet<String> = std::iter::once("go".to_string()).collect();
-        let walk = |limit: Option<usize>| {
-            let limits: Option<HashMap<String, usize>> =
-                limit.map(|n| std::iter::once(("go".to_string(), n)).collect());
-            find_callers_batch(
-                &targets,
-                Walk::new(dir.path(), WalkConfig::default()),
-                &bloom,
-                limits.as_ref(),
-                |s| s.len(),
-            )
-            .unwrap()
+        for n in 0..files {
+            let file = dir.path().join(format!("{n:03}.rs"));
+            std::fs::write(file, "fn a() {\n    go();\n    go();\n}\n").unwrap();
+        }
+        let config = WalkConfig {
+            threads: std::num::NonZeroUsize::new(threads),
+            ..WalkConfig::default()
         };
+        let limits = limit.map(|limit| HashMap::from([("go".to_owned(), limit)]));
+        find_callers_batch(
+            &HashSet::from(["go".to_owned()]),
+            Walk::new(dir.path(), config),
+            &crate::index::bloom::BloomFilterCache::new(),
+            limits.as_ref(),
+            |sites| sites[0].1.path.strip_prefix(dir.path()).unwrap().to_owned(),
+        )
+        .unwrap()
+    }
 
-        let unbounded = walk(None);
-        assert_eq!(unbounded.per_file, [2]);
-        assert!(unbounded.retired.is_empty());
-        assert!(
-            walk(Some(3)).retired.is_empty(),
-            "2 sites under a limit of 3"
-        );
-        assert_eq!(walk(Some(2)).retired, targets, "2 sites reach a limit of 2");
+    /// A target is retired exactly when the walk found its limit of sites
+    /// with files left to read, so a caller labels a count a lower bound only
+    /// when it may be one.
+    #[test]
+    fn a_target_is_retired_when_the_walk_stops_looking_for_it() {
+        let retired = |files, limit| !walk_of_go(files, limit, 2).retired.is_empty();
+        assert!(!retired(ROUND + 1, None));
+        assert!(!retired(ROUND + 1, Some(2 * ROUND + 1)), "under the limit");
+        assert!(retired(ROUND + 1, Some(2 * ROUND)));
+        assert!(!retired(ROUND, Some(1)), "every file was read");
+    }
+
+    /// A walk that stops early has read the same files on every run: which
+    /// ones once hung on what each thread had come by.
+    #[test]
+    fn a_walk_that_stops_early_reads_the_same_files_on_any_threads() {
+        let read = |threads| walk_of_go(3 * ROUND, Some(2 * ROUND + 1), threads).per_file;
+        let first: Vec<PathBuf> = (0..2 * ROUND)
+            .map(|n| format!("{n:03}.rs").into())
+            .collect();
+        assert_eq!(read(1), first);
+        assert_eq!(read(6), first);
+    }
+
+    /// The side of a merge conflict that the parse left out is named with the
+    /// targets called there, also when no other line calls one.
+    #[test]
+    fn a_call_on_the_unread_side_of_a_conflict_is_named() {
+        let text = UNREAD_THEIRS_FIXTURE.replace("    shared();\n>>>", "    theirs_only();\n>>>");
+        for (target, sites) in [("shared", 1), ("theirs_only", 0)] {
+            let text = if sites == 0 {
+                &text
+            } else {
+                UNREAD_THEIRS_FIXTURE
+            };
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("a.rs");
+            std::fs::write(&path, text).unwrap();
+            let walked = find_callers_batch(
+                &HashSet::from([target.to_owned()]),
+                Walk::new(dir.path(), WalkConfig::default()),
+                &crate::index::bloom::BloomFilterCache::new(),
+                None,
+                |sites| sites.len(),
+            )
+            .unwrap();
+            assert_eq!(walked.per_file.iter().sum::<usize>(), sites, "{target}");
+            let unread = UnreadSide {
+                path,
+                lines: LineRange::new(7, 8).unwrap(),
+                name: target.to_owned(),
+            };
+            assert_eq!(walked.unread_sides, [unread]);
+        }
     }
 
     /// Each target has its own limit: a busy one is retired while the walk
@@ -1804,7 +1931,7 @@ mod tests {
     fn a_retired_target_leaves_the_walk_going_for_the_others() {
         let dir = tempfile::tempdir().unwrap();
         let busy = "fn c() {\n    busy();\n    busy();\n    busy();\n}\n";
-        for i in 0..40 {
+        for i in 0..=ROUND {
             std::fs::write(dir.path().join(format!("c{i:02}.rs")), busy).unwrap();
         }
         std::fs::write(

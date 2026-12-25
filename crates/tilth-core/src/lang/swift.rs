@@ -12,6 +12,7 @@ use crate::lang::spec::{
     TestRules,
 };
 use crate::lang::treesitter::{is_bodiless, name_fields};
+use crate::types::Lang;
 
 /// Every name; `callee_is_call` keeps the ones a call calls.
 const CALLEE_QUERY: &str = "(simple_identifier) @callee\n";
@@ -115,7 +116,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     line_comment: "//",
     strip_family: None,
     callee_filter: Some(callee_is_call),
-    is_callee_keyword: |_| false,
+    calls_into: &[Lang::C],
     call_forms: CallForms {
         members_bare: true,
         bases: &["inheritance_specifier"],

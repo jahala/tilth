@@ -8,13 +8,13 @@ use std::path::{Path, PathBuf};
 use std::{fs, io};
 
 use thiserror::Error;
-use tilth_core::TilthError;
 use tilth_core::program::scope::split_qualified;
 use tilth_core::program::shown;
+use tilth_core::{TilthError, UnreadSide};
 
 use crate::exit::Exit;
 use crate::format::{names_phrase, noun, skipped_notes, unread_definitions_note};
-use crate::types::{Skipped, UnreadSide};
+use crate::types::Skipped;
 
 /// Why a query failed. Its `Display` is what the user reads.
 #[derive(Debug, Error)]

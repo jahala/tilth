@@ -7,7 +7,7 @@ use tilth_core::program::scope::Holder;
 use tilth_core::program::{canonical, scope};
 use tilth_core::{
     BloomFilterCache, Caller, FileType, Lang, OutlineKind, Parsed, Walk, WalkConfig,
-    detect_file_type_with_content, is_test_file,
+    detect_file_type_with_content,
 };
 
 use rayon::prelude::*;
@@ -17,10 +17,11 @@ use crate::diff::matching::match_symbols;
 use crate::diff::symbols::build_diff_symbols;
 use crate::diff::warnings::BLAST_STOP_AFTER;
 use crate::format::{
-    calls_by_name_note, elsewhere_note, names_phrase, noun, rel, skipped_files_note,
+    calls_by_name_note, elsewhere_note, lower_bound, names_phrase, noun, rel, unread_calls_notes,
 };
+use crate::scope::ScopeError;
 use crate::timeout::{SpawnFailure, TimeLimit};
-use crate::types::Skip;
+use crate::types::Skipped;
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct TouchedSymbol {
@@ -74,19 +75,20 @@ pub(crate) struct BlastQuery {
     /// The edited file, canonical. Its own calls are no part of its blast
     /// radius.
     file: PathBuf,
-    /// Where callers are searched, canonical.
-    scope: PathBuf,
+    /// Where callers are searched, canonical, or why they are not.
+    scope: Result<PathBuf, ScopeError>,
 }
 
 /// The blast radius query for the edit that turned `before` into `after`,
-/// the text of `path` now, with callers searched under `scope`. `None` when
-/// the edit touched no definition (see [`touched_symbols`]), so there is
-/// nothing to walk for. The walk over `scope` is [`BlastQuery::walk`].
+/// the text of `path` now, with callers searched under `scope`, an error where
+/// there is no folder to search. `None` when the edit touched no definition
+/// (see [`touched_symbols`]), so there is nothing to walk for. The walk over
+/// `scope` is [`BlastQuery::walk`].
 pub(crate) fn blast_query(
     path: &Path,
     before: &str,
     after: &str,
-    scope: &Path,
+    scope: Result<&Path, &ScopeError>,
 ) -> Option<BlastQuery> {
     let FileType::Code(lang) = detect_file_type_with_content(path, after) else {
         return None;
@@ -112,7 +114,10 @@ pub(crate) fn blast_query(
         holders,
         before,
         file: canonical::path(path).ok()?,
-        scope: canonical::path(scope).ok()?,
+        scope: match scope {
+            Ok(scope) => Ok(canonical::path(scope).ok()?),
+            Err(error) => Err(error.clone()),
+        },
     })
 }
 
@@ -125,9 +130,17 @@ impl BlastQuery {
     /// Walks the scope for callers of the touched definitions. `None` when
     /// no other file calls them.
     fn walk(&self, bloom: &BloomFilterCache, walk: WalkConfig) -> Option<Blast> {
+        let scope = match &self.scope {
+            Ok(scope) => scope,
+            Err(error) => {
+                return Some(Blast::NotChecked {
+                    touched: self.names(),
+                    why: error.to_string(),
+                });
+            }
+        };
         let symbol_names: HashSet<String> = self.touched.iter().map(|t| t.name.clone()).collect();
         let canonical = &self.file;
-        let scope = &self.scope;
 
         // Calls from the edited file itself are not part of its blast radius.
         // The walk counts every call site toward a symbol's limit, so each
@@ -138,11 +151,14 @@ impl BlastQuery {
             .iter()
             .map(|name| (name.clone(), BLAST_STOP_AFTER))
             .collect();
+        let here = |name: &String| (name.clone(), HashSet::from([canonical.clone()]));
         let own = Sought {
             names: &symbol_names,
+            known: &HashSet::new(),
             owners_of: &HashSet::new(),
             limits: None,
-            defined_in: Some((canonical, &self.before)),
+            defined_in: &symbol_names.iter().map(here).collect(),
+            before: Some((canonical, &self.before)),
         };
         let calls_itself = |sites: Vec<(String, Lead, _)>, _| sites;
         let (in_file, _) =
@@ -168,7 +184,7 @@ impl BlastQuery {
                 }
                 let of_symbol = by_lead.entry(symbol.clone()).or_default();
                 let file = of_symbol.entry(lead).or_default();
-                if is_test_file(&m.path, scope) {
+                if m.is_of_a_test(scope) {
                     file.test_path.get_or_insert_with(|| m.path.clone());
                     file.tests += 1;
                     continue;
@@ -194,7 +210,7 @@ impl BlastQuery {
                 for (lead, calls) in by_lead {
                     if leads.lead_away(&symbol, &lead) {
                         *elsewhere.entry(symbol.clone()).or_default() += calls.count();
-                    } else {
+                    } else if !leads.is_unknown(&symbol, &lead) {
                         file.merge(calls);
                     }
                 }
@@ -203,11 +219,11 @@ impl BlastQuery {
         });
         let files: Vec<FileCallers> = files.collect();
         // The edited file was left out on purpose, not for its size.
-        let mut skipped_large = walked.skipped_large;
-        skipped_large.retain(|p| p != canonical);
+        let mut skipped = Skipped::by_calls(walked.skipped_large, walked.unread_sides);
+        skipped.too_large.retain(|path| path != canonical);
+        skipped.unread_sides.retain(|side| side.path != *canonical);
 
-        if files.iter().all(|f| f.count() == 0) && elsewhere.is_empty() && skipped_large.is_empty()
-        {
+        if files.iter().all(|f| f.count() == 0) && elsewhere.is_empty() && skipped.is_empty() {
             return None;
         }
 
@@ -216,7 +232,7 @@ impl BlastQuery {
             files,
             elsewhere,
             retired: walked.retired,
-            skipped_large,
+            skipped,
             scope: scope.clone(),
         }))
     }
@@ -248,8 +264,8 @@ pub(crate) struct Callers {
     /// sites: their counts are lower bounds. It counted every call of the
     /// others.
     retired: HashSet<String>,
-    /// Files skipped for size, which may hold callers the counts miss.
-    skipped_large: Vec<PathBuf>,
+    /// What may hold callers the counts miss.
+    skipped: Skipped,
     /// The directory paths are shown relative to.
     scope: PathBuf,
 }
@@ -305,15 +321,6 @@ pub(crate) fn blast_within(
             })
         })
         .collect()
-}
-
-/// `n` as a count, prefixed "at least" when the walk stopped early.
-fn lower_bound(n: usize, partial: bool) -> String {
-    if partial {
-        format!("at least {n}")
-    } else {
-        n.to_string()
-    }
 }
 
 /// Production callers listed per symbol before the rest are counted.
@@ -379,14 +386,14 @@ impl fmt::Display for Blast {
 }
 
 /// The lines under the heading: each definition's calls, then the test
-/// files' and the files not searched.
+/// files' and what was not read.
 fn format_callers(callers: &Callers) -> String {
     let Callers {
         touched,
         files,
         elsewhere,
         retired,
-        skipped_large,
+        skipped,
         scope,
     } = callers;
     let mut out = String::new();
@@ -426,7 +433,7 @@ fn format_callers(callers: &Callers) -> String {
             let _ = writeln!(out, "{}", calls_by_name_note(name));
         }
         if let Some(note) = elsewhere {
-            let _ = writeln!(out, "{note}");
+            let _ = writeln!(out, "> {note}");
         }
 
         let listed = files
@@ -476,8 +483,7 @@ fn format_callers(callers: &Callers) -> String {
         let _ = writeln!(out, "tests: {summary}");
     }
 
-    let names = names_phrase(touched.iter().map(String::as_str));
-    if let Some(sentence) = skipped_files_note(Skip::TooLarge, skipped_large, &names, scope) {
+    for sentence in unread_calls_notes(skipped, touched.iter().map(String::as_str), scope) {
         let _ = writeln!(out, "> {sentence}");
     }
     out
@@ -486,6 +492,7 @@ fn format_callers(callers: &Callers) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tilth_core::program::fixtures::UNREAD_THEIRS_FIXTURE;
 
     /// The blast radius of the edit that left `path` as it is on disk, from
     /// a text where each `now` read `was`, walked with no time limit.
@@ -507,7 +514,7 @@ mod tests {
             "`{now}` is not in {}",
             tilth_core::program::shown::path(path)
         );
-        blast_query(path, &before, &after, scope)?
+        blast_query(path, &before, &after, Ok(scope))?
             .walk(bloom, walk)
             .map(|blast| blast.to_string())
     }
@@ -609,27 +616,22 @@ mod tests {
         assert!(!out.contains("possibly"), "{out}");
     }
 
+    /// A write stops the walk past the bound to stay fast, so the count must
+    /// not read as exact. It is that of the first files by their paths, the
+    /// test file and 63 more.
     #[test]
     fn a_blast_that_hits_the_bound_says_its_counts_are_lower_bounds() {
-        // 40 × 3 = 120 production calls, well past the bound. A write stops
-        // the walk there to stay fast, so the count must not read as exact.
-        let out = blast_of_tree(40);
-        let line = out
-            .lines()
-            .find(|l| l.starts_with("target: "))
-            .unwrap_or_else(|| panic!("no target line in {out}"));
-        let n: usize = line
-            .strip_prefix("target: at least ")
-            .and_then(|rest| rest.strip_suffix(" callers"))
-            .unwrap_or_else(|| panic!("count not labelled a lower bound: {line}"))
-            .parse()
-            .unwrap();
-        assert!((PROD_CALLERS_LISTED..=120).contains(&n), "{out}");
-        assert!(out.contains("  ... and at least "), "{out}");
+        let out = blast_of_tree(99);
+        assert!(out.contains("target: at least 189 callers\n"), "{out}");
+        assert!(out.contains("\n  ... and at least 181 more\n"), "{out}");
+        assert!(
+            out.contains("tests: __tests__/t.rs (3), and possibly"),
+            "{out}"
+        );
     }
 
-    /// The blast radius of an edit to the signatures of `target`, called 120
-    /// times across 40 files, and `quiet`, called by `quiet_calls` in one
+    /// The blast radius of an edit to the signatures of `target`, called three
+    /// times in each of 99 files, and `quiet`, called by `quiet_calls` in one
     /// more file.
     fn blast_of_busy_and_quiet(quiet_calls: &str) -> String {
         let dir = tempfile::tempdir().unwrap();
@@ -640,7 +642,7 @@ mod tests {
         )
         .unwrap();
         let calls = "fn caller() {\n    target(1);\n    target(2);\n    target(3);\n}\n";
-        for i in 0..40 {
+        for i in 0..99 {
             std::fs::write(dir.path().join(format!("c{i:02}.rs")), calls).unwrap();
         }
         std::fs::write(dir.path().join("zz.rs"), quiet_calls).unwrap();
@@ -934,7 +936,7 @@ mod tests {
         let note = elsewhere_note(1, ["Default"]).unwrap();
         let out = blast();
         assert!(
-            out.contains(&format!("Default: 0 callers\n{note}\n")),
+            out.contains(&format!("Default: 0 callers\n> {note}\n")),
             "{out}"
         );
         assert!(!out.contains("context.go"), "{out}");
@@ -944,7 +946,77 @@ mod tests {
             "package main\n\nimport \"example.com/gin\"\n\nfunc main() { gin.Default() }\n",
         );
         let out = blast();
-        let caller = format!("Default: 1 caller\n{note}\n  app/main.go:5  main\n");
+        let caller = format!("Default: 1 caller\n> {note}\n  app/main.go:5  main\n");
         assert!(out.contains(&caller), "{out}");
+    }
+
+    /// What the blast radius of an edit to the first line of the first of
+    /// `files`, from `was` to `now`, says.
+    fn blast_of_files(files: &[(&str, &str)], was: &str, now: &str) -> String {
+        let dir = tempfile::tempdir().unwrap();
+        for (file, text) in files {
+            let path = dir.path().join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+        let scope = canonical::path(dir.path()).unwrap();
+        let bloom = tilth_core::BloomFilterCache::new();
+        let edited = dir.path().join(files[0].0);
+        blast_radius(&edited, was, now, &scope, &bloom, WalkConfig::default()).expect("a blast")
+    }
+
+    /// A walk that stops early cannot say where an import leads a call, so
+    /// it counts none of the calls of `errors.New`.
+    #[test]
+    fn a_lower_bound_counts_only_calls_that_are_no_other_packages() {
+        let own: Vec<_> = (0..99).map(|i| format!("a{i:02}.go")).collect();
+        let foreign: Vec<_> = (0..40).map(|i| format!("a{i:02}_err.go")).collect();
+        let mut files = vec![
+            ("new.go", "package gin\n\nfunc New(n int) {}\n"),
+            ("go.mod", "module example.com/gin\n"),
+        ];
+        files.extend(
+            own.iter()
+                .map(|f| (f.as_str(), "package gin\n\nfunc f() { New() }\n")),
+        );
+        let fails = "package gin\n\nimport \"errors\"\n\nfunc g() { errors.New(\"x\") }\n";
+        files.extend(foreign.iter().map(|f| (f.as_str(), fails)));
+        let out = blast_of_files(&files, "New()", "New(n int)");
+        assert!(out.contains("New: at least 88 callers\n"), "{out}");
+        assert!(!out.contains("_err.go"), "{out}");
+    }
+
+    /// Rust keeps its unit tests beside the code, so what they call counts
+    /// as tests though its file is none.
+    #[test]
+    fn a_call_in_a_test_module_is_a_test() {
+        let tested = "pub fn user() { target(1); }\n\n#[cfg(test)]\nmod tests {\n    \
+                      #[test]\n    fn t() { super::target(1); }\n}\n";
+        let files = [
+            ("lib.rs", "pub fn target(n: u32) {}\n"),
+            ("user.rs", tested),
+        ];
+        let out = blast_of_files(&files, "n: u8", "n: u32");
+        assert!(
+            out.contains("target: 1 caller\n  user.rs:1  user\n"),
+            "{out}"
+        );
+        assert!(out.contains("tests: user.rs (1)\n"), "{out}");
+    }
+
+    /// A merge conflict is parsed on one side alone.
+    #[test]
+    fn a_blast_names_the_unread_side_of_a_conflict_that_calls() {
+        let files = [
+            ("lib.rs", "pub fn shared(n: u32) {}\n"),
+            ("c.rs", UNREAD_THEIRS_FIXTURE),
+        ];
+        let out = blast_of_files(&files, "n: u8", "n: u32");
+        let note =
+            "> 1 side of a merge conflict holds a call of `shared` and was not read: c.rs:7-8\n";
+        assert!(
+            out.contains("shared: 1 caller\n") && out.contains(note),
+            "{out}"
+        );
     }
 }

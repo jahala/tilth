@@ -13,7 +13,7 @@ crates/tilth-core/src/
   lang/
     mod.rs             What a path, a name or a text says of a language: detect_file_type(), outline_language() (its grammar), is_test_file(), package_root().
     table.rs           spec(), the one dispatch from a Lang to its LangSpec.
-    spec.rs            LangSpec, one per language, and the types of its fields (grammar, what its nodes define, callee query and keywords, what the form of a call says, sibling rules, import rules, stdlib rule, name rule, what opens a line comment, test rules, outline entries and words).
+    spec.rs            LangSpec, one per language, and the types of its fields (grammar, what its nodes define, callee query and which of its captures are calls, what the form of a call says, the languages it calls into, sibling rules, import rules, stdlib rule, name rule, what opens a line comment, test rules, outline entries and words).
     definitions.rs     What a language's nodes define: Definitions, a table per language whose rows give a node kind its Thing (label, weight, outline kind and whether it holds members follow from it, the same in every language), and read(), the one answer symbol search, scope.rs and outline.rs share. All three know the same definitions: a Difference in a row is an answer that does not follow from its thing, and one that keeps a definition from a reader states a fact of the language.
     import_rules.rs    ImportRules, how a language's files name other modules and which files those are: the statement query and reader, is_external, source_in, the resolver, a file's module name, the packages around a node and their files, where a type's name can stand, re-exports, private names, and which imports leave the project (Outside). Also the data a reader gives (Import, Binding, ModDecl, Reference) and the node helpers the readers share.
     entries.rs         signature_of() and doc_comment(): what most languages' outline entries say of a node. header_end(): where a definition's header stops and its code starts, from the tree.
@@ -22,7 +22,7 @@ crates/tilth-core/src/
     detection.rs       Generated file detection (lockfiles, .min.js).
     <lang>.rs          One spec per language: all that is true of it alone, its import rules included. go/, javascript/ (shared by TypeScript and TSX), python/, rust/ and scala/ keep the rules in an imports.rs of their own. c.rs, cpp.rs and go/mod.rs also hold test fixtures, shared with the binary's tests through the `test-fixtures` feature.
   search/
-    walk.rs            The shared directory walker: Walk (scope, file, glob, WalkConfig), WalkConfig (threads, gitignore, Cancel), SKIP_DIRS, .tilthignore, glob filter. ParallelWalk::collect() returns what the visitors found in each file, in path order. A set Cancel stops every walk in the walker itself.
+    walk.rs            The shared directory walker: Walk (scope, file, glob, WalkConfig), WalkConfig (threads, gitignore, Cancel), SKIP_DIRS, .tilthignore, glob filter. ParallelWalk::collect() returns what the visitors found in each file, in path order; rounds() and read_each() read the files in that order, for a walk that may stop early. A set Cancel stops every walk in the walker itself.
     callers.rs         Structural call-site detection (tree-sitter + memchr pre-filter): find_callers_batch(), CallerMatch.
     callees.rs         The calls inside a definition, each tied to what it can mean by how it is written; a call on a value is tied by name and marked.
     callee_query.rs    Per-language tree-sitter call-expression queries, shared by callers.rs and callees.rs.
@@ -32,7 +32,7 @@ crates/tilth-core/src/
       mod.rs           File-level dependency analysis: analyze_deps() → DepsResult.
       names.rs         What the names in one file mean: whether one is a type of the target, by its language's rule for a plain, a written-out and an imported name. Exports (what the target defines) reads a file into a Reading.
       taken.rs         The names the target takes from each file it uses: those its imports bind, and those it reaches through them.
-    leads.rs           The call sites of a name, each with where the imports of its file lead it: find_callers(), Lead. Leads::lead_away() says when that is to none of the definitions looked for.
+    leads.rs           The call sites of a name, each with where the imports of its file lead it: find_callers(), Lead. Leads::lead_away() says when that is to none of the definitions looked for, and Sought which calls can mean none of them by their language and form.
     bloom_walk.rs      Shared file-prefilter for relational queries (callers/callees/deps): size gate + bloom-filter pre-check before a full parse.
   index/
     bloom.rs           Bloom filter cache for fast "file contains symbol?" pre-check. A filter answers only for the text it was built from.

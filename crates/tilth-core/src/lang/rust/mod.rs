@@ -10,6 +10,7 @@ use crate::lang::spec::{
     SiblingRules, StdlibRule, StripFamily, TestRules,
 };
 use crate::lang::treesitter::extract_impl_type;
+use crate::types::Lang;
 
 const CALLEE_QUERY: &str = concat!(
     "(call_expression function: (identifier) @callee)\n",
@@ -155,7 +156,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     line_comment: "//",
     strip_family: Some(StripFamily::Rust),
     callee_filter: Some(callee_is_call),
-    is_callee_keyword: |_| false,
+    calls_into: &[Lang::C],
     call_forms: CallForms {
         dot_follows_value: true,
         bases: &["for"],

@@ -22,7 +22,7 @@ use tilth_core::{Walk, WalkConfig};
 use crate::exit::Exit;
 
 /// Why a call's scope, or a path placed the same way, cannot be used.
-#[derive(Debug, PartialEq, Eq, Error)]
+#[derive(Clone, Debug, PartialEq, Eq, Error)]
 pub enum ScopeError {
     /// Nothing is at `--scope`.
     #[error("scope \"{}\" is not a valid directory. {hint}", shown::path(scope))]
@@ -108,7 +108,7 @@ impl ScopeError {
 
 /// What the caller of a scope that does not exist probably meant. It prints
 /// as a sentence, or as nothing.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Hint {
     /// Existing directories whose name is close to the scope's.
     Similar(Vec<PathBuf>),
@@ -443,6 +443,15 @@ pub(crate) fn default_dir(server_root: Option<&ServerRoot>) -> Result<&Path, Sco
 /// none.
 pub(crate) fn require_root(server_root: Option<&Path>) -> Result<&Path, ScopeError> {
     server_root.ok_or(ScopeError::NoServerRoot)
+}
+
+/// The package that holds `file`, unless that is too [`Wide`] to be one, as
+/// where a `package.json` lies in the home folder.
+pub(crate) fn package_of(file: &Path) -> Option<&Path> {
+    let package = tilth_core::program::lang::package_root(file)?;
+    let is_wide = canonical::path(package)
+        .is_ok_and(|package| Wide::of(&package, home().as_deref()).is_some());
+    (!is_wide).then_some(package)
 }
 
 /// Is `dir` inside a checkout: at or below a directory that holds `.git`

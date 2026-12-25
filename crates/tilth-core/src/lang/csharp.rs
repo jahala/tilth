@@ -127,7 +127,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     line_comment: "//",
     strip_family: Some(StripFamily::JavaKotlinCSharp),
     callee_filter: None,
-    is_callee_keyword: |_| false,
+    calls_into: &[],
     call_forms: CallForms {
         members_bare: true,
         extended_type: Some(extended_type),

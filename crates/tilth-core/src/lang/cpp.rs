@@ -10,6 +10,7 @@ use crate::lang::treesitter::{
     PASS_THROUGH_KINDS, declarators, declared_name, declares_function, extract_definition_name,
     first_line,
 };
+use crate::types::Lang;
 
 /// Every plain and member name; `callee_is_call` keeps the ones a call calls.
 const CALLEE_QUERY: &str = concat!("(identifier) @callee\n", "(field_identifier) @callee\n");
@@ -141,7 +142,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     line_comment: "//",
     strip_family: Some(StripFamily::CppC),
     callee_filter: Some(callee_is_call),
-    is_callee_keyword: |_| false,
+    calls_into: &[Lang::C],
     call_forms: CallForms {
         members_bare: true,
         dot_follows_value: true,
