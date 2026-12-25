@@ -590,7 +590,11 @@ fn answer(query: &str, cli: &Cli, config: &Config) -> Result<String, Failure> {
     let expand = compute_expand(cli.expand, cli.full);
 
     let flags = tilth::Flags {
-        kind: cli.kind.or(cli.callers.then_some(Kind::Callers)),
+        kind: if cli.callers {
+            Some(Kind::Callers)
+        } else {
+            cli.kind
+        },
         section: cli.section.as_deref(),
         full_cap: full.then_some(config.full_size_cap),
         expand,

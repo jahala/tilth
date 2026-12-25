@@ -361,7 +361,7 @@ fn other_reading(found: &SearchResult, query: &Query<'_>) -> Option<OtherReading
     if found.total_found > 0 {
         return None;
     }
-    as_regex(found, query).or(match query.find {
+    as_regex(found, query).or_else(|| match query.find {
         Find::Guess(Guess::Path(path) | Guess::File(path)) => Some(OtherReading::File {
             path: path.to_owned(),
             similar: suggest_similar(&query.walk.scope.join(path)),
