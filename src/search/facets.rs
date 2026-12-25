@@ -5,6 +5,8 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
+use tilth_core::is_test_file;
+
 use crate::types::{FacetKind, FacetTotals, Hit, HitKind};
 
 /// The facet a match falls in, short of the local/cross split of usages,
@@ -21,7 +23,7 @@ fn kind(m: &Hit, scope: &Path) -> Kind {
     match m.kind {
         HitKind::Impl { .. } => Kind::Implementation,
         HitKind::Definition { .. } | HitKind::Heading { .. } => Kind::Definition,
-        HitKind::Usage if is_test_match(m, scope) => Kind::Test,
+        HitKind::Usage if is_test_file(&m.path, scope) => Kind::Test,
         HitKind::Usage => Kind::Usage,
     }
 }
@@ -116,24 +118,6 @@ pub fn totals(files: &[FileFacets], primary_def: Option<&Hit>) -> FacetTotals {
     totals
 }
 
-/// Whether a match is test code: its file is a test file below `scope`, or
-/// its line holds a test marker, as an in-source test's lines do.
-fn is_test_match(m: &Hit, scope: &Path) -> bool {
-    if tilth_core::is_test_file(&m.path, scope) {
-        return true;
-    }
-    let text = &m.text;
-    text.contains("#[test]")
-        || text.contains("#[cfg(test)]")
-        || text.contains("@Test")
-        || text.contains("def test_")
-        || text.contains("it(\"")
-        || text.contains("it('")
-        || text.contains("describe(\"")
-        || text.contains("describe('")
-        || text.contains("func Test")
-}
-
 /// Check if path is in the same package as the primary definition.
 fn is_same_package(path: &Path, primary_pkg: Option<&PathBuf>) -> bool {
     let Some(pkg_root) = primary_pkg else {
@@ -151,13 +135,11 @@ mod tests {
     use std::path::MAIN_SEPARATOR_STR;
     use std::time::SystemTime;
 
-    /// A usage in `path` whose line has no test marker, so only the path
-    /// can make it a test.
-    fn usage_in(path: &Path) -> Hit {
+    fn usage(path: &Path, line: &str) -> Hit {
         Hit::new(
             path,
             1,
-            "run();",
+            line,
             true,
             1,
             SystemTime::UNIX_EPOCH,
@@ -173,13 +155,29 @@ mod tests {
         let scope = PathBuf::from_iter([MAIN_SEPARATOR_STR, "repo"]);
         for dir in ["test", "tests", "spec"] {
             let path = scope.join(dir).join("a.rs");
-            assert!(is_test_match(&usage_in(&path), &scope), "{path:?}");
+            let hit = usage(&path, "run();");
+            assert!(kind(&hit, &scope) == Kind::Test, "{path:?}");
         }
         for path in [
             scope.join("latest").join("a.rs"),
             scope.join("src").join("tests.rs"),
         ] {
-            assert!(!is_test_match(&usage_in(&path), &scope), "{path:?}");
+            let hit = usage(&path, "run();");
+            assert!(kind(&hit, &scope) == Kind::Usage, "{path:?}");
+        }
+    }
+
+    /// `emit("` ends in `it("`, which made a test of the call.
+    #[test]
+    fn no_line_makes_a_test_of_a_file_that_is_none() {
+        let scope = Path::new("repo");
+        for line in [
+            "bus.emit(\"run\");",
+            "text.split('run')",
+            "func TestRig(run Run)",
+        ] {
+            let hit = usage(&scope.join("src/a.ts"), line);
+            assert!(kind(&hit, scope) == Kind::Usage, "{line}");
         }
     }
 }
