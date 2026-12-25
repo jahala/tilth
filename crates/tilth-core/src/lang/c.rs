@@ -467,7 +467,7 @@ mod tests {
 
     #[test]
     fn an_includes_text_names_its_header_without_the_comment() {
-        for lang in [Some(Lang::C), Some(Lang::Cpp), None] {
+        for lang in [Lang::C, Lang::Cpp] {
             for statement in ["#include \"a.h\" // why", "#  include \"a.h\" /* why */"] {
                 assert_eq!(extract_import_source(statement, lang), "\"a.h\"");
             }

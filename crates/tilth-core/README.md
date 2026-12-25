@@ -34,7 +34,6 @@ breaks a `match` that names every case, and comes with a version that says so.
 | `Binding` | One name an import binds: `Source` for the module itself or the item a path ends in, `Member` for a name taken from the module (Python's `from m import a as b`), `Glob` for every public name of it. |
 | `rust_mod_declarations(&Parsed) -> Vec<ModDecl>` | Every Rust `mod name;` in a file: the modules whose code is in a file of their own. `extract_imports` gives the `use` statements. |
 | `ModDecl` | One declaration: the module's `name`, the file a `#[path]` attribute names (`path_attr`), the inline modules it sits `within`, and its `line`. |
-| `extract_import_source(&str, Option<Lang>) -> String` | The source an import statement's text names, read as one source. |
 | `is_external(&str, Lang) -> bool` | Whether an import's `source` names a module outside the project. |
 | `resolve_related_files(&Path, &Parsed) -> Vec<PathBuf>` | The local files a file's imports resolve to, with the files a Rust file's `mod` declarations name. |
 | `resolve_units(&Path, &Parsed) -> Vec<Unit>` | The same imports as units: a Go import as the package it names, any other as files. |

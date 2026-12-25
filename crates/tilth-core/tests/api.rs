@@ -9,12 +9,12 @@ use std::fs;
 use std::path::Path;
 
 use tilth_core::{
-    analyze_deps, detect_file_type, detect_file_type_with_content, extract_import_source,
-    extract_imports, find_callers_batch, is_external, is_test_file, outline_entries,
-    resolve_related_files, resolve_units, rust_mod_declarations, test_entries, Binding,
-    BloomFilterCache, Call, Caller, CallerMatch, CallerWalk, Cancel, Dependent, DepsResult,
-    FileType, Import, Lang, Link, LocalDep, ModDecl, Outline, OutlineEntry, OutlineKind, Parsed,
-    SymbolPath, TestEntry, TestKind, TilthError, Unit, Walk, WalkConfig,
+    analyze_deps, detect_file_type, detect_file_type_with_content, extract_imports,
+    find_callers_batch, is_external, is_test_file, outline_entries, resolve_related_files,
+    resolve_units, rust_mod_declarations, test_entries, Binding, BloomFilterCache, Call, Caller,
+    CallerMatch, CallerWalk, Cancel, Dependent, DepsResult, FileType, Import, Lang, Link, LocalDep,
+    ModDecl, Outline, OutlineEntry, OutlineKind, Parsed, SymbolPath, TestEntry, TestKind,
+    TilthError, Unit, Walk, WalkConfig,
 };
 
 struct Sample {
@@ -22,7 +22,6 @@ struct Sample {
     lang: Lang,
     source: &'static str,
     function: &'static str,
-    import_line: &'static str,
     import_source: &'static str,
 }
 
@@ -32,7 +31,6 @@ const SAMPLES: &[Sample] = &[
         lang: Lang::TypeScript,
         source: "import { readFileSync } from \"fs\";\n\nexport function greet(name: string): string {\n  return `hello ${name}`;\n}\n\ndescribe(\"greet\", () => {\n  it(\"greets by name\", () => {\n    expect(greet(\"tilth\")).toBe(\"hello tilth\");\n  });\n});\n",
         function: "greet",
-        import_line: "import { readFileSync } from \"fs\";",
         import_source: "fs",
     },
     Sample {
@@ -40,7 +38,6 @@ const SAMPLES: &[Sample] = &[
         lang: Lang::Python,
         source: "from os import path\n\n\ndef greet(name):\n    return f\"hello {name}\"\n\n\ndef test_greet():\n    assert greet(\"tilth\") == \"hello tilth\"\n",
         function: "greet",
-        import_line: "from os import path",
         import_source: "os",
     },
     Sample {
@@ -48,7 +45,6 @@ const SAMPLES: &[Sample] = &[
         lang: Lang::Rust,
         source: "use std::fs;\n\npub fn greet(name: &str) -> String {\n    format!(\"hello {name}\")\n}\n\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn greets() {\n        assert_eq!(super::greet(\"tilth\"), \"hello tilth\");\n    }\n}\n",
         function: "greet",
-        import_line: "use std::fs;",
         import_source: "std::fs",
     },
     Sample {
@@ -56,7 +52,6 @@ const SAMPLES: &[Sample] = &[
         lang: Lang::Go,
         source: "package greet\n\nimport \"fmt\"\n\nfunc Greet(name string) string {\n\treturn fmt.Sprintf(\"hello %s\", name)\n}\n\nfunc TestGreet(t *testing.T) {\n\tif Greet(\"tilth\") != \"hello tilth\" {\n\t\tt.Fatal(\"wrong greeting\")\n\t}\n}\n",
         function: "Greet",
-        import_line: "import \"fmt\"",
         import_source: "fmt",
     },
 ];
@@ -182,14 +177,11 @@ fn a_language_without_a_grammar_does_not_parse() {
 }
 
 #[test]
-fn an_import_statements_source_is_extracted() {
+fn a_files_imports_name_their_sources() {
     for s in SAMPLES {
-        assert_eq!(
-            extract_import_source(s.import_line, Some(s.lang)),
-            s.import_source,
-            "{}",
-            s.file
-        );
+        let imports = extract_imports(&parse(s.source, s.lang));
+        let sources: Vec<&str> = imports.iter().map(|i| i.source.as_str()).collect();
+        assert_eq!(sources, [s.import_source], "{}", s.file);
         assert!(
             is_external(s.import_source, s.lang),
             "{}: {} is external",

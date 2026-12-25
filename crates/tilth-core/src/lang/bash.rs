@@ -374,7 +374,7 @@ mod tests {
             ("source `dirname x`/a.sh", ""),
         ] {
             assert_eq!(
-                extract_import_source(statement, Some(Lang::Bash)),
+                extract_import_source(statement, Lang::Bash),
                 path,
                 "{statement}"
             );
@@ -403,28 +403,28 @@ mod tests {
     #[test]
     fn bash_extract_import_source_source_keyword() {
         let line = "source ./lib/utils.sh";
-        let result = extract_import_source(line, Some(Lang::Bash));
+        let result = extract_import_source(line, Lang::Bash);
         assert_eq!(result, "./lib/utils.sh");
     }
 
     #[test]
     fn bash_extract_import_source_dot_keyword() {
         let line = ". ./config.sh";
-        let result = extract_import_source(line, Some(Lang::Bash));
+        let result = extract_import_source(line, Lang::Bash);
         assert_eq!(result, "./config.sh");
     }
 
     #[test]
     fn bash_extract_import_source_quoted() {
         let line = r#"source "./lib/helpers.sh""#;
-        let result = extract_import_source(line, Some(Lang::Bash));
+        let result = extract_import_source(line, Lang::Bash);
         assert_eq!(result, "./lib/helpers.sh");
     }
 
     #[test]
     fn bash_extract_import_source_variable_expanded_returns_empty() {
         let line = r#"source "$DIR/lib.sh""#;
-        let result = extract_import_source(line, Some(Lang::Bash));
+        let result = extract_import_source(line, Lang::Bash);
         assert!(
             result.is_empty(),
             "variable-expanded source should return empty, got: {result:?}"
@@ -434,7 +434,7 @@ mod tests {
     #[test]
     fn bash_extract_import_source_tab_separated() {
         // `source\t./lib.sh` (tab separator) must be parsed correctly.
-        let result = extract_import_source("source\t./lib/utils.sh", Some(Lang::Bash));
+        let result = extract_import_source("source\t./lib/utils.sh", Lang::Bash);
         assert_eq!(result, "./lib/utils.sh");
     }
 }
