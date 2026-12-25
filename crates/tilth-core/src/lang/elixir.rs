@@ -5,6 +5,7 @@
 //! look like a call, which `callee_is_call` rejects.
 
 use crate::lang::definitions::{Definitions, Difference, Row, Thing};
+use crate::lang::entries::DocMarks;
 use crate::lang::import_rules::{
     Binding, Import, ImportRules, Reference, Statements, compact, join_path, last_name,
     module_by_stem, text,
@@ -282,14 +283,12 @@ fn header_end(
 
 /// The text of the `@doc` or `@typedoc` above a definition, past the
 /// attributes that say more of it, such as `@spec` and `@impl`. A `@moduledoc`
-/// is one right before it alone.
-fn doc(node: tree_sitter::Node, lines: &[&str]) -> Option<String> {
-    let nearest = node.prev_sibling()?;
-    let mut said = nearest;
+/// is of the module around it.
+fn doc(node: tree_sitter::Node, lines: &[&str], _: &DocMarks) -> Option<String> {
+    let mut said = node.prev_sibling()?;
     loop {
         match attribute_name(said, lines)? {
             "doc" | "typedoc" => break,
-            "moduledoc" if said == nearest => break,
             // An attribute that defines nothing itself.
             name if name != "moduledoc" && word(said, lines).is_empty() => {
                 said = said.prev_sibling()?;
@@ -368,7 +367,6 @@ const IMPORTS: ImportRules = ImportRules {
         read: read_directive,
     },
     is_external: |_| true,
-    source_in: directive_module,
     resolver: None,
     module_name: module_by_stem,
     around: None,
@@ -407,8 +405,7 @@ fn read_directive(node: tree_sitter::Node, src: &str, out: &mut Vec<Reference>) 
     if target.kind() != "identifier" || !DIRECTIVES.contains(&directive) {
         return;
     }
-    let mut cursor = node.walk();
-    let Some(arguments) = node.children(&mut cursor).find(|c| c.kind() == "arguments") else {
+    let Some(arguments) = arguments(node) else {
         return;
     };
     let mut args = arguments.walk();
@@ -460,19 +457,6 @@ fn read_directive(node: tree_sitter::Node, src: &str, out: &mut Vec<Reference>) 
         let bound = bindings(&source);
         Import::new(node, at, source, bound).into()
     }));
-}
-
-/// The module a directive names, without its options.
-fn directive_module(statement: &str) -> String {
-    DIRECTIVES
-        .iter()
-        .find_map(|directive| statement.strip_prefix(directive)?.strip_prefix(' '))
-        .map_or(statement, |rest| {
-            rest.split_once(',')
-                .map_or(rest, |(module, _)| module)
-                .trim()
-        })
-        .to_string()
 }
 
 #[cfg(test)]

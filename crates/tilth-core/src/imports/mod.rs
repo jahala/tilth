@@ -37,17 +37,17 @@ pub fn rust_mod_declarations(parsed: &Parsed) -> Vec<ModDecl> {
 ///
 /// Statements come from the syntax tree, so an import-shaped line inside a
 /// string or a comment is not one, and an alias or a comment is not part of a
-/// source. A JavaScript or TypeScript re-export (`export … from "m"`)
-/// imports `m` too, and so does a `require("m")` call anywhere in the
-/// file, unless the file declares a function `require` in a scope around
-/// the call. A Rust `mod m;` is no statement; see
-/// [`rust_mod_declarations`]. In C and C++ an `#include` or `#import` is an
-/// import, in Bash a `source` or `.` command, in Ruby a `require`,
-/// `require_relative`, `load` or `autoload` call, and in PHP a `use`, and an
-/// `include` or `require` anywhere in the file. A statement that does not
-/// spell its module out, such as a shell `source "$dir/lib.sh"` or a C
-/// `#include CONFIG_H`, gives none. Languages without imports tilth reads
-/// give none. Both sides of a merge conflict are read.
+/// source. A JavaScript or TypeScript re-export (`export … from "m"`) imports
+/// `m` too, and so does a `require("m")` call anywhere in the file, unless
+/// the file declares a function `require` in a scope around the call, and an
+/// `import("m")`, which a type can be read off too. A Rust `mod m;` is no
+/// statement; see [`rust_mod_declarations`]. In C and C++ an `#include` or
+/// `#import` is an import, in Bash a `source` or `.` command, in Ruby a
+/// `require`, `require_relative`, `load` or `autoload` call, and in PHP a
+/// `use`, and an `include` or `require` anywhere in the file. A statement
+/// that does not spell its module out, such as a shell `source "$dir/lib.sh"`
+/// or a C `#include CONFIG_H`, gives none. Languages without imports tilth
+/// reads give none. Both sides of a merge conflict are read.
 #[must_use]
 pub fn extract_imports(parsed: &Parsed) -> Vec<Import> {
     only_imports(references(parsed))
@@ -138,14 +138,6 @@ pub(crate) fn written_out(node: Node, content: &str, lang: Lang) -> Vec<Referenc
         read(node, content, &mut out);
     }
     out
-}
-
-/// The module an import statement of `lang` names, read from its text:
-/// `std::fs` for `use std::fs;`, `react` for `import X from "react"`,
-/// `collections` for `from collections import X`.
-#[must_use]
-pub fn extract_import_source(text: &str, lang: Lang) -> String {
-    (spec(lang).imports.source_in)(text.trim().trim_end_matches(';'))
 }
 
 /// Whether `source`, an import of `lang` read alone, names code outside the
@@ -337,6 +329,7 @@ mod tests {
         "export { a } from \"a\";",
         "export * from \"a\";",
         "export*from\"a\";",
+        "import(\"a\").then(f);",
     ];
 
     const TS_STATEMENTS: &[&str] = &[
@@ -348,7 +341,6 @@ mod tests {
     #[test]
     fn a_statement_that_opens_like_an_import_is_none() {
         for (lang, line) in [
-            (Lang::JavaScript, "import(\"a\").then(f);"),
             (Lang::JavaScript, "import.meta.url;"),
             (Lang::JavaScript, "export { a };"),
             (Lang::JavaScript, "export { fromEvent };"),
@@ -446,45 +438,44 @@ mod tests {
         }
     }
 
-    /// The form of a statement tells what it names, but for Elixir's `use`
-    /// and `import`, which only the language tells from Rust's and Python's.
     #[test]
-    fn a_statements_text_names_its_module() {
-        for (lang, statement, module) in [
-            (Lang::Rust, "use std::fs;", "std::fs"),
-            (Lang::Rust, "use std::{fs, io};", "std"),
-            (Lang::Rust, "pub use a::{b, c};", "a"),
-            (Lang::Rust, "pub(crate) use a::b;", "a::b"),
-            (Lang::Php, "use App\\Models\\User;", "App\\Models\\User"),
-            (Lang::Tsx, "import X from \"react\";", "react"),
-            (Lang::JavaScript, "import './side';", "./side"),
-            (Lang::JavaScript, "export { a } from './a';", "./a"),
-            (Lang::Java, "import java.util.List;", "java.util.List"),
-            (Lang::Python, "from a.b import c, d", "a.b"),
-            (Lang::C, "#include <stdio.h>", "<stdio.h>"),
-            (Lang::C, "#include<stdio.h>", "<stdio.h>"),
-            (Lang::Cpp, "#include \"a.hpp\"", "\"a.hpp\""),
-            (Lang::CSharp, "using System.Text;", "System.Text"),
-            (Lang::Elixir, "use Plug.Builder, init: 1", "Plug.Builder"),
-            (Lang::Php, "require __DIR__ . '/a.php';", "./a.php"),
+    fn a_statement_names_its_modules() {
+        for (lang, statement, modules) in [
+            (Lang::Rust, "use std::fs;", &["std::fs"][..]),
+            (Lang::Rust, "use std::{fs, io};", &["std::fs", "std::io"]),
+            (Lang::Rust, "pub use a::{b, c};", &["a::b", "a::c"]),
+            (Lang::Rust, "pub(crate) use a::b;", &["a::b"]),
+            (Lang::Php, "use App\\Models\\User;", &["App\\Models\\User"]),
+            (Lang::Tsx, "import X from \"react\";", &["react"]),
+            (Lang::JavaScript, "import './side';", &["./side"]),
+            (Lang::JavaScript, "export { a } from './a';", &["./a"]),
+            (Lang::Java, "import java.util.List;", &["java.util.List"]),
+            (Lang::Python, "from a.b import c, d", &["a.b"]),
+            (Lang::C, "#include <stdio.h>", &["<stdio.h>"]),
+            (Lang::C, "#include<stdio.h>", &["<stdio.h>"]),
+            (Lang::C, "#  include \"a.h\" /* why */", &["\"a.h\""]),
+            (Lang::Cpp, "#include \"a.hpp\"", &["\"a.hpp\""]),
+            (Lang::CSharp, "using System.Text;", &["System.Text"]),
+            (Lang::Elixir, "use Plug.Builder, init: 1", &["Plug.Builder"]),
+            (Lang::Php, "require __DIR__ . '/a.php';", &["./a.php"]),
             (
                 Lang::Php,
                 "include_once(dirname(__DIR__) . '/a.php');",
-                "../a.php",
+                &["../a.php"],
             ),
-            (Lang::Php, "require \"$a/b.php\";", ""),
-            (Lang::Ruby, "require 'a/b' # why", "a/b"),
-            (Lang::Ruby, "require_relative(\"a\")", "./a"),
-            (Lang::Ruby, "autoload :A, 'a' if b", "a"),
-            (Lang::Ruby, "require \"#{a}/b\"", ""),
-            (Lang::Elixir, "import A.B", "A.B"),
-            (Lang::Elixir, "require Logger", "Logger"),
+            (Lang::Php, "require \"$a/b.php\";", &[]),
+            (Lang::Ruby, "require 'a/b' # why", &["a/b"]),
+            (Lang::Ruby, "require_relative(\"a\")", &["./a"]),
+            (Lang::Ruby, "autoload :A, 'a' if b", &["a"]),
+            (Lang::Ruby, "require \"#{a}/b\"", &[]),
+            (Lang::Elixir, "import A.B", &["A.B"]),
+            (Lang::Elixir, "require Logger", &["Logger"]),
         ] {
-            assert_eq!(
-                extract_import_source(statement, lang),
-                module,
-                "{lang:?} {statement}"
-            );
+            let content = match lang {
+                Lang::Php => format!("<?php\n{statement}\n"),
+                _ => format!("{statement}\n"),
+            };
+            assert_eq!(sources(&content, lang), modules, "{lang:?} {statement}");
         }
     }
 }

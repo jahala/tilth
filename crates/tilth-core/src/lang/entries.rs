@@ -5,7 +5,8 @@
 use tree_sitter::{Node, Point};
 
 use crate::lang::treesitter::{
-    DECORATOR_KINDS, PASS_THROUGH_KINDS, WRAPPER_KINDS, elide_middle, is_comment, one_line, rows,
+    DECORATOR_KINDS, PASS_THROUGH_KINDS, WRAPPER_KINDS, elide_middle, first_line, is_comment,
+    one_line, rows,
 };
 use crate::lines::{line_of, lines_of};
 use crate::types::OutlineKind;
@@ -153,18 +154,54 @@ const DOCUMENTED_KINDS: &[&[&str]] = &[
     ],
 ];
 
+/// How a language marks its doc comments.
+pub(crate) struct DocMarks {
+    /// What opens a doc that the language's tools give the next definition,
+    /// also over a blank line. A comment without it, a banner or a note, is of
+    /// the definition only where it touches that.
+    pub(crate) next: &'static [&'static str],
+    /// What opens a doc of the module or the item around it.
+    pub(crate) around: &'static [&'static str],
+}
+
+impl DocMarks {
+    /// A language whose doc comments are written as any other.
+    pub(crate) const NONE: Self = Self {
+        next: &[],
+        around: &[],
+    };
+
+    /// A language with the `/** ... */` block of Java.
+    pub(crate) const BLOCK: Self = Self {
+        next: &["/**"],
+        around: &[],
+    };
+
+    /// A language that takes a `///` line for the same.
+    pub(crate) const BLOCK_OR_LINE: Self = Self {
+        next: &["/**", "///"],
+        around: &[],
+    };
+}
+
 /// The doc comment above `node`: the comment right before it, its decorators
 /// and what wraps it, and the comments directly above that one, line after
 /// line. Line comments (`//`, `///`, `#`) are one node per line, so a doc
 /// written in them is several comments; reading only the nearest kept a doc's
 /// last line alone. Each comment starts its own line, so one that trails the
-/// statement before `node` is no doc. The comments above the nearest touch the
-/// one below them: a blank line ends the doc. The nearest may sit a blank line
-/// above `node`, as a `/** */` block often does in JavaScript.
-pub(crate) fn doc_comment(node: Node, lines: &[&str]) -> Option<String> {
+/// statement before `node` is no doc. A blank line ends the doc, but for one
+/// below a comment with a mark of `marks.next`. Where that opens the file, it
+/// is the file's: its licence or its heading.
+pub(crate) fn doc_comment(node: Node, lines: &[&str], marks: &DocMarks) -> Option<String> {
+    let opens_with = |n: Node, marks: &[&str]| {
+        let text = first_line(n, lines);
+        // `////` and `/***` open a banner, and `/**/` is empty.
+        let mut after = marks.iter().filter_map(|mark| text.strip_prefix(mark));
+        after.any(|rest| !rest.starts_with(['/', '*']))
+    };
     let is_comment = |n: Node| {
         let kind = n.kind();
-        kind.contains("comment") || kind.contains("doc")
+        (kind.contains("comment") || kind.contains("doc")) && !opens_with(n, marks.around)
     };
     let starts_its_line = |n: Node| {
         let start = n.start_position();
@@ -186,6 +223,7 @@ pub(crate) fn doc_comment(node: Node, lines: &[&str]) -> Option<String> {
                 .filter(|around| DOCUMENTED_KINDS.iter().any(|k| k.contains(&around.kind())))?,
         };
     };
+    let touches_it = lines_of(nearest).last() + 1 >= line_of(opening);
     let mut block = vec![nearest];
     let mut top = nearest;
     while let Some(above) = top.prev_sibling() {
@@ -194,6 +232,10 @@ pub(crate) fn doc_comment(node: Node, lines: &[&str]) -> Option<String> {
         }
         block.push(above);
         top = above;
+    }
+    let opens_file = top.start_byte() == 0;
+    if !touches_it && (opens_file || !opens_with(nearest, marks.next)) {
+        return None;
     }
     let parts: Vec<String> = block
         .iter()
@@ -364,6 +406,7 @@ mod doc_comment_tests {
             ),
             ("@doc \"Doc.\"\n@callback add(atom) :: atom\n", Some("Doc.")),
             ("@typedoc \"Doc.\"\n@type t :: atom\n", Some("Doc.")),
+            ("@moduledoc \"Doc.\"\n\ndef add(a), do: a\n", None),
             (
                 "@moduledoc \"Doc.\"\n@spec add(atom) :: atom\ndef add(a), do: a\n",
                 None,
@@ -381,8 +424,7 @@ mod doc_comment_tests {
     }
 
     /// A comment that trails the statement before a definition documents
-    /// that statement. A comment on its own lines a blank line above stays
-    /// the doc, the way a `/** */` block above a function often sits.
+    /// that statement.
     #[test]
     fn a_comment_trailing_code_is_no_doc() {
         let entries = entries_of(
@@ -397,13 +439,102 @@ mod doc_comment_tests {
             first_doc("int x = 1; /* x */\nint f(void) { return 0; }\n", Lang::C),
             None
         );
-        assert_eq!(
-            first_doc(
-                "/**\n * Create an app.\n */\n\nfunction createApp() {}\n",
-                Lang::JavaScript
+    }
+
+    /// A blank line parts a comment from what follows it: a banner over a
+    /// section, a note, a line of code that is out of use. A comment that its
+    /// language's tools read as a doc goes with the next definition all the same.
+    #[test]
+    fn only_a_marked_doc_stands_a_blank_line_above() {
+        for (lang, before, definition, marked) in [
+            (Lang::Rust, "use a::b;", "fn f() {}", &["///", "/**"][..]),
+            (Lang::Go, "package p", "func f() {}", &[]),
+            (Lang::JavaScript, "go();", "function f() {}", &["/**"]),
+            (
+                Lang::TypeScript,
+                "go();",
+                "export function f() {}",
+                &["/**"],
             ),
-            Some("Create an app.".to_string())
-        );
+            (Lang::Java, "package a;", "class F {}", &["/**"]),
+            (Lang::Kotlin, "package a", "fun f() {}", &["/**"]),
+            (Lang::Scala, "package a", "object F {}", &["/**"]),
+            (Lang::Php, "<?php go();", "function f() {}", &["/**"]),
+            (Lang::CSharp, "using A;", "class F {}", &["///", "/**"]),
+            (Lang::Swift, "import A", "func f() {}", &["///", "/**"]),
+            (
+                Lang::C,
+                "#include <a.h>",
+                "int f(void) { return 0; }",
+                &["///", "/**", "//!", "/*!"],
+            ),
+            (
+                Lang::Cpp,
+                "#include <a>",
+                "template <typename T>\nstruct F {};",
+                &["///", "/**", "//!", "/*!"],
+            ),
+            (Lang::Python, "go()", "@cached\ndef f():\n    pass", &[]),
+            (Lang::Ruby, "go", "def f; end", &[]),
+            (Lang::Bash, "go", "f() { :; }", &[]),
+        ] {
+            let line = crate::lang::table::spec(lang).line_comment;
+            let mut openers = vec![line];
+            if line == "//" {
+                openers.extend(["////", "///", "//!", "/*", "/**", "/*!", "/***"]);
+            }
+            for opener in openers {
+                let close = if opener.starts_with("/*") { " */" } else { "" };
+                let doc_of_f = |blank: &str| {
+                    let source = format!("{before}\n\n{opener} Doc.{close}\n{blank}{definition}\n");
+                    let entries = entries_of(&source, lang);
+                    let f = entries
+                        .into_iter()
+                        .find(|e| e.name.eq_ignore_ascii_case("f"));
+                    f.unwrap_or_else(|| panic!("{source}")).doc
+                };
+                let is_inner = lang == Lang::Rust && opener.ends_with('!');
+                assert_eq!(doc_of_f("").is_some(), !is_inner, "{lang:?} {opener}");
+                let is_marked = marked.contains(&opener);
+                assert_eq!(doc_of_f("\n").is_some(), is_marked, "{lang:?} {opener}");
+            }
+        }
+    }
+
+    /// A licence or a heading that opens a file is the file's, however it is
+    /// marked, unless it touches a definition.
+    #[test]
+    fn a_comment_that_opens_a_file_and_stands_apart_is_the_files() {
+        for (lang, source, doc) in [
+            (Lang::Rust, "//! How a till opens.\n\nfn f() {}\n", None),
+            (
+                Lang::Rust,
+                "//! How a till opens.\n/// Doc.\nfn f() {}\n",
+                Some("Doc."),
+            ),
+            (
+                Lang::C,
+                "/* A licence. */\n\nint f(void) { return 0; }\n",
+                None,
+            ),
+            (
+                Lang::JavaScript,
+                "/* eslint-disable */\n/**\n * A licence.\n */\n\nfunction f() {}\n",
+                None,
+            ),
+            (
+                Lang::JavaScript,
+                "/** Doc. */\nfunction f() {}\n",
+                Some("Doc."),
+            ),
+            (
+                Lang::JavaScript,
+                "/** A licence. */\n\n/** Doc. */\n\nfunction f() {}\n",
+                Some("Doc."),
+            ),
+        ] {
+            assert_eq!(first_doc(source, lang).as_deref(), doc, "{source}");
+        }
     }
 }
 

@@ -22,7 +22,6 @@ pub(crate) const IMPORTS: ImportRules = ImportRules {
         read: read_require,
     },
     is_external: |source| !source.starts_with('.'),
-    source_in: |statement| required_source(statement).unwrap_or_default(),
     resolver: Some(Resolver {
         target: required_file,
         // What uses a file finds it through an autoloader, or through any
@@ -117,31 +116,6 @@ fn read_require(call: Node, src: &str, out: &mut Vec<Reference>) {
         Some(Import::new(call, name, source, vec![Binding::Glob]))
     };
     out.extend(import().map(Reference::from));
-}
-
-/// The method that `line` opens with a call of, when it loads a file, and
-/// the line from the quote that opens the name.
-fn required_literal(line: &str) -> Option<(&str, &str)> {
-    let end = line.find(|c| !super::SPEC.names.continues(c))?;
-    let (method, arguments) = line.split_at(end);
-    let place = place_of_name(method)?;
-    let arguments = arguments.trim_start();
-    let arguments = arguments.strip_prefix('(').unwrap_or(arguments);
-    let name = arguments
-        .splitn(place as usize + 1, ',')
-        .nth(place as usize)?;
-    let name = name.trim_start();
-    name.starts_with(['"', '\'']).then_some((method, name))
-}
-
-/// The source of `statement`, the text of a call that loads a file, when it
-/// spells the name out.
-fn required_source(statement: &str) -> Option<String> {
-    let (method, literal) = required_literal(statement)?;
-    let (quote, rest) = literal.split_at(1);
-    let name = rest.split(quote).next()?;
-    let is_plain = !name.contains('\\') && (quote == "'" || !name.contains("#{"));
-    is_plain.then(|| source_of(method, name))
 }
 
 /// The source of a call of `method` with `name`, which `require_relative`

@@ -4,7 +4,6 @@
 use std::path::Path;
 
 use crate::format::{self, contains_identifier};
-use tilth_core::program::imports::extract_import_source;
 use tilth_core::program::table::spec;
 use tilth_core::{
     Import, Lang, LineRange, Outline, OutlineEntry, OutlineKind, Parsed, TestEntry, TestKind,
@@ -92,9 +91,7 @@ impl<'a> Rows<'a> {
     /// Each row's text at `detail`.
     pub fn lines(&self, detail: Detail) -> impl Iterator<Item = String> + '_ {
         self.list.iter().map(move |row| match row {
-            Row::Imports(statements) => {
-                format_imports(statements, &self.outline.imports, self.outline.lang)
-            }
+            Row::Imports(statements) => format_imports(statements, &self.outline.imports),
             Row::Entry { entry, depth } => format_entry(entry, *depth, self.outline.lang, detail),
             Row::Test { test, depth } => format_test(test, *depth),
         })
@@ -194,9 +191,8 @@ const SOURCES_SHOWN: usize = 5;
 ///
 /// Each module a statement names counts once, so a Go block or a Rust group
 /// lists its members. A statement that imports nothing (Go's `import ()`,
-/// Rust's `use a::{};`) has no module in `imports` and counts once, by what
-/// its own text names.
-fn format_imports(statements: &[&OutlineEntry], imports: &[Import], lang: Lang) -> String {
+/// Rust's `use a::{};`) has no module in `imports` and shows its own text.
+fn format_imports(statements: &[&OutlineEntry], imports: &[Import]) -> String {
     let mut named: Vec<String> = Vec::new();
     for statement in statements {
         let before = named.len();
@@ -207,7 +203,7 @@ fn format_imports(statements: &[&OutlineEntry], imports: &[Import], lang: Lang) 
                 .map(|i| i.source.clone()),
         );
         if named.len() == before {
-            named.push(extract_import_source(&statement.name, lang));
+            named.push(statement.name.clone());
         }
     }
 
@@ -458,11 +454,11 @@ type UserId = String
     }
 
     #[test]
-    fn a_statement_that_imports_nothing_shows_what_its_text_names() {
+    fn a_statement_that_imports_nothing_shows_its_own_text() {
         for (lang, source, summary) in [
-            (Lang::Go, "package m\n\nimport ()\n", "imports: ()"),
-            (Lang::Rust, "use a::{};\n", "imports: a"),
-            (Lang::Elixir, "alias A.{}\n", "imports: A.{}"),
+            (Lang::Go, "package m\n\nimport ()\n", "imports: import ()"),
+            (Lang::Rust, "use a::{};\n", "imports: use a::{};"),
+            (Lang::Elixir, "alias A.{}\n", "imports: alias A.{}"),
         ] {
             let outline = outline(source, lang, 1000);
             assert!(outline.ends_with(summary), "{lang:?}: {outline}");

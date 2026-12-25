@@ -8,7 +8,7 @@ use std::path::Path;
 
 use crate::imports::extract_imports;
 use crate::lang::definitions::{Definition, Reader};
-use crate::lang::entries::doc_comment;
+use crate::lang::entries::{DocMarks, doc_comment};
 use crate::lang::import_rules::Import;
 use crate::lang::is_test_file;
 use crate::lang::table::spec;
@@ -61,7 +61,8 @@ pub fn walk_top_level<'t>(
     let mut cursor = root.walk();
 
     for child in root.children(&mut cursor) {
-        if let Some(specifiers) = export_clause_entries(child, lines) {
+        if let Some(specifiers) = export_clause_entries(child, lines, &spec(lang).entries.doc_marks)
+        {
             entries.listed.extend(specifiers);
         } else {
             push_entries(child, root, lines, lang, 0, &mut entries);
@@ -238,7 +239,7 @@ fn entry_of<'t>(
         end_line: covered.last(),
         signature: header_end.map(|end| (rules.signature)(node, end, lines)),
         children: Vec::new(),
-        doc: (rules.doc)(node, lines),
+        doc: (rules.doc)(node, lines, &rules.doc_marks),
         bodiless: false,
         local_name: None,
         implements: None,
@@ -332,6 +333,7 @@ fn node_text(node: tree_sitter::Node, lines: &[&str]) -> String {
 fn export_clause_entries<'t>(
     node: tree_sitter::Node<'t>,
     lines: &[&str],
+    marks: &DocMarks,
 ) -> Option<Vec<Declared<'t>>> {
     if node.kind() != "export_statement" || node.child_by_field_name("declaration").is_some() {
         return None;
@@ -343,7 +345,7 @@ fn export_clause_entries<'t>(
 
     let covered = lines_of(node);
     let signature = statement_on_one_line(node, lines);
-    let doc = doc_comment(node, lines);
+    let doc = doc_comment(node, lines, marks);
 
     let mut entries = Vec::new();
     let mut cursor = clause.walk();

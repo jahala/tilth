@@ -5,6 +5,7 @@ pub(crate) mod imports;
 use tree_sitter::Node;
 
 use crate::lang::definitions::{Definitions, Difference, Row, Thing};
+use crate::lang::entries::DocMarks;
 use crate::lang::spec::{
     Bases, CallForms, EntryRules, LangSpec, NameRule, OutlineWords, OwnObject, SiblingRules,
     StdlibRule, StripFamily, TestRules,
@@ -12,7 +13,6 @@ use crate::lang::spec::{
 use crate::lang::treesitter::{NodeTextMode, first_line, has_child, node_text_simple};
 use crate::types::Lang;
 
-/// Callee query shared by JavaScript, TypeScript, and TSX.
 /// The calls JavaScript, TypeScript, and TSX share, then the patterns given.
 macro_rules! callee_query {
     ($($more:literal),*) => {
@@ -26,6 +26,7 @@ macro_rules! callee_query {
     };
 }
 
+/// The calls of a language without JSX.
 pub(crate) const CALLEE_QUERY: &str = callee_query!();
 
 /// The calls of a language with JSX, where an element calls the component it
@@ -62,6 +63,7 @@ pub(crate) const WORDS: OutlineWords = OutlineWords {
 /// or in another, `req.get = req.header = function () {}`.
 const ENTRIES: EntryRules = EntryRules {
     groups: &["expression_statement", "assignment_expression"],
+    doc_marks: DocMarks::BLOCK,
     ..EntryRules::COMMON
 };
 

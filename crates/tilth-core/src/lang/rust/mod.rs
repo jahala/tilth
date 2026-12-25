@@ -6,11 +6,12 @@ mod imports;
 use tree_sitter::Node;
 
 use crate::lang::definitions::{Definitions, Difference, Row, Thing};
-use crate::lang::entries::header_end;
+use crate::lang::entries::{DocMarks, header_end};
 use crate::lang::spec::{
     Bases, CallForms, EntryRules, InSourceTests, LangSpec, ModuleAround, NameRule, OutlineWords,
     OwnObject, SiblingRules, StdlibRule, StripFamily, TestRules,
 };
+use crate::lang::treesitter::is_comment;
 use crate::types::Lang;
 
 const CALLEE_QUERY: &str = concat!(
@@ -56,47 +57,57 @@ fn callee_is_call(node: &Node, _content: &[u8]) -> bool {
     })
 }
 
-/// Whether a node of a Rust file is test code by its source: it sits in a
-/// `#[test]` or `#[<path>::test]` function, or in a `#[cfg(test)]` module or
-/// `use`.
+/// Whether a node of a Rust file is test code by its source: it, or an item
+/// around it, has an attribute that only a test build takes it with.
 fn is_test_site(node: &Node, content: &[u8]) -> bool {
-    let mut current = Some(*node);
-    while let Some(n) = current {
-        let can_be_marked = matches!(n.kind(), "function_item" | "mod_item" | "use_declaration");
-        if can_be_marked && has_test_attribute(n, content) {
-            return true;
-        }
-        current = n.parent();
-    }
-    false
+    let around = std::iter::successors(Some(*node), Node::parent);
+    let mut attributes = around.flat_map(|node| {
+        let above = std::iter::successors(node.prev_sibling(), Node::prev_sibling);
+        let above = above.take_while(|n| n.kind() == "attribute_item" || is_comment(*n));
+        // `#![cfg(test)]` at the top of a file or a module is of all of it.
+        let first = std::iter::successors(node.named_child(0), Node::next_named_sibling);
+        let within = first.take_while(|n| n.kind() == "inner_attribute_item" || is_comment(*n));
+        above.chain(within)
+    });
+    attributes.any(|attribute| marks_test(attribute, content))
 }
 
-/// The attributes above a Rust item — its preceding siblings in
-/// tree-sitter-rust — include `#[test]`, a `#[<path>::test]` such as
-/// `#[tokio::test]`, or `#[cfg(test)]`.
-fn has_test_attribute(item: Node, content: &[u8]) -> bool {
-    let mut sibling = item.prev_sibling();
-    while let Some(s) = sibling {
-        match s.kind() {
-            "attribute_item" => {
-                let text = s.utf8_text(content).unwrap_or_default();
-                let inner: String = text
-                    .trim_start_matches("#[")
-                    .trim_end_matches(']')
-                    .chars()
-                    .filter(|c| !c.is_whitespace())
-                    .collect();
-                let attr_path = inner.split('(').next().unwrap_or_default();
-                if attr_path == "test" || attr_path.ends_with("::test") || inner == "cfg(test)" {
-                    return true;
-                }
-            }
-            "line_comment" | "block_comment" => {}
-            _ => return false,
-        }
-        sibling = s.prev_sibling();
+/// Whether `item`, an attribute or a comment, is `#[test]`, a `#[<path>::test]`
+/// such as `#[tokio::test]`, or a `#[cfg(…)]` that holds for a test build alone.
+fn marks_test(item: Node, content: &[u8]) -> bool {
+    let attribute = item.named_child(0).filter(|a| a.kind() == "attribute");
+    let Some((attribute, path)) = attribute.and_then(|a| Some((a, a.named_child(0)?))) else {
+        return false;
+    };
+    let name = path.child_by_field_name("name").unwrap_or(path);
+    match name.utf8_text(content) {
+        Ok("test") => true,
+        Ok("cfg") => attribute
+            .child_by_field_name("arguments")
+            .is_some_and(|predicate| are_of_tests(predicate, content).contains(&true)),
+        _ => false,
     }
-    false
+}
+
+/// Whether each predicate in `list`, the tokens in the brackets of a `cfg`,
+/// `all`, `any` or `not`, holds for a test build alone.
+fn are_of_tests(list: Node, content: &[u8]) -> Vec<bool> {
+    let mut cursor = list.walk();
+    let tokens: Vec<Node> = list.children(&mut cursor).collect();
+    let predicates = tokens.split(|token| token.kind() == ",");
+    let predicates = predicates.map(|tokens| tokens.iter().filter(|token| token.is_named()));
+    predicates
+        .filter_map(|mut parts| {
+            let name = parts.next()?.utf8_text(content).ok()?;
+            let inner = parts.next().map(|list| are_of_tests(*list, content));
+            Some(match (name, inner) {
+                ("test", None) => true,
+                ("all", Some(inner)) => inner.contains(&true),
+                ("any", Some(inner)) => !inner.is_empty() && !inner.contains(&false),
+                _ => false,
+            })
+        })
+        .collect()
 }
 
 const TESTS: TestRules = TestRules {
@@ -169,6 +180,10 @@ const DEFINES: Definitions = Definitions::by_kind(&[
 ]);
 
 const ENTRIES: EntryRules = EntryRules {
+    doc_marks: DocMarks {
+        around: &["//!", "/*!"],
+        ..DocMarks::BLOCK_OR_LINE
+    },
     // A macro reads by its name: its rules are its code.
     header_end: |node, kind, bodies, lines| match node.kind() {
         "macro_definition" => Some(node.child_by_field_name("name")?.end_position()),
@@ -210,3 +225,58 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     tests: TESTS,
     words: OutlineWords::COMMON,
 };
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::parsed::parse;
+
+    /// A `cfg` that holds for a test build alone marks test code, on any item
+    /// and inside a module or a file for the whole of it.
+    #[test]
+    fn code_that_only_a_test_build_has_is_test_code() {
+        for (source, is_test) in [
+            ("#[test]\nfn f() { settle(); }", true),
+            ("#[tokio::test(flavor = \"x\")]\nfn f() { settle(); }", true),
+            ("#[cfg(test)]\nmod m { fn f() { settle(); } }", true),
+            (
+                "#[cfg(all(test, unix))]\nmod m { fn f() { settle(); } }",
+                true,
+            ),
+            (
+                "#[cfg(all(feature = \"a\", all(not(unix), test)))]\nuse settle;",
+                true,
+            ),
+            (
+                "#[cfg(any(all(test, unix), all(test, windows)))]\nmod m { fn f() { settle(); } }",
+                true,
+            ),
+            ("#[cfg(test)]\nimpl Till { fn f() { settle(); } }", true),
+            ("fn f() {\n    #[cfg(test)]\n    settle();\n}", true),
+            ("//! Heading.\n#![cfg(test)]\nfn f() { settle(); }", true),
+            (
+                "mod m {\n    #![cfg(test)]\n    fn f() { settle(); }\n}",
+                true,
+            ),
+            ("#[cfg(not(test))]\nmod m { fn f() { settle(); } }", false),
+            (
+                "#[cfg(any(test, feature = \"a\"))]\nmod m { fn f() { settle(); } }",
+                false,
+            ),
+            (
+                "#[cfg(all(unix, not(test)))]\nmod m { fn f() { settle(); } }",
+                false,
+            ),
+            ("#[cfg(feature = \"test\")]\nfn f() { settle(); }", false),
+            ("#[cfg_attr(test, inline)]\nfn f() { settle(); }", false),
+            ("#[cfg(test)]\nmod m {}\nfn f() { settle(); }", false),
+            ("fn f() { settle(); }", false),
+        ] {
+            let parsed = parse(source, Lang::Rust);
+            let at = source.find("settle").expect("a use");
+            let node = parsed.root().descendant_for_byte_range(at, at + 6);
+            let found = is_test_site(&node.expect("a node"), source.as_bytes());
+            assert_eq!(found, is_test, "{source}");
+        }
+    }
+}

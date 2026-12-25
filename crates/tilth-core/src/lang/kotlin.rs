@@ -3,9 +3,9 @@
 use tree_sitter::Node;
 
 use crate::lang::definitions::{Definitions, Difference, Row, Thing};
+use crate::lang::entries::DocMarks;
 use crate::lang::import_rules::{
     ImportRules, Members, Package, Statements, is_under, module_by_stem, one_package,
-    source_by_shape,
 };
 use crate::lang::java::dotted_import;
 use crate::lang::spec::{
@@ -101,6 +101,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
             "constructor_delegation_call",
             "block",
         ],
+        doc_marks: DocMarks::BLOCK,
         ..EntryRules::COMMON
     },
     imports: IMPORTS,
@@ -131,7 +132,6 @@ const IMPORTS: ImportRules = ImportRules {
         read: dotted_import,
     },
     is_external: |_| true,
-    source_in: source_by_shape,
     resolver: None,
     module_name: module_by_stem,
     around: None,

@@ -1615,6 +1615,30 @@ fn a_decorated_definition_is_found_on_its_name_line() {
     assert_definitions("S.java", java, &[("run", &[3])]);
 }
 
+/// A return type can stand on a line of its own, with the `*` or the `&` that
+/// belongs to it. The name is on the next line, which is no usage of it.
+#[test]
+fn a_c_function_is_found_on_the_line_of_its_name() {
+    let c = "static char *\nfind_name(int x) { return 0; }\n\nint\nplain_name(int x) { return 0; }\n\nstruct till *\n  *\nfar_name(void) { return 0; }\n\nconst int *\ntable[] = { 0 };\n";
+    assert_definitions(
+        "till.c",
+        c,
+        &[
+            ("find_name", &[2]),
+            ("plain_name", &[5]),
+            ("far_name", &[9]),
+            ("table", &[12]),
+        ],
+    );
+    let cpp = "const std::string&\nDesk::labelOf() const { return label; }\n";
+    assert_definitions("desk.cpp", cpp, &[("labelOf", &[2])]);
+    let dir = tempfile::tempdir().expect("tempdir");
+    std::fs::write(dir.path().join("till.c"), c).expect("write");
+    let walk = Walk::new(dir.path(), WalkConfig::default());
+    let result = search("find_name", walk, None, false).expect("search");
+    assert_eq!(result.matches.len(), 1, "{result:?}");
+}
+
 #[test]
 fn a_generator_function_is_a_definition() {
     let js = "function* generate() {\n  yield 1;\n}\n";

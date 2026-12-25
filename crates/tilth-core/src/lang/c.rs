@@ -6,10 +6,9 @@ use std::path::Path;
 use tree_sitter::{Node, Point};
 
 use crate::lang::definitions::{Definitions, Difference, Row, Thing};
-use crate::lang::entries::{header, header_end};
+use crate::lang::entries::{DocMarks, header, header_end};
 use crate::lang::import_rules::{
-    Binding, Import, ImportRules, Reference, Resolver, Statements, Target, after_include,
-    header_name, module_by_stem, source_by_shape, text,
+    Binding, Import, ImportRules, Reference, Resolver, Statements, Target, module_by_stem, text,
 };
 use crate::lang::spec::{
     CallForms, EntryRules, LangSpec, NameRule, OutlineWords, StdlibRule, StripFamily, TestRules,
@@ -81,6 +80,11 @@ const DEFINES: Definitions = Definitions::by_kind(&[
 pub(crate) const ENTRIES: EntryRules = EntryRules {
     // `struct bill { ... } bills[1];` defines a type as well as a variable.
     groups: &["declaration"],
+    // No standard sets them. These are what C's documentation tools read.
+    doc_marks: DocMarks {
+        next: &["/**", "///", "/*!", "//!"],
+        around: &[],
+    },
     header_end: macro_or_header_end,
     signature,
     ..EntryRules::COMMON
@@ -124,7 +128,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     grammar: Some(tree_sitter_c::LANGUAGE),
     callee_query: Some(CALLEE_QUERY),
     siblings: None,
-    stdlib: StdlibRule::None,
+    stdlib: StdlibRule::Paths(STANDARD_HEADERS),
     manifests: &[],
     defines: DEFINES,
     entries: ENTRIES,
@@ -142,6 +146,154 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     words: OutlineWords::COMMON,
 };
 
+/// The headers of the standard library of C, up to C23, and of C++, up to
+/// C++23, as an `#include` spells them.
+pub(crate) const STANDARD_HEADERS: &[&str] = &[
+    "<assert.h>",
+    "<complex.h>",
+    "<ctype.h>",
+    "<errno.h>",
+    "<fenv.h>",
+    "<float.h>",
+    "<inttypes.h>",
+    "<iso646.h>",
+    "<limits.h>",
+    "<locale.h>",
+    "<math.h>",
+    "<setjmp.h>",
+    "<signal.h>",
+    "<stdalign.h>",
+    "<stdarg.h>",
+    "<stdatomic.h>",
+    "<stdbit.h>",
+    "<stdbool.h>",
+    "<stdckdint.h>",
+    "<stddef.h>",
+    "<stdint.h>",
+    "<stdio.h>",
+    "<stdlib.h>",
+    "<stdnoreturn.h>",
+    "<string.h>",
+    "<tgmath.h>",
+    "<threads.h>",
+    "<time.h>",
+    "<uchar.h>",
+    "<wchar.h>",
+    "<wctype.h>",
+    "<algorithm>",
+    "<any>",
+    "<array>",
+    "<atomic>",
+    "<barrier>",
+    "<bit>",
+    "<bitset>",
+    "<cassert>",
+    "<ccomplex>",
+    "<cctype>",
+    "<cerrno>",
+    "<cfenv>",
+    "<cfloat>",
+    "<charconv>",
+    "<chrono>",
+    "<cinttypes>",
+    "<ciso646>",
+    "<climits>",
+    "<clocale>",
+    "<cmath>",
+    "<codecvt>",
+    "<compare>",
+    "<complex>",
+    "<concepts>",
+    "<condition_variable>",
+    "<coroutine>",
+    "<csetjmp>",
+    "<csignal>",
+    "<cstdalign>",
+    "<cstdarg>",
+    "<cstdbool>",
+    "<cstddef>",
+    "<cstdint>",
+    "<cstdio>",
+    "<cstdlib>",
+    "<cstring>",
+    "<ctgmath>",
+    "<ctime>",
+    "<cuchar>",
+    "<cwchar>",
+    "<cwctype>",
+    "<deque>",
+    "<exception>",
+    "<execution>",
+    "<expected>",
+    "<filesystem>",
+    "<flat_map>",
+    "<flat_set>",
+    "<format>",
+    "<forward_list>",
+    "<fstream>",
+    "<functional>",
+    "<future>",
+    "<generator>",
+    "<initializer_list>",
+    "<iomanip>",
+    "<ios>",
+    "<iosfwd>",
+    "<iostream>",
+    "<istream>",
+    "<iterator>",
+    "<latch>",
+    "<limits>",
+    "<list>",
+    "<locale>",
+    "<map>",
+    "<mdspan>",
+    "<memory>",
+    "<memory_resource>",
+    "<mutex>",
+    "<new>",
+    "<numbers>",
+    "<numeric>",
+    "<optional>",
+    "<ostream>",
+    "<print>",
+    "<queue>",
+    "<random>",
+    "<ranges>",
+    "<ratio>",
+    "<regex>",
+    "<scoped_allocator>",
+    "<semaphore>",
+    "<set>",
+    "<shared_mutex>",
+    "<source_location>",
+    "<span>",
+    "<spanstream>",
+    "<sstream>",
+    "<stack>",
+    "<stacktrace>",
+    "<stdexcept>",
+    "<stdfloat>",
+    "<stop_token>",
+    "<streambuf>",
+    "<string>",
+    "<string_view>",
+    "<strstream>",
+    "<syncstream>",
+    "<system_error>",
+    "<thread>",
+    "<tuple>",
+    "<type_traits>",
+    "<typeindex>",
+    "<typeinfo>",
+    "<unordered_map>",
+    "<unordered_set>",
+    "<utility>",
+    "<valarray>",
+    "<variant>",
+    "<vector>",
+    "<version>",
+];
+
 /// The import rules of C and C++.
 pub(crate) const IMPORTS: ImportRules = ImportRules {
     statements: Statements::Tree {
@@ -155,7 +307,6 @@ pub(crate) const IMPORTS: ImportRules = ImportRules {
         read: read_include,
     },
     is_external,
-    source_in: source_by_shape,
     resolver: Some(Resolver {
         target: included_file,
         // What uses a source file includes its header, and seldom the file
@@ -214,6 +365,33 @@ fn read_include(directive: Node, src: &str, out: &mut Vec<Reference>) {
             bindings: vec![Binding::Glob],
         }));
     }
+}
+
+/// What follows the directive when `line` opens a C `#include` or `#import`,
+/// which includes a file once. `#include_next` is neither: the header it
+/// names comes after this file in the build's search path, so it is never the
+/// one beside it.
+fn after_include(line: &str) -> Option<&str> {
+    let directive = line.strip_prefix('#')?.trim_start_matches([' ', '\t']);
+    let rest = directive
+        .strip_prefix("include")
+        .or_else(|| directive.strip_prefix("import"))?;
+    let word_goes_on = rest.starts_with(|c: char| c == '_' || c.is_alphanumeric());
+    (!word_goes_on).then_some(rest)
+}
+
+/// The header a C include names, in its quotes or angle brackets, from the
+/// text after the directive. Empty for a macro, which spells none.
+fn header_name(text: &str) -> &str {
+    let line = text.trim_start().lines().next().unwrap_or_default();
+    let close = match line.chars().next() {
+        Some('"') => '"',
+        Some('<') => '>',
+        _ => return "",
+    };
+    line[1..]
+        .find(close)
+        .map_or("", |length| &line[..length + 2])
 }
 
 /// The node that starts after `node` ends, beside it or beside the nearest
@@ -389,7 +567,7 @@ mod tests {
     use std::path::PathBuf;
 
     use super::*;
-    use crate::imports::{extract_import_source, extract_imports, reached_by_import};
+    use crate::imports::{extract_imports, reached_by_import};
     use crate::lang::detect_file_type_with_content;
     use crate::parsed::parse;
     use crate::test_imports::{related, sources, write_tree};
@@ -567,14 +745,5 @@ mod tests {
             ],
         );
         assert_eq!(related(tmp.path(), "a.c"), ["util.h", "b.h"]);
-    }
-
-    #[test]
-    fn an_includes_text_names_its_header_without_the_comment() {
-        for lang in [Lang::C, Lang::Cpp] {
-            for statement in ["#include \"a.h\" // why", "#  include \"a.h\" /* why */"] {
-                assert_eq!(extract_import_source(statement, lang), "\"a.h\"");
-            }
-        }
     }
 }

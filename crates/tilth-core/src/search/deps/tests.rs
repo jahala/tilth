@@ -71,6 +71,40 @@ fn go_import_block_names_each_module() {
     );
 }
 
+/// A module is listed however its name starts, or the list reads as complete
+/// and is not.
+#[test]
+fn an_external_module_may_start_with_any_character() {
+    for (file, content, external) in [
+        (
+            "m.py",
+            "from _pytest.config import Config\n",
+            "_pytest.config",
+        ),
+        ("m.js", "import db from \"#db\";\n", "#db"),
+        ("m.js", "import { x } from \"/lib/x.js\";\n", "/lib/x.js"),
+        ("m.rs", "use _private::Seal;\n", "_private::Seal"),
+        (
+            "m.c",
+            "#include <stdio.h>\n#include <curl/curl.h>\n",
+            "<curl/curl.h>",
+        ),
+        (
+            "m.cpp",
+            "#include <vector>\n#include <QString>\n",
+            "<QString>",
+        ),
+        ("m.sh", "source /etc/profile\n", "/etc/profile"),
+        (
+            "m.php",
+            "<?php\nrequire '/srv/app/boot.php';\n",
+            "/srv/app/boot.php",
+        ),
+    ] {
+        assert_eq!(externals_of(file, content), [external], "{content}");
+    }
+}
+
 /// `import requests, numpy` names two modules. Read as one, the source
 /// was `requests, numpy`, which is no module path, so both were dropped,
 /// and so was the aliased `yaml as y`.
@@ -1167,6 +1201,103 @@ fn a_path_dependency_is_a_member_of_the_workspace() {
     }
 }
 
+/// The file of a module called by a word of the language's own has no `r#`,
+/// which the paths to it have: in an import and in the code, for the module
+/// and for one around it, in a file or inline.
+#[test]
+fn a_module_with_a_raw_name_is_found_by_its_paths() {
+    let files = [
+        (
+            "src/lib.rs",
+            "pub mod r#type;\nmod user;\nmod r#in {\n    mod deep;\n}\n",
+        ),
+        ("src/type.rs", "pub mod r#async;\npub fn kind() {}\n"),
+        ("src/type/async.rs", "pub fn wait() {}\n"),
+        ("src/in/deep.rs", "pub fn dig() {}\n"),
+        (
+            "src/user.rs",
+            "use crate::r#type::r#async::wait;\n\nfn f() {\n    crate::r#type::kind();\n    wait();\n    crate::r#in::deep::dig();\n}\n",
+        ),
+    ];
+    for (target, line, name) in [
+        ("src/type.rs", 4, "kind"),
+        ("src/type/async.rs", 5, "wait"),
+        ("src/in/deep.rs", 6, "dig"),
+    ] {
+        assert_eq!(
+            calls_of(&files, target),
+            owned(&[("src/user.rs", line, name, Link::Imports)]),
+            "{target}"
+        );
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    for (rel, content) in files {
+        write(tmp.path(), rel, content);
+    }
+    let uses = |file| uses_of(tmp.path(), file).0;
+    let in_order = ["src/in/deep.rs", "src/type/async.rs", "src/type.rs"];
+    assert_eq!(uses("src/user.rs"), in_order);
+    let declared = ["src/in/deep.rs", "src/type.rs", "src/user.rs"];
+    assert_eq!(uses("src/lib.rs"), declared);
+}
+
+/// A package that the workspace above leaves out has its own library, and
+/// those it takes from a directory, as a member has the ones left out. It has
+/// no other library of the workspace.
+#[test]
+fn a_package_beside_a_workspace_has_the_libraries_its_manifest_names() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = canonical::path(tmp.path()).unwrap();
+    for (rel, content) in [
+        (
+            "Cargo.toml",
+            "[package]\nname = \"shop\"\n[dependencies]\nseeds = { path = \"seeds\" }\n[workspace]\nmembers = [\"till\"]\nexclude = [\"fuzz\", \"seeds\"]\n",
+        ),
+        (
+            "src/lib.rs",
+            "use fuzzlib::seed_it;\nuse seeds::sow;\nuse till::ring;\npub fn open() {}\n",
+        ),
+        ("till/Cargo.toml", "[package]\nname = \"till\"\n"),
+        ("till/src/lib.rs", "pub fn ring() {}\n"),
+        ("seeds/Cargo.toml", "[package]\nname = \"seeds\"\n"),
+        ("seeds/src/lib.rs", "pub fn sow() {}\n"),
+        (
+            "fuzz/Cargo.toml",
+            "[package]\nname = \"fuzzlib\"\n[dependencies.shop]\npath = \"..\"\n",
+        ),
+        ("fuzz/src/lib.rs", "pub fn seed_it() {}\n"),
+        (
+            "fuzz/tests/t.rs",
+            "use fuzzlib::seed_it;\nuse shop::open;\nuse till::ring;\n",
+        ),
+    ] {
+        write(&root, rel, content);
+    }
+    let owned = |items: &[&str]| items.iter().map(ToString::to_string).collect::<Vec<_>>();
+    for (file, local, external) in [
+        (
+            "fuzz/tests/t.rs",
+            &["fuzz/src/lib.rs", "src/lib.rs"],
+            "till::ring",
+        ),
+        (
+            "src/lib.rs",
+            &["seeds/src/lib.rs", "till/src/lib.rs"],
+            "fuzzlib::seed_it",
+        ),
+    ] {
+        assert_eq!(
+            uses_of(&root, file),
+            (owned(local), owned(&[external])),
+            "{file}"
+        );
+    }
+    assert_eq!(
+        links_of(&root, "fuzz/src/lib.rs"),
+        [("fuzz/tests/t.rs".to_string(), true, None)]
+    );
+}
+
 /// A crate's root is where its manifest says, not only in a `src`.
 #[test]
 fn a_file_of_a_crate_rooted_elsewhere_has_its_importers() {
@@ -2006,6 +2137,30 @@ fn uses_of(root: &Path, rel: &str) -> (Vec<String>, Vec<String>) {
     (local, result.uses_external)
 }
 
+/// A page that is loaded only when it is shown has a file that uses it.
+#[test]
+fn a_file_loaded_by_a_dynamic_import_has_a_dependent() {
+    let tmp = tempfile::tempdir().unwrap();
+    write(
+        tmp.path(),
+        "Page.tsx",
+        "export default function Page() {}\nexport const title = 1;\n",
+    );
+    write(
+        tmp.path(),
+        "App.tsx",
+        "const Page = lazy(() => import(\"./Page\"));\nexport async function name() {\n  const { title } = await import(\"./Page\");\n  return title;\n}\n",
+    );
+    assert_eq!(
+        links_of(tmp.path(), "Page.tsx"),
+        [("App.tsx".to_string(), true, None)]
+    );
+    assert_eq!(
+        units_used_by(tmp.path(), "App.tsx"),
+        [("Page.tsx".to_string(), vec!["title".to_string()])]
+    );
+}
+
 #[test]
 fn a_file_of_any_kind_has_the_files_that_import_it() {
     for (target, content, importer, import) in [
@@ -2311,6 +2466,35 @@ pub(super) fn units_used_by(root: &Path, rel: &str) -> Vec<(String, Vec<String>)
         .into_iter()
         .map(|d| (shown_unit(&d.unit, root), d.symbols))
         .collect()
+}
+
+/// A path written out where it is used needs no `use`. One that leads back to
+/// the file itself, or says who may see an item, uses no other file.
+#[test]
+fn a_path_written_out_in_the_code_leads_to_a_local_file() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = canonical::path(tmp.path()).unwrap();
+    write(&root, "src/lib.rs", "mod shop;\nmod tax;\nmod user;\n");
+    write(
+        &root,
+        "src/tax.rs",
+        "pub struct Form;\npub fn file_it() {}\n",
+    );
+    write(&root, "src/shop.rs", "pub mod till;\n");
+    write(&root, "src/shop/till.rs", "pub fn open() {}\n");
+    write(
+        &root,
+        "src/user.rs",
+        "pub(in crate::shop) struct Own;\npub fn go(_f: &crate::tax::Form) {\n    crate::tax::file_it();\n    vec![super::shop::till::open()];\n    crate::user::go_on();\n}\npub fn go_on() {}\n",
+    );
+    let names = |names: &[&str]| names.iter().map(ToString::to_string).collect::<Vec<_>>();
+    assert_eq!(
+        units_used_by(&root, "src/user.rs"),
+        [
+            ("src/shop/till.rs".to_string(), names(&["open"])),
+            ("src/tax.rs".to_string(), names(&["Form", "file_it"])),
+        ]
+    );
 }
 
 /// #314: a Go import names a package, a directory, and the reader opens

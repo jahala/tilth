@@ -7,8 +7,8 @@ use tree_sitter::Node;
 
 use crate::lang::import_rules::{
     Around, Binding, Import, ImportRules, ModDecl, Origin, Outside, Passes, ReExports, Reference,
-    Resolver, Statements, Target, compact, join_path, last_name, module_by_directory,
-    source_by_shape, spelled_exactly, text, unquote,
+    Resolver, Statements, Target, ancestors, compact, join_path, last_name, module_by_directory,
+    spelled_exactly, text, unquote,
 };
 use crate::lang::treesitter::has_child;
 use crate::lines::line_of;
@@ -27,7 +27,6 @@ pub(crate) const IMPORTS: ImportRules = ImportRules {
             || source.starts_with("self::")
             || source.starts_with("super::"))
     },
-    source_in: source_by_shape,
     resolver: Some(Resolver {
         target,
         reached_by_import: |_, _| true,
@@ -79,9 +78,20 @@ fn read(node: Node, src: &str, out: &mut Vec<Reference>) {
             return;
         }
         "crate" | "self" | "super" => {
+            // `pub(in crate::till)` uses nothing of the module.
+            if ancestors(node).any(|around| around.kind() == "visibility_modifier") {
+                return;
+            }
             let path = &src[node.start_byte()..];
-            let end = path.find(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | ':')));
-            let path = path[..end.unwrap_or(path.len())].trim_end_matches(':');
+            let goes_on = |at: usize, c: char| match c {
+                // `crate::r#type`
+                '#' => path[..at].ends_with("::r"),
+                _ => c.is_alphanumeric() || matches!(c, '_' | ':'),
+            };
+            let mut chars = path.char_indices();
+            let end = chars.find(|&(at, c)| !goes_on(at, c));
+            let end = end.map_or(path.len(), |(at, _)| at);
+            let path = path[..end].trim_end_matches(':');
             vec![Import::new(node, node, path.to_string(), Vec::new())]
         }
         _ => used_paths(node, src),
@@ -445,7 +455,7 @@ fn mod_file(file: &Path, decl: &ModDecl, manifests: &Manifests) -> Option<PathBu
             let file = base.join(path);
             file.is_file().then_some(file)
         }
-        None => try_module(&scope.join(decl.name.trim_start_matches("r#"))),
+        None => try_module(&scope.join(file_name(&decl.name))),
     }
 }
 
@@ -456,7 +466,9 @@ fn module_scope(file: &Path, within: &[String], manifests: &Manifests) -> Option
     Some(
         within
             .iter()
-            .fold(module_dir(file, manifests)?, |dir, module| dir.join(module)),
+            .fold(module_dir(file, manifests)?, |dir, module| {
+                dir.join(file_name(module))
+            }),
     )
 }
 
@@ -509,7 +521,7 @@ fn try_path<'s>(base: &Path, path: &'s str) -> Option<(PathBuf, &'s str)> {
     let ends = std::iter::once(path.len()).chain(path.rmatch_indices("::").map(|(end, _)| end));
     for end in ends {
         let (module, left) = path.split_at(end);
-        let rel: PathBuf = module.split("::").collect();
+        let rel: PathBuf = module.split("::").map(file_name).collect();
         if let Some(found) = try_module(&base.join(&rel))
             && spelled_exactly(base, &found)
         {
@@ -517,6 +529,12 @@ fn try_path<'s>(base: &Path, path: &'s str) -> Option<(PathBuf, &'s str)> {
         }
     }
     None
+}
+
+/// What the file or the directory of `module` is called: the `r#` that lets a
+/// module have a word of the language for its name is not in it.
+fn file_name(module: &str) -> &str {
+    module.trim_start_matches("r#")
 }
 
 fn try_module(base: &Path) -> Option<PathBuf> {

@@ -12,7 +12,7 @@ use tree_sitter::{Node, Point};
 use tree_sitter_language::LanguageFn;
 
 use crate::lang::definitions::Definitions;
-use crate::lang::entries::{doc_comment, header, header_end};
+use crate::lang::entries::{DocMarks, doc_comment, header, header_end};
 use crate::lang::import_rules::ImportRules;
 use crate::lang::test_calls::called_tests;
 use crate::types::{Lang, OutlineKind, TestEntry};
@@ -140,12 +140,9 @@ pub struct LangSpec {
     pub line_comment: &'static str,
     /// What stripping reads as noise besides (`strip::strip_noise`).
     pub strip_family: Option<StripFamily>,
-    /// Rust, Ruby, Elixir, C++ and Swift: reject a `@callee` capture that
-    /// `callee_query` matched too loosely, given the captured node and the
-    /// file's bytes: Rust's raw macro tokens, Ruby's local variables, Elixir's
-    /// function heads and keywords, and the C++ and Swift names that are not
-    /// the callee of a call, whose callee no fixed-depth pattern can reach.
-    /// Read through [`LangSpec::is_call`].
+    /// Whether a `@callee` that `callee_query` captured is called, given its
+    /// node and the file's bytes. For a grammar whose calls no query can tell
+    /// from its other names. Read through [`LangSpec::is_call`].
     pub(crate) callee_filter: Option<CalleeFilterFn>,
     /// The other languages whose functions its code calls by their names, as
     /// parts of one program.
@@ -167,8 +164,7 @@ impl LangSpec {
 }
 
 /// How an import source is recognised as standard-library (and thus noise that
-/// `tilth_deps` suppresses). Replaces the per-language `is_stdlib` match. Each
-/// variant encodes one language's historical rule byte-for-byte.
+/// `tilth_deps` suppresses).
 pub(crate) enum StdlibRule {
     /// Language has no stdlib suppression.
     None,
@@ -178,7 +174,7 @@ pub(crate) enum StdlibRule {
     /// Source matches if its first `'.'`-delimited segment is in `set` (Python).
     PythonSegment(&'static [&'static str]),
     /// Source matches if it is one of these paths or lies under one (Go's
-    /// `net`, Ruby's `net/http`).
+    /// `net`, Ruby's `net/http`, C's `<stdio.h>`).
     Paths(&'static [&'static str]),
 }
 
@@ -331,8 +327,10 @@ pub(crate) struct EntryRules {
     pub(crate) groups: &'static [&'static str],
     /// Whether the node of a definition is an entry.
     pub(crate) is_entry: fn(Node) -> bool,
-    /// The doc comment of a node.
-    pub(crate) doc: fn(Node, &[&str]) -> Option<String>,
+    /// How its doc comments are marked.
+    pub(crate) doc_marks: DocMarks,
+    /// The doc comment of a node, given the lines of its file and `doc_marks`.
+    pub(crate) doc: fn(Node, &[&str], &DocMarks) -> Option<String>,
     /// The kinds of the nodes that hold a definition's code where the grammar
     /// gives them no `body` field: the accessors of a property.
     pub(crate) bodies: &'static [&'static str],
@@ -348,6 +346,7 @@ impl EntryRules {
     pub(crate) const COMMON: Self = Self {
         groups: &[],
         is_entry: |_| true,
+        doc_marks: DocMarks::NONE,
         doc: doc_comment,
         bodies: &[],
         header_end,

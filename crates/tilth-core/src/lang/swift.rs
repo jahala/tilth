@@ -3,9 +3,10 @@
 use tree_sitter::Node;
 
 use crate::lang::definitions::{Definitions, Row, Thing};
+use crate::lang::entries::DocMarks;
 use crate::lang::import_rules::{
     Binding, Import, ImportRules, Members, Package, Reference, Statements, compact, last_name,
-    module_by_stem, source_by_shape,
+    module_by_stem,
 };
 use crate::lang::spec::{
     Bases, CallForms, EntryRules, LangSpec, NameRule, OutlineWords, OwnObject, SiblingRules,
@@ -109,6 +110,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
             "willset_didset_block",
             "protocol_property_requirements",
         ],
+        doc_marks: DocMarks::BLOCK_OR_LINE,
         ..EntryRules::COMMON
     },
     imports: IMPORTS,
@@ -135,7 +137,6 @@ const IMPORTS: ImportRules = ImportRules {
         read: read_import,
     },
     is_external: |_| true,
-    source_in: source_by_shape,
     resolver: None,
     module_name: module_by_stem,
     // A module's files share its names, and only the build says which they are.
