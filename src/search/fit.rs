@@ -8,8 +8,8 @@
 use std::collections::HashMap;
 
 use super::answer::{
-    Body, CallSites, CallerBody, CallerPart, Callers, Entry, Facet, Layout, LeftOut, Locations,
-    Part, Site,
+    CallSites, CallerBody, CallerPart, Callers, Entry, Facet, Layout, LeftOut, Locations, Part,
+    Site, Source,
 };
 use super::{ShownBody, print};
 
@@ -217,9 +217,9 @@ fn below(entry: &Entry<'_>) -> Vec<Below> {
             hit, range, body, ..
         } => {
             let at = |line| (hit.path.clone(), line);
-            match body {
-                Some(Body::Source { .. }) => Below::Source(at(range.first())),
-                Some(Body::Above { of }) => Below::Above(at(*of)),
+            match body.as_ref().map(|body| &body.source) {
+                Some(Source::Here(_)) => Below::Source(at(range.first())),
+                Some(Source::Above { of }) => Below::Above(at(*of)),
                 None => Below::Nothing,
             }
         }
@@ -385,11 +385,9 @@ mod tests {
     use tilth_core::{BloomFilterCache, LineRange, Walk, WalkConfig};
 
     use super::*;
-    use crate::search::answer::{Fence, FenceLine, Rows};
+    use crate::search::answer::{Body, Fence, FenceLine, Rows, Uses};
     use crate::search::callers;
-    use crate::types::{
-        Capped, FacetKind, FileMatches, Hit, HitKind, SearchResult, Skipped, UsagesAre,
-    };
+    use crate::types::{FacetKind, FileMatches, Hit, HitKind, SearchResult, Skipped, UsagesAre};
 
     /// Numbers that vary from one answer to the next, the same on every run.
     struct Dice(u64);
@@ -483,29 +481,27 @@ mod tests {
     /// usages after the definitions.
     fn entry<'a>(facts: &'a SearchResult, shapes: &[Shape], i: usize) -> Entry<'a> {
         let hit = &facts.matches[i];
-        let source = |lines: u32| Body::Source {
-            fence: Fence {
-                range: LineRange::new(1, 41).unwrap(),
-                lines: (1..=lines)
-                    .map(|n| FenceLine::Code(n, format!("    let step_{n} = {n};")))
-                    .collect(),
-            },
-            calls: Capped::default(),
-            calls_by_name_only: 0,
-            siblings: Capped::default(),
+        let fence = |lines: u32| Fence {
+            range: LineRange::new(1, 41).unwrap(),
+            lines: (1..=lines)
+                .map(|n| FenceLine::Code(n, format!("    let step_{n} = {n};")))
+                .collect(),
         };
-        let one = |body| Entry::Definition {
+        let one = |source: Option<Source>| Entry::Definition {
             hit,
             range: LineRange::new(1, 41).unwrap(),
             owner: None,
             section: None,
-            body,
+            body: source.map(|source| Body {
+                source,
+                uses: Uses::default(),
+            }),
         };
         match shapes[i] {
             Shape::Bare => one(None),
-            Shape::Source(lines) => one(Some(source(lines))),
+            Shape::Source(lines) => one(Some(Source::Here(fence(lines)))),
             // Every hit of the tests is a definition on the same lines.
-            Shape::Above(_) => one(Some(Body::Above { of: 1 })),
+            Shape::Above(_) => one(Some(Source::Above { of: 1 })),
             Shape::Group => {
                 let usages = shapes.len() + 2 * i;
                 Entry::Usages {
@@ -818,11 +814,11 @@ mod tests {
                 else {
                     continue;
                 };
-                match body {
-                    Body::Source { .. } => {
+                match body.source {
+                    Source::Here(_) => {
                         sources.insert(&hit.path);
                     }
-                    Body::Above { .. } => {
+                    Source::Above { .. } => {
                         assert!(sources.contains(&hit.path), "line {}", hit.line);
                     }
                 }
@@ -952,22 +948,21 @@ mod tests {
         each_several_fit(|_, room, fitted| {
             let mut sources = HashSet::new();
             for entry in fitted.iter().flat_map(|part| part.layout.entries()) {
-                match entry {
-                    Entry::Definition {
-                        hit,
-                        body: Some(Body::Source { .. }),
-                        ..
-                    } => {
+                let Entry::Definition {
+                    hit,
+                    body: Some(body),
+                    ..
+                } = entry
+                else {
+                    continue;
+                };
+                match body.source {
+                    Source::Here(_) => {
                         sources.insert(&hit.path);
                     }
-                    Entry::Definition {
-                        hit,
-                        body: Some(Body::Above { .. }),
-                        ..
-                    } => {
+                    Source::Above { .. } => {
                         assert!(sources.contains(&hit.path), "line {} at {room}", hit.line);
                     }
-                    _ => {}
                 }
             }
         });
@@ -1012,7 +1007,11 @@ mod tests {
                     .filter_map(|entry| match entry {
                         Entry::Definition {
                             hit,
-                            body: Some(Body::Above { .. }),
+                            body:
+                                Some(Body {
+                                    source: Source::Above { .. },
+                                    ..
+                                }),
                             ..
                         } => Some(hit.line),
                         _ => None,

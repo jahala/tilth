@@ -219,23 +219,41 @@ pub(super) struct Section {
     pub rest: Option<LineRange>,
 }
 
-/// The source under a definition.
+/// What shows under a definition.
 #[derive(Clone)]
-pub(super) enum Body {
-    Source {
-        fence: Fence,
-        /// The functions the definition calls, each with the ones it calls
-        /// in turn. Empty when it calls none that resolve.
-        calls: Capped<ResolvedCalleeNode>,
-        /// How many of the names it calls only have definitions that the
-        /// calls seldom mean.
-        calls_by_name_only: usize,
-        /// The members of the definition's parent that it refers to.
-        siblings: Capped<ResolvedSibling>,
+pub(super) struct Body {
+    pub source: Source,
+    pub uses: Uses,
+}
+
+/// Where the source of a definition is.
+#[derive(Clone)]
+pub(super) enum Source {
+    Here(Fence),
+    /// Higher up in the answer, under the definition that starts at line
+    /// `of`: it is that one's, or lies within it.
+    Above {
+        of: u32,
     },
-    /// The source of the definition that starts at line `of`, higher up in the
-    /// answer, holds the body: it is that definition's, or lies within it.
-    Above { of: u32 },
+}
+
+/// What a definition uses, for a reader who has its source.
+#[derive(Clone, Default)]
+pub(super) struct Uses {
+    /// The functions it calls, each with the ones it calls in turn. Empty
+    /// when it calls none that resolve.
+    pub calls: Capped<ResolvedCalleeNode>,
+    /// How many of the names it calls only have definitions that the calls
+    /// seldom mean.
+    pub calls_by_name_only: usize,
+    /// The members of its parent that it refers to.
+    pub siblings: Capped<ResolvedSibling>,
+}
+
+impl Uses {
+    pub(super) fn is_empty(&self) -> bool {
+        self.calls.rows.is_empty() && self.calls_by_name_only == 0 && self.siblings.rows.is_empty()
+    }
 }
 
 /// The source lines a hit shows, between the fence's opening and closing

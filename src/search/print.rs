@@ -13,7 +13,8 @@ use tilth_core::program::siblings::ResolvedSibling;
 
 use super::answer::{
     Body, CallSites, CallerBody, CallerPart, Callers, Entry, Fence, FenceLine, Impact, Layout,
-    LeftOut, Locations, OtherReading, Overview, Part, Reading, Rows, Section, Site, Uncalled,
+    LeftOut, Locations, OtherReading, Overview, Part, Reading, Rows, Section, Site, Source,
+    Uncalled,
 };
 use super::callers::called_name;
 use super::symbol::word_pattern;
@@ -281,8 +282,11 @@ fn entries(out: &mut String, entries: &[Entry<'_>], facts: &SearchResult) {
                 };
                 heading(out, &path, &ends(*range), noun, owner.as_deref());
                 let code = match body {
-                    Some(Body::Source { fence, .. }) => Some(fence),
-                    Some(Body::Above { .. }) | None => None,
+                    Some(Body {
+                        source: Source::Here(fence),
+                        ..
+                    }) => Some(fence),
+                    _ => None,
                 };
                 matched_lines(out, &[hit], code, &facts.hits);
                 if let Some(section) = section {
@@ -360,24 +364,20 @@ fn section_lines(out: &mut String, section: &Section, path: &str, hits: &RegexMa
 }
 
 /// The source under the definition on the lines of `range`, or the pointer to
-/// where it is shown above.
+/// where it is shown above, and what the definition uses.
 fn body_lines(out: &mut String, body: &Body, range: LineRange, path: &str, facts: &SearchResult) {
-    match body {
-        Body::Above { .. } => {
+    match &body.source {
+        Source::Above { .. } => {
             let _ = write!(out, "\n\n{}", shown_above(path, range));
         }
-        Body::Source {
-            fence: code,
-            calls: called,
-            calls_by_name_only,
-            siblings: members,
-        } => {
+        Source::Here(code) => {
             out.push('\n');
             fence(out, code, path, &facts.hits, None);
-            calls(out, called, *calls_by_name_only, &facts.scope);
-            siblings(out, members, path);
         }
     }
+    let uses = &body.uses;
+    calls(out, &uses.calls, uses.calls_by_name_only, &facts.scope);
+    siblings(out, &uses.siblings, path);
 }
 
 /// The pointer to the source of `range` in the file at `path`.
