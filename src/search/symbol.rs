@@ -1,4 +1,5 @@
 use std::collections::HashSet;
+use std::ops::RangeInclusive;
 use std::path::Path;
 use std::sync::Mutex;
 use std::time::SystemTime;
@@ -7,6 +8,7 @@ use super::file_metadata;
 use tilth_core::program::definitions::{Definition, Definitions, Reader, Thing};
 use tilth_core::program::lang::outline_language;
 use tilth_core::program::outline::{heading_text, parse_markdown};
+use tilth_core::program::parser;
 use tilth_core::program::scope::{
     definition_owner, names_definition, names_module, split_qualified,
 };
@@ -20,7 +22,9 @@ use tilth_core::{detect_file_type_with_content, FileType, Lang, Walk};
 
 use crate::error::{Error, QueryFault};
 use crate::search::rank;
-use crate::types::{FileMatches, Hit, HitKind, OtherOwner, SearchResult, Skip, Skipped, UsagesAre};
+use crate::types::{
+    FileMatches, Hit, HitKind, OtherOwner, SearchResult, Skip, Skipped, UnreadSide, UsagesAre,
+};
 use grep_regex::RegexMatcher;
 use grep_searcher::sinks::UTF8;
 use grep_searcher::Searcher;
@@ -120,6 +124,8 @@ fn search_capped(
     let mut skipped = walked.skipped;
     skipped.too_large.sort();
     skipped.minified.sort();
+    // Those of one file came together, in the order of the file.
+    skipped.unread_sides.sort_by(|a, b| a.path.cmp(&b.path));
     let mut other_owners = walked.other_owners;
     if definitions > 0 {
         other_owners.clear();
@@ -199,6 +205,15 @@ struct FileDefs {
     others: Vec<OtherOwner>,
     /// How many of `matches` are a type's constructor.
     constructors: usize,
+    /// The lines of each side of a merge conflict that the parse left out and
+    /// that defines the query.
+    unread_sides: Vec<RangeInclusive<u32>>,
+}
+
+impl FileDefs {
+    fn is_empty(&self) -> bool {
+        self.matches.is_empty() && self.others.is_empty() && self.unread_sides.is_empty()
+    }
 }
 
 /// Walk once and collect the definitions and usages of `query`.
@@ -241,10 +256,9 @@ fn walk_scope(
                 matches: mut file_matches,
                 others,
                 constructors,
+                unread_sides,
             } = match matches_in_file(path, wanted, usage) {
-                Scan::Matches(found) if found.matches.is_empty() && found.others.is_empty() => {
-                    return ignore::WalkState::Continue
-                }
+                Scan::Matches(found) if found.is_empty() => return ignore::WalkState::Continue,
                 Scan::Matches(found) => found,
                 Scan::Skipped(why) => {
                     let skipped = &mut found
@@ -292,6 +306,12 @@ fn walk_scope(
             found.kept.truncate(keep);
             found.per_file.push(count);
             found.other_owners.extend(others);
+            let unread_sides = unread_sides.into_iter().map(|lines| UnreadSide {
+                path: path.to_path_buf(),
+                lines,
+                defines: wanted.name.to_owned(),
+            });
+            found.skipped.unread_sides.extend(unread_sides);
 
             ignore::WalkState::Continue
         })
@@ -373,6 +393,7 @@ fn matches_in_file(path: &Path, wanted: Wanted, usage: &RegexMatcher) -> Scan {
         mut matches,
         others,
         constructors,
+        unread_sides,
     } = definitions_in(path, wanted, content, file_lines, mtime);
     let def_count = matches.len();
 
@@ -404,6 +425,7 @@ fn matches_in_file(path: &Path, wanted: Wanted, usage: &RegexMatcher) -> Scan {
         matches,
         others,
         constructors,
+        unread_sides,
     })
 }
 
@@ -468,18 +490,27 @@ fn find_defs_treesitter(
     file_lines: u32,
     mtime: SystemTime,
 ) -> FileDefs {
-    let Some(tree) = tilth_core::program::parser::tree(ts_lang, content) else {
+    let Some(tree) = parser::tree(ts_lang, content) else {
         return FileDefs::default();
     };
 
     let lines: Vec<&str> = content.lines().collect();
-    let root = tree.root_node();
-    let mut found = FileDefs::default();
+    let definitions = |tree: &tree_sitter::Tree| {
+        let mut found = FileDefs::default();
+        let root = tree.root_node();
+        walk_for_definitions(
+            root, None, wanted, path, &lines, file_lines, mtime, &mut found, lang, 0, None,
+        );
+        found
+    };
 
-    walk_for_definitions(
-        root, None, wanted, path, &lines, file_lines, mtime, &mut found, lang, 0, None,
-    );
-
+    let mut found = definitions(&tree);
+    if let Some((other, mut sides)) = parser::unread_sides(ts_lang, content, &tree) {
+        let mut unread = definitions(&other).matches;
+        unread.retain(|m| matches!(m.kind, HitKind::Definition { .. }));
+        sides.retain(|side| unread.iter().any(|m| side.contains(&m.line)));
+        found.unread_sides = sides;
+    }
     found
 }
 

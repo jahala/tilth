@@ -24,6 +24,7 @@ use tilth_core::{
 use crate::config::Config;
 use crate::error::{path_error, Error, QueryFault};
 use crate::scope::{Fallback, Scope};
+use crate::types::UnreadSide;
 
 /// One question to [`grok`], as both doors ask it.
 #[derive(Debug)]
@@ -87,6 +88,9 @@ pub(crate) struct ResolvedTarget {
     /// Count of *other* matching definitions when resolving by name.
     /// 0 means unambiguous; >0 means the formatter should warn the agent.
     pub other_def_count: usize,
+    /// The sides of merge conflicts that a parse left out and that define
+    /// what the user asked for.
+    pub unread_sides: Vec<UnreadSide>,
 }
 
 /// Parsed form of the target spec passed to grok.
@@ -168,7 +172,7 @@ fn resolve_by_name(
         } else {
             Error::NotSearched {
                 query: name.to_owned(),
-                skipped: result.skipped,
+                skipped: Box::new(result.skipped),
                 scope: walk.scope.to_path_buf(),
                 suggestion,
             }
@@ -179,14 +183,16 @@ fn resolve_by_name(
         path: top.path.clone(),
     })?;
     let def_name = top.name().unwrap_or(name).to_string();
-    enrich_from_outline(
+    let (mut target, content, parsed) = enrich_from_outline(
         top.path.clone(),
         range,
         def_name,
         name,
         other_def_count,
         config.full_size_cap,
-    )
+    )?;
+    target.unread_sides = result.skipped.unread_sides;
+    Ok((target, content, parsed))
 }
 
 fn resolve_by_path_line(
@@ -201,6 +207,9 @@ fn resolve_by_path_line(
         });
     }
     let parsed = Parsed::new(content.clone(), lang);
+    let unread = parsed
+        .as_ref()
+        .and_then(|parsed| unread_side_at(path, parsed, line));
     let entries = parsed.as_ref().map_or_else(Vec::new, outline_entries);
     // A decorator or attribute line belongs to the definition it decorates,
     // though that definition's outline entry may start below it.
@@ -208,12 +217,33 @@ fn resolve_by_path_line(
         .as_ref()
         .and_then(|parsed| decorated_definition_line(parsed, line))
         .unwrap_or(line);
-    let entry = find_entry_at_line(&entries, line).ok_or_else(|| Error::NoDefinitionAt {
-        path: path.to_path_buf(),
-        line,
-    })?;
-    let target = target_from_entry(entry, path.to_path_buf(), 0);
+    let Some(entry) = find_entry_at_line(&entries, line) else {
+        return Err(Error::NoDefinitionAt {
+            path: path.to_path_buf(),
+            line,
+            unread,
+        });
+    };
+    let mut target = target_from_entry(entry, path.to_path_buf(), 0);
+    target.unread_sides.extend(unread);
     Ok((target, content, parsed))
+}
+
+/// The side of a merge conflict that `parsed`, the text of `path`, left out
+/// and on which the definition around `line` starts.
+fn unread_side_at(path: &Path, parsed: &Parsed, line: u32) -> Option<UnreadSide> {
+    let (other, mut sides) = parsed.unread_sides()?;
+    let line = decorated_definition_line(&other, line).unwrap_or(line);
+    let entries = outline_entries(&other);
+    let entry = find_entry_at_line(&entries, line)?;
+    let at = sides
+        .iter()
+        .position(|side| side.contains(&entry.start_line))?;
+    Some(UnreadSide {
+        path: path.to_path_buf(),
+        lines: sides.swap_remove(at),
+        defines: entry.name.clone(),
+    })
 }
 
 /// Read `path` and detect its language. Errors if the file isn't a code file —
@@ -299,6 +329,7 @@ fn enrich_from_outline(
             signature: None,
             doc: None,
             other_def_count,
+            unread_sides: Vec::new(),
         },
     };
     Ok((target, content, parsed))
@@ -318,6 +349,7 @@ fn target_from_entry(
         signature: entry.signature.clone(),
         doc: entry.doc.clone(),
         other_def_count,
+        unread_sides: Vec::new(),
     }
 }
 
@@ -872,6 +904,7 @@ mod tests {
     use super::*;
     use std::fmt::Write as _;
     use std::io::Write;
+    use tilth_core::program::fixtures::UNREAD_THEIRS_FIXTURE;
     use tilth_core::WalkConfig;
 
     /// `answer`, found in `dir`, printed whole.
@@ -1214,6 +1247,78 @@ mod tests {
         }
         let error = grok_target(tmp.path(), "absent").unwrap_err();
         assert_eq!(error.to_string(), "not found: absent");
+    }
+
+    /// A definition on the side of a merge conflict that a parse leaves out
+    /// is named, with the side's lines, by its name and by its place.
+    #[test]
+    fn grok_names_the_unread_side_of_a_conflict_that_holds_the_target() {
+        let tmp = tempfile::tempdir().unwrap();
+        // The second conflict's `theirs` stands in no definition of ours.
+        let text = format!(
+            "{UNREAD_THEIRS_FIXTURE}<<<<<<< HEAD\n=======\nfn alone() {{}}\n>>>>>>> topic\n"
+        );
+        let path = write_fixture(tmp.path(), "m.rs", &text);
+        let note = |name, lines| {
+            format!(
+                "\n> 1 side of a merge conflict holds a definition of `{name}` \
+                 and was not read: m.rs:{lines}"
+            )
+        };
+        let refusal = |target| grok_target(tmp.path(), target).unwrap_err().to_string();
+        assert_eq!(
+            refusal("theirs"),
+            "not found in the files searched: theirs".to_owned() + &note("theirs", "7-8")
+        );
+        let path = shown::path(&path);
+        assert_eq!(
+            refusal("m.rs:13"),
+            format!("no definition encloses line 13 of {path}") + &note("alone", "13")
+        );
+    }
+
+    /// The target is found, and the side left out defines it too.
+    #[test]
+    fn grok_names_the_unread_side_that_defines_the_target_again() {
+        let tmp = tempfile::tempdir().unwrap();
+        let text = "<<<<<<< HEAD\nfn a(x: u8) {\n=======\nfn a(x: u16) {\n>>>>>>> topic\n    x;\n}\n\nfn b() {}\n";
+        write_fixture(tmp.path(), "m.rs", text);
+        let grok = |target: &str| {
+            let request = Request {
+                target: target.to_owned(),
+                scope: Scope::Dir(tmp.path().to_path_buf()),
+                ..fit::tests::request(1)
+            };
+            let config = Config::default();
+            grok(&request, &BloomFilterCache::new(), config.walk, &config).unwrap()
+        };
+        let note = "\n> 1 side of a merge conflict holds a definition of `a` \
+                    and was not read: m.rs:4\n";
+        for target in ["a", "m.rs:4", "m.rs:6"] {
+            let out = grok(target);
+            assert!(
+                out.starts_with(&format!("# grok: a [m.rs:2]\n{note}")),
+                "{out}"
+            );
+        }
+        for target in ["b", "m.rs:2"] {
+            let out = grok(target);
+            assert!(!out.contains("conflict"), "{out}");
+        }
+    }
+
+    /// A conflict in the file of a target it does not define adds nothing.
+    #[test]
+    fn grok_says_nothing_of_a_conflict_that_does_not_define_the_target() {
+        let tmp = tempfile::tempdir().unwrap();
+        write_fixture(tmp.path(), "m.rs", UNREAD_THEIRS_FIXTURE);
+        for (target, line) in [("shared", 1), ("ours", 4), ("m.rs:1", 1), ("m.rs:5", 4)] {
+            let found = grok_target(tmp.path(), target).unwrap();
+            assert_eq!(found.start_line, line, "{target}");
+            assert!(found.unread_sides.is_empty(), "{target}");
+        }
+        let error = grok_target(tmp.path(), "m.rs:2").unwrap_err();
+        assert!(!error.to_string().contains("conflict"), "{error}");
     }
 
     /// `path:line` on a decorator or attribute line resolves to the
@@ -1764,6 +1869,7 @@ mod tests {
             signature: None,
             doc: None,
             other_def_count: 0,
+            unread_sides: Vec::new(),
         }
     }
 

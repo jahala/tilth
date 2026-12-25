@@ -342,7 +342,7 @@ fn view(answer: &FileAnswer) -> Printed<'_> {
         Body::Ranges { blocks, anchors } => Printed::Text(ranges(head, blocks, *anchors)),
         Body::Whole(whole) => Printed::Text(full_view(head, whole)),
         Body::OverCap { cap, outline } => Printed::Outline(OutlineView {
-            head: full_skipped_head(head, *cap),
+            head: full_skipped_head(head, *cap) + &outline.unread_note(),
             outline: outline.view(),
             bytes: head.bytes,
         }),
@@ -403,10 +403,11 @@ fn whole_or_start<'a>(head: &Head, whole: &'a Whole) -> Printed<'a> {
     Printed::WholeOr(full_view(head, whole), Box::new(Printed::Text(start)))
 }
 
-/// `outlined` under the file's header.
+/// `outlined` under the file's header and the note on what it leaves out.
 fn outline_view<'a>(head: &Head, outlined: &'a Outlined) -> OutlineView<'a> {
+    let header = format::file_header(&head.path, head.bytes, head.lines, outlined.mode);
     OutlineView {
-        head: format::file_header(&head.path, head.bytes, head.lines, outlined.mode),
+        head: header + &outlined.outline.unread_note(),
         outline: outlined.outline.view(),
         bytes: head.bytes,
     }
@@ -491,6 +492,7 @@ fn signature(head: &Head, text: &str, outline: &tilth_core::Outline) -> Text<'st
     }
     body.truncate(body.trim_end().len());
     let header = format::file_header(&head.path, head.bytes, head.lines, ViewMode::Signature);
+    let header = header + &outline::unread_note(outline);
     Text::of(header, Holds::Declaration, body.into(), numbers, head.lines)
 }
 

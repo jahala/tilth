@@ -233,11 +233,7 @@ fn format_imports(statements: &[&OutlineEntry], imports: &[Import], lang: Lang) 
 
 /// The lines `start` to `end` as an outline names them.
 fn format_range(start: u32, end: u32) -> String {
-    if start == end {
-        format!("[{start}]")
-    } else {
-        format!("[{start}-{end}]")
-    }
+    format!("[{}]", format::span(&(start..=end)))
 }
 
 /// Format a suite or a case as the call that names it.

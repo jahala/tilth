@@ -17,12 +17,28 @@ pub struct Conflict {
     pub theirs: Range,
 }
 
+/// One side of each conflict of a text.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Side {
+    Ours,
+    Theirs,
+}
+
 /// The sides of each conflict that a parse reads.
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum Sides {
     Both,
-    Ours,
-    Theirs,
+    One(Side),
+}
+
+impl Conflict {
+    /// The lines of `side`.
+    pub(crate) fn side(&self, side: Side) -> Range {
+        match side {
+            Side::Ours => self.ours,
+            Side::Theirs => self.theirs,
+        }
+    }
 }
 
 enum Marker {
@@ -147,11 +163,9 @@ pub(crate) fn code_ranges(conflicts: &[Conflict], sides: Sides) -> Vec<Range> {
             end_point: conflict.whole.start_point,
             ..rest
         });
-        if matches!(sides, Sides::Both | Sides::Ours) {
-            ranges.push(conflict.ours);
-        }
-        if matches!(sides, Sides::Both | Sides::Theirs) {
-            ranges.push(conflict.theirs);
+        match sides {
+            Sides::Both => ranges.extend([conflict.ours, conflict.theirs]),
+            Sides::One(side) => ranges.push(conflict.side(side)),
         }
         rest.start_byte = conflict.whole.end_byte;
         rest.start_point = conflict.whole.end_point;
@@ -160,11 +174,44 @@ pub(crate) fn code_ranges(conflicts: &[Conflict], sides: Sides) -> Vec<Range> {
     ranges
 }
 
+/// The side of its `conflicts` that a parse of a text left out, by the
+/// ranges it `read`. `None` where it read both, or the text as written.
+pub(crate) fn left_out(conflicts: &[Conflict], read: &[Range]) -> Option<Side> {
+    let conflict = conflicts.first()?;
+    match (
+        read.contains(&conflict.ours),
+        read.contains(&conflict.theirs),
+    ) {
+        (true, false) => Some(Side::Theirs),
+        (false, true) => Some(Side::Ours),
+        _ => None,
+    }
+}
+
+/// Two functions added at one place, which share the brace after the
+/// conflict: a parse reads ours and leaves out lines 7 to 8, which define
+/// `theirs`.
+#[cfg(any(test, feature = "test-fixtures"))]
+pub const UNREAD_THEIRS_FIXTURE: &str = "\
+fn shared() {}
+
+<<<<<<< HEAD
+fn ours() {
+    shared();
+=======
+fn theirs() {
+    shared();
+>>>>>>> topic
+}
+";
+
 #[cfg(test)]
 mod tests {
-    use super::find;
+    use std::path::Path;
+
+    use super::{find, UNREAD_THEIRS_FIXTURE};
     use crate::lang::outline_language;
-    use crate::outline::{heading_level, outline_entries, parse_markdown};
+    use crate::outline::{heading_level, outline_entries, parse_markdown, Outline};
     use crate::parsed::{parse, Parsed};
     use crate::types::{Lang, OutlineEntry};
 
@@ -333,6 +380,33 @@ def three():
             "package p\n\nfunc a() {\n<<<<<<< HEAD\n\tif x {\n=======\n\tf()\n>>>>>>> topic\n}\n\nfunc b() {}\n",
             &[("a", 3, 9), ("b", 11, 11)],
         );
+    }
+
+    /// An outline names the side the parse left out, ours or theirs, where it
+    /// holds a definition, or in a test file a case.
+    #[test]
+    fn an_outline_names_the_sides_left_out_that_hold_more() {
+        let read_as_theirs = "package p\n\nfunc a() {\n<<<<<<< HEAD\n}\n\nfunc c() {\n\tif x {\n\
+                              =======\n\tf()\n>>>>>>> topic\n}\n";
+        let cases = "<<<<<<< HEAD\nit('a', () => {\n  f();\n=======\nit('b', () => {\n  g();\n\
+                     >>>>>>> topic\n});\n";
+        let import = "<<<<<<< HEAD\n=======\nuse std::fmt;\n>>>>>>> topic\n";
+        for (name, lang, text, side) in [
+            ("a.rs", Lang::Rust, UNREAD_THEIRS_FIXTURE, Some(7..=8)),
+            ("a.go", Lang::Go, read_as_theirs, Some(5..=8)),
+            ("a.test.js", Lang::JavaScript, cases, Some(5..=6)),
+            ("a.js", Lang::JavaScript, cases, None),
+            ("a.rs", Lang::Rust, RUST, None),
+            (
+                "a.rs",
+                Lang::Rust,
+                &format!("{UNREAD_THEIRS_FIXTURE}{import}"),
+                Some(7..=8),
+            ),
+        ] {
+            let outline = Outline::of(&parse(text, lang), Path::new(name));
+            assert_eq!(outline.unread_sides, Vec::from_iter(side), "{name}\n{text}");
+        }
     }
 
     /// The string ends on the last marker's line, so a parse without the
