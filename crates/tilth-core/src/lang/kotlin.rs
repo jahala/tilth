@@ -9,7 +9,7 @@ use crate::lang::import_rules::{
 };
 use crate::lang::java::dotted_import;
 use crate::lang::spec::{
-    EntryRules, LangSpec, NameRule, OutlineWords, StdlibRule, StripFamily, TestRules,
+    CallForms, EntryRules, LangSpec, NameRule, OutlineWords, StdlibRule, StripFamily, TestRules,
 };
 use crate::lang::treesitter::{extract_definition_name, has_child, is_bodiless};
 
@@ -66,6 +66,12 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     strip_family: Some(StripFamily::JavaKotlinCSharp),
     callee_filter: None,
     is_callee_keyword: |_| false,
+    call_forms: CallForms {
+        members_bare: true,
+        extended_type: Some(extended_type),
+        bases: &["delegation_specifiers"],
+        ..CallForms::PLAIN
+    },
     tests: TestRules::BY_SOURCE_SET,
     words: OutlineWords {
         function: "fun",
@@ -108,6 +114,14 @@ fn is_in_two_source_sets(definition: Node, _: &str) -> bool {
         let mut kinds = modifiers.named_children(&mut cursor);
         kinds.any(|modifier| modifier.kind() == "platform_modifier")
     })
+}
+
+/// `Path` of `fun Path.open()`.
+fn extended_type<'t>(definition: Node, text: &'t str) -> Option<&'t str> {
+    let name = definition.child_by_field_name("name")?;
+    let dot = name.prev_sibling().filter(|dot| dot.kind() == ".")?;
+    let receiver = dot.prev_sibling()?;
+    text[receiver.byte_range()].split(['<', '?']).next()
 }
 
 /// The grammar has one kind of name, and an `object` is a value too, so every

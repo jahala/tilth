@@ -8,7 +8,8 @@ use crate::lang::import_rules::{
     Package, Reference, Statements,
 };
 use crate::lang::spec::{
-    EntryRules, LangSpec, NameRule, OutlineWords, OwnObject, SiblingRules, StdlibRule, TestRules,
+    CallForms, EntryRules, LangSpec, NameRule, OutlineWords, OwnObject, SiblingRules, StdlibRule,
+    TestRules,
 };
 use crate::lang::treesitter::is_bodiless;
 
@@ -95,6 +96,11 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     strip_family: None,
     callee_filter: Some(callee_is_call),
     is_callee_keyword: |_| false,
+    call_forms: CallForms {
+        members_bare: true,
+        bases: &["inheritance_specifier"],
+        ..CallForms::PLAIN
+    },
     tests: TestRules::BY_TARGET,
     words: OutlineWords {
         interface: "protocol",

@@ -11,7 +11,7 @@ use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
-use tilth_core::program::callees::{extract_callee_names, resolve_callees, ResolvedCallee};
+use tilth_core::program::callees::{resolve_callees, ResolvedCallee};
 use tilth_core::program::lang::outline_language;
 use tilth_core::program::scope::decorated_definition_line;
 use tilth_core::program::spec::OutlineWords;
@@ -542,6 +542,9 @@ pub(crate) struct Answer {
     pub body: Body,
     pub callees_internal: Vec<ResolvedCallee>,
     pub callees_external: Vec<String>,
+    /// How many of the called names only have definitions that the calls
+    /// seldom mean.
+    pub callees_by_name_only: usize,
     /// Imported code files over the size limit that hold an extern
     /// callee's name. Callee resolution does not parse them, so an extern
     /// callee may be defined there.
@@ -636,6 +639,7 @@ fn gather(
         body,
         callees_internal: callees.internal,
         callees_external: callees.external,
+        callees_by_name_only: callees.by_name_only,
         callees_maybe_in: callees.maybe_in,
         total_callees_internal,
         total_callees_external,
@@ -666,6 +670,8 @@ struct Callees {
     internal: Vec<ResolvedCallee>,
     /// The names that resolved to no definition.
     external: Vec<String>,
+    /// See [`Answer::callees_by_name_only`].
+    by_name_only: usize,
     /// See [`Answer::callees_maybe_in`].
     maybe_in: Vec<PathBuf>,
 }
@@ -677,19 +683,15 @@ fn callees_of(
     parsed: &Parsed,
     bloom: &BloomFilterCache,
 ) -> Callees {
-    let names = extract_callee_names(parsed, Some((target.start_line, target.end_line)));
-    let mut internal = resolve_callees(&names, &target.path, parsed, bloom);
-    let resolved: HashSet<&str> = internal.iter().map(|c| c.name.as_str()).collect();
-    let external: Vec<String> = names
-        .iter()
-        .filter(|name| !resolved.contains(name.as_str()))
-        .cloned()
-        .collect();
+    let lines = (target.start_line, target.end_line);
+    let found = resolve_callees(&target.path, parsed, lines, bloom);
+    let mut internal = found.resolved;
     internal.retain(|callee| !is_self_definition(callee, canonical_target, target));
     Callees {
         internal,
-        maybe_in: oversized_imports_holding(&target.path, parsed, &external),
-        external,
+        maybe_in: oversized_imports_holding(&target.path, parsed, &found.unresolved),
+        external: found.unresolved,
+        by_name_only: found.by_name_only,
     }
 }
 
@@ -707,7 +709,8 @@ fn delegate_body(
     };
     // Lines count from 1; 0 stands for a target that has none.
     let lines = target.end_line.saturating_sub(target.start_line) as usize + 1;
-    if target.start_line == 0 || lines > WRAPPER_MAX_BODY_LINES || !callees.external.is_empty() {
+    let has_others = !callees.external.is_empty() || callees.by_name_only > 0;
+    if target.start_line == 0 || lines > WRAPPER_MAX_BODY_LINES || has_others {
         return None;
     }
     let content = read_delegate_content(
@@ -3025,6 +3028,38 @@ impl OutlineCache {
             ("pkg/app.py", "def run():\n    target()\n"),
             ("tests/helpers.py", "def helper():\n    target()\n"),
         ]);
+    }
+
+    /// A callee that only its name ties to the call says so, and one whose
+    /// name two types share is counted, not guessed.
+    #[test]
+    fn a_callee_found_by_name_says_so() {
+        let tmp = tempfile::tempdir().unwrap();
+        write_fixture(
+            tmp.path(),
+            "till.rs",
+            "struct Till;\nimpl Till {\n    fn ring(&self) {}\n    fn close(&self) {}\n}\nstruct Shop;\nimpl Shop {\n    fn close(&self) {}\n}\nfn pay() {}\nfn target(a: Till) {\n    pay();\n    a.ring();\n    a.close();\n    a.len();\n}\n",
+        );
+        let result = gather(
+            "target",
+            Walk::new(tmp.path(), WalkConfig::default()),
+            &BloomFilterCache::default(),
+            GrokCaps::default(),
+            &Config::default(),
+        )
+        .unwrap();
+        let rendered = whole(&result, tmp.path());
+        assert!(
+            rendered.contains(
+                "## callees (2 internal, 1 extern)\n  \
+                 till.rs\n    \
+                 ring                 [3-3]   fn ring(&self) (by name)\n    \
+                 pay                  [10-10]   fn pay()\n\
+                 len                  extern\n\
+                 ... and 1 more by name only\n"
+            ),
+            "{rendered}"
+        );
     }
 
     /// Every unresolved callee whose name a big imported file held was

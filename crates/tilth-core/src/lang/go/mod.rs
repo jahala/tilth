@@ -9,8 +9,8 @@ use tree_sitter::Node;
 use crate::lang::definitions::{Definitions, Row, Thing};
 use crate::lang::entries::doc_comment;
 use crate::lang::spec::{
-    EntryRules, LangSpec, NameRule, OutlineWords, OwnObject, SiblingRules, StdlibRule, StripFamily,
-    TestRules,
+    CallForms, EntryRules, LangSpec, NameRule, OutlineWords, OwnObject, SiblingRules, StdlibRule,
+    StripFamily, TestRules,
 };
 use crate::lang::treesitter::{compiled_query, first_line, has_child, is_bodiless};
 
@@ -187,6 +187,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     strip_family: Some(StripFamily::Go),
     callee_filter: None,
     is_callee_keyword: |_| false,
+    call_forms: CallForms::PLAIN,
     tests: TESTS,
     words: OutlineWords::COMMON,
 };

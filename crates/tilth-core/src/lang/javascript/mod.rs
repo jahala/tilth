@@ -6,8 +6,8 @@ use tree_sitter::Node;
 
 use crate::lang::definitions::{Definitions, Difference, Row, Thing};
 use crate::lang::spec::{
-    EntryRules, LangSpec, NameRule, OutlineWords, OwnObject, SiblingRules, StdlibRule, StripFamily,
-    TestRules,
+    CallForms, EntryRules, LangSpec, NameRule, OutlineWords, OwnObject, SiblingRules, StdlibRule,
+    StripFamily, TestRules,
 };
 use crate::lang::treesitter::{extract_definition_name, node_text_simple, NodeTextMode};
 
@@ -178,6 +178,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     strip_family: Some(StripFamily::JsTs),
     callee_filter: None,
     is_callee_keyword: |_| false,
+    call_forms: CallForms::PLAIN,
     tests: TESTS,
     words: WORDS,
 };

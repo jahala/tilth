@@ -8,8 +8,8 @@ use crate::lang::import_rules::{
     ImportRules, Members, Package, Reference, Statements,
 };
 use crate::lang::spec::{
-    EntryRules, LangSpec, NameRule, OutlineWords, OwnObject, SiblingRules, StdlibRule, StripFamily,
-    TestRules,
+    CallForms, EntryRules, LangSpec, NameRule, OutlineWords, OwnObject, SiblingRules, StdlibRule,
+    StripFamily, TestRules,
 };
 use crate::lang::treesitter::{has_child, is_bodiless};
 
@@ -92,6 +92,12 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     strip_family: Some(StripFamily::JavaKotlinCSharp),
     callee_filter: None,
     is_callee_keyword: |_| false,
+    call_forms: CallForms {
+        members_bare: true,
+        extended_type: Some(extended_type),
+        bases: &["base_list"],
+        ..CallForms::PLAIN
+    },
     tests: TestRules::BY_TARGET,
     words: OutlineWords::COMMON,
 };
@@ -209,6 +215,17 @@ fn read_using(node: Node, src: &str, out: &mut Vec<Reference>) {
         let binding = alias.map_or(Binding::Glob, |alias| Binding::source(text(alias, src)));
         out.push(Import::new(node, target, compact(target, src), vec![binding]).into());
     }
+}
+
+/// `Path` of `static void Open(this Path path)`.
+fn extended_type<'t>(definition: Node, text: &'t str) -> Option<&'t str> {
+    let parameters = definition.child_by_field_name("parameters")?;
+    let first = parameters.named_child(0)?;
+    if !text[first.byte_range()].starts_with("this ") {
+        return None;
+    }
+    let extended = first.child_by_field_name("type")?;
+    text[extended.byte_range()].split(['<', '?']).next()
 }
 
 #[cfg(test)]

@@ -6,8 +6,7 @@ pub mod cache {
 }
 pub mod callees {
     pub use crate::search::callees::{
-        extract_callee_names, resolve_callees, resolve_second_hops, ResolvedCallee,
-        ResolvedCalleeNode,
+        resolve_callees, resolve_second_hops, Callees, ResolvedCallee, ResolvedCalleeNode,
     };
 }
 pub mod callers {

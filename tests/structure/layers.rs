@@ -94,11 +94,13 @@ const LANG: Order = &[
     &[ROOT],
 ];
 
-/// Where things are, then who calls whom, then what that says of files.
+/// Where things are, then who calls a definition, then what that says of
+/// files, then what a definition calls by what its file takes from others.
 const SEARCH: Order = &[
     &["walk", "bloom_walk", "callee_query", "scope", "siblings"],
-    &["callers", "callees"],
+    &["callers"],
     &["deps"],
+    &["callees"],
     &[ROOT],
 ];
 

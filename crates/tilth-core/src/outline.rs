@@ -631,7 +631,7 @@ mod assignment_outline_tests {
 mod bash_outline_tests {
     use super::entries_of;
     use crate::parsed::parse;
-    use crate::search::callees::extract_callee_names;
+    use crate::search::callees::resolve_callees;
     use crate::types::{Lang, OutlineKind};
 
     // Fixture covering both function syntaxes, top-level vars, and a nested local.
@@ -716,10 +716,14 @@ main() {
             .into_iter()
             .find(|e| e.name == "main")
             .expect("main must be in the outline");
-        let names = extract_callee_names(
+        let callees = resolve_callees(
+            std::path::Path::new("main.sh"),
             &parse(BASH_FIXTURE, Lang::Bash),
-            Some((main.start_line, main.end_line)),
+            (main.start_line, main.end_line),
+            &crate::index::bloom::BloomFilterCache::new(),
         );
+        let resolved = callees.resolved.into_iter().map(|callee| callee.name);
+        let names: Vec<String> = resolved.chain(callees.unresolved).collect();
 
         assert!(
             names.contains(&"greet".to_string()),

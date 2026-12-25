@@ -3,21 +3,18 @@
 //! `tilth_deps`.
 
 mod names;
-mod taken;
+pub(super) mod taken;
 
 use crate::canonical;
 use std::borrow::Cow;
-use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use std::sync::Mutex;
 
 use crate::error::TilthError;
-use crate::imports::{is_external, reached_by_import, references, resolves_imports, Taken, Unit};
-use crate::lang::import_rules::{
-    Binding, CommonJsExport, Import, ImportRules, Members, Reference, Takes,
-};
+use crate::imports::{is_external, reached_by_import, references, resolves_imports, Unit};
+use crate::lang::import_rules::{Binding, CommonJsExport, ImportRules, Members, Reference, Takes};
 use crate::lang::table::spec;
 use crate::lang::{
     detect_file_type, detect_file_type_with_content, is_test_file, manifest_root, refine_lang,
@@ -31,7 +28,7 @@ use crate::search::walk::{Walk, WalkConfig};
 use crate::source::{file_mentions, mentions};
 use crate::types::{FileType, Lang, OutlineEntry, OutlineKind};
 use names::{Exports, Meaning};
-use taken::User;
+use taken::{User, Uses};
 
 /// How many of a file's names the call-site search looks for. Each name
 /// widens the walk's pre-filter, and a file with hundreds of names would
@@ -297,7 +294,7 @@ fn read_target(path: &Path, lang: Option<Lang>) -> Result<Option<Parsed>, TilthE
 }
 
 /// The code file at `path`, parsed. `None` when it cannot be read.
-fn read_code(path: &Path) -> Option<Parsed> {
+pub(super) fn read_code(path: &Path) -> Option<Parsed> {
     let FileType::Code(lang) = detect_file_type(path) else {
         return None;
     };
@@ -559,54 +556,27 @@ fn exported_names(entries: &[OutlineEntry], lang: Lang) -> Vec<String> {
 /// with the names taken from it, and the external modules, sorted.
 fn uses(path: &Path, parsed: &Parsed, manifests: &Manifests) -> (Vec<LocalDep>, Vec<String>) {
     let lang = parsed.lang();
+    let user = User::new(path, parsed);
     // What the imports name, whether or not a name is used from it: a file,
     // or the package a Go import names.
-    let mut local: HashMap<Unit, Taken> = HashMap::new();
-    let mut external_set: HashSet<String> = HashSet::new();
-    let mut unresolved: Vec<&Import> = Vec::new();
-    let references = references(parsed);
-    for reference in &references {
-        let taken = reference.takes(path, lang, manifests);
-        if taken.is_empty() {
-            let import = reference.import().filter(|import| {
-                is_external(&import.source, lang)
-                    && !is_stdlib(&import.source, lang)
-                    && is_valid_module_path(&import.source)
-            });
-            external_set.extend(import.map(|import| import.source.clone()));
-            unresolved.extend(reference.import());
-        }
-        for taken in taken {
-            match local.entry(taken.unit.clone()) {
-                Entry::Occupied(known) => known.into_mut().bindings.extend(taken.bindings),
-                Entry::Vacant(new) => {
-                    new.insert(taken);
-                }
-            }
-        }
-    }
-
+    let Uses {
+        mut local,
+        elsewhere,
+    } = user.uses(manifests);
     // A path in the code can lead to an imported file by another way.
-    let user = User::new(path, parsed, &references);
     for taken in user
         .paths()
         .flat_map(|written| written.takes(path, lang, manifests))
     {
-        if let Some(known) = local.get_mut(&taken.unit) {
+        if let Some(known) = local.iter_mut().find(|known| known.unit == taken.unit) {
             known.bindings.extend(taken.bindings);
         }
     }
-    for known in local.values_mut() {
-        let through = unresolved
-            .iter()
-            .filter_map(|import| known.takes_through(import));
-        let through: Vec<Binding> = through.collect();
-        known.bindings.extend(through);
-    }
-    let imported = local
-        .into_iter()
-        .map(|(unit, taken)| (unit, user.takes(&taken)));
-    let beside = user.takes_from_package(&references).into_iter();
+    let imported = local.into_iter().map(|taken| {
+        let names = user.takes(&taken);
+        (taken.unit, names)
+    });
+    let beside = user.takes_from_package().into_iter();
     let beside = beside
         .filter(|(_, names)| !names.is_empty())
         .map(|(file, names)| (Unit::File(file), names));
@@ -620,8 +590,14 @@ fn uses(path: &Path, parsed: &Parsed, manifests: &Manifests) -> (Vec<LocalDep>, 
     uses_local.sort_by(|a, b| a.unit.path().cmp(b.unit.path()));
 
     // External deps: one per module the imports name that is not local
-    let mut uses_external: Vec<String> = external_set.into_iter().collect();
+    let external = elsewhere.into_iter().filter(|import| {
+        is_external(&import.source, lang)
+            && !is_stdlib(&import.source, lang)
+            && is_valid_module_path(&import.source)
+    });
+    let mut uses_external: Vec<String> = external.map(|import| import.source.clone()).collect();
     uses_external.sort();
+    uses_external.dedup();
     (uses_local, uses_external)
 }
 

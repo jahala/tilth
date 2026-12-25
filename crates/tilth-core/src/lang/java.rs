@@ -8,8 +8,8 @@ use crate::lang::import_rules::{
     Import, ImportRules, Members, Package, Reference, Statements,
 };
 use crate::lang::spec::{
-    EntryRules, LangSpec, NameRule, OutlineWords, OwnObject, SiblingRules, StdlibRule, StripFamily,
-    TestRules,
+    CallForms, EntryRules, LangSpec, NameRule, OutlineWords, OwnObject, SiblingRules, StdlibRule,
+    StripFamily, TestRules,
 };
 use crate::lang::treesitter::is_bodiless;
 
@@ -61,6 +61,11 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     strip_family: Some(StripFamily::JavaKotlinCSharp),
     callee_filter: None,
     is_callee_keyword: |_| false,
+    call_forms: CallForms {
+        members_bare: true,
+        bases: &["superclass", "super_interfaces"],
+        ..CallForms::PLAIN
+    },
     tests: TestRules::BY_SOURCE_SET,
     words: OutlineWords::COMMON,
 };

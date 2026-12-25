@@ -151,6 +151,7 @@ pub(super) mod tests {
             body: Body::slice("", 1, 1, 0),
             callees_internal: Vec::new(),
             callees_external: Vec::new(),
+            callees_by_name_only: 0,
             callees_maybe_in: Vec::new(),
             callers: Vec::new(),
             siblings: Vec::new(),
@@ -219,6 +220,7 @@ pub(super) mod tests {
             start_line: line(i),
             end_line: line(i),
             signature: None,
+            by_name: false,
         };
         let mut answer = bare();
         answer.target.signature = Some("fn f()".into());

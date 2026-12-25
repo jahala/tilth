@@ -1,6 +1,6 @@
 //! Per-language tree-sitter queries for matching call expressions, shared by
 //! the caller-direction walk (`callers::find_callers_batch`) and the
-//! callee-direction extractor (`callees::extract_callee_names`). Both compile
+//! callee-direction extractor (`callees::resolve_callees`). Both compile
 //! them through `lang::treesitter::compiled_query`.
 
 use crate::types::Lang;
