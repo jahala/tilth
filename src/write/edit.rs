@@ -16,6 +16,7 @@ use super::{
 use crate::anchor::{Anchor, LineHash};
 use crate::blast::{BlastQuery, blast_query, blast_within};
 use crate::error::Error;
+use crate::scope::package_of;
 use crate::timeout::TimeLimit;
 use crate::util::WriteOutcome;
 use tilth_core::program::shown;
@@ -91,14 +92,14 @@ impl Edit {
 }
 
 /// One file's hash edits.
-pub(super) struct FileEdits<'a> {
+pub(super) struct FileEdits {
     /// What a failure calls the file.
     pub(super) path: PathBuf,
     /// The path as the call gave it.
     pub(super) given: String,
     /// The edits, or why they cannot be read.
     pub(super) edits: Result<Vec<Edit>, String>,
-    pub(super) place: Place<'a>,
+    pub(super) place: Place,
 }
 
 /// What edits did to a file.
@@ -435,8 +436,8 @@ fn apply_one(file: &FileEdits, call: &Call) -> (Outcome, Option<BlastQuery>) {
         };
         return (unchanged, None);
     };
-    // Callers are searched in the file's package.
-    let scope = tilth_core::program::lang::package_root(landed).unwrap_or_else(|| place.boundary());
+    let outside = call.callers_in.as_deref();
+    let scope = package_of(landed).map_or(outside, Ok);
     let name = place.telling_name();
     let query = blast_query(name, &before, &after, scope);
     let written = Outcome::Written {
@@ -699,6 +700,7 @@ mod tests {
     ) -> Vec<Outcome> {
         let call = Call {
             boundary: Boundary::of(Some(scope), None),
+            callers_in: Ok(scope.to_path_buf()),
             server_root: None,
             diff: false,
         };

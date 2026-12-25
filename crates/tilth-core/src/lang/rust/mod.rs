@@ -4,12 +4,12 @@
 mod imports;
 
 use crate::lang::definitions::{Definitions, Difference, Row, Thing};
-use crate::lang::entries::{header, signature_of};
+use crate::lang::entries::header_end;
 use crate::lang::spec::{
     CallForms, EntryRules, InSourceTests, LangSpec, NameRule, OutlineWords, OwnObject,
     SiblingRules, StdlibRule, StripFamily, TestRules,
 };
-use crate::lang::treesitter::extract_impl_type;
+use crate::types::Lang;
 
 const CALLEE_QUERY: &str = concat!(
     "(call_expression function: (identifier) @callee)\n",
@@ -113,7 +113,7 @@ const DEFINES: Definitions = Definitions::by_kind(&[
     // An `impl` defines no name. It adds to a type defined elsewhere, and
     // search lists it by its trait.
     Row::new("impl_item", Thing::Impl)
-        .named(extract_impl_type)
+        .named_at(|node, _| node.child_by_field_name("type"))
         .differs(Difference::ONLY_IN_OUTLINE),
     Row::new("mod_item", Thing::Module).differs(&[Difference::Closed]),
     Row::new("const_item", Thing::Constant),
@@ -124,12 +124,9 @@ const DEFINES: Definitions = Definitions::by_kind(&[
 
 const ENTRIES: EntryRules = EntryRules {
     // A macro reads by its name: its rules are its code.
-    signature: |node, kind, bodies, lines| match node.kind() {
-        "macro_definition" => {
-            let name = node.child_by_field_name("name")?;
-            Some(header(node, name.end_position(), lines))
-        }
-        _ => signature_of(node, kind, bodies, lines),
+    header_end: |node, kind, bodies, lines| match node.kind() {
+        "macro_definition" => Some(node.child_by_field_name("name")?.end_position()),
+        _ => header_end(node, kind, bodies, lines),
     },
     ..EntryRules::COMMON
 };
@@ -155,7 +152,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     line_comment: "//",
     strip_family: Some(StripFamily::Rust),
     callee_filter: Some(callee_is_call),
-    is_callee_keyword: |_| false,
+    calls_into: &[Lang::C],
     call_forms: CallForms {
         dot_follows_value: true,
         bases: &["for"],

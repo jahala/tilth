@@ -22,6 +22,9 @@ pub enum DiffError {
     OptionLike { argument: &'static str },
     #[error("both --a and --b must be provided together")]
     HalfAPair,
+    /// `given` are arguments that each name what to diff.
+    #[error("{given} cannot be combined: each names what to diff")]
+    TwoSources { given: &'static str },
     /// `<commit>^@`, which names no second side to compare.
     #[error(
         "'{commit}^@' names every parent of a commit; use {commit}^! to see what the commit changed"
@@ -76,6 +79,7 @@ impl DiffError {
             Self::NotInDiff { .. } => Exit::Missing,
             Self::OptionLike { .. }
             | Self::HalfAPair
+            | Self::TwoSources { .. }
             | Self::EveryParent { .. }
             | Self::NoFileInPatch { .. }
             | Self::AmbiguousScope { .. }
@@ -105,6 +109,9 @@ pub(crate) enum Unread {
         shown::path(root)
     )]
     Outside { path: PathBuf, root: PathBuf },
+    /// A patch holds the lines around each change alone.
+    #[error("a patch does not hold the whole file")]
+    InPatchAlone,
     #[error("larger than the {} read limit", source::max_file_size_label())]
     TooLarge,
 }

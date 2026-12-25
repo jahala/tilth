@@ -334,6 +334,7 @@ fn how_rare(rest: &[&Dependent]) -> String {
     counts.sort_unstable();
     let own = counts.partition_point(|&others| others == 0);
     match counts[..] {
+        [_, ..] if own == counts.len() => ", each by a name no other file defines".to_owned(),
         _ if own > 0 => format!(", {own} by a name no other file defines"),
         [fewest, .., most] if fewest < most => {
             format!(", each by a name that {fewest} to {most} other files define too")
@@ -991,6 +992,10 @@ mod tests {
         assert_eq!(
             rest([0, 0, 0, 0, 0, 0, 0, 44]),
             "... and 3 more by name only, 2 by a name no other file defines"
+        );
+        assert_eq!(
+            rest([0; 8]),
+            "... and 3 more by name only, each by a name no other file defines"
         );
         assert_eq!(
             rest([0, 0, 0, 0, 0, 1, 1, 1]),
