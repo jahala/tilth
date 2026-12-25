@@ -77,7 +77,7 @@ pub(super) fn stripped(path: &Path, cache: &OutlineCache) -> Result<FileAnswer, 
 ///
 /// [`into_text`]: tilth_core::program::source::into_text
 fn read_text(path: &Path) -> Result<Option<(String, u64, bool)>, Error> {
-    let Some(mut file) = open_file(path)?.filter(|file| !file.is_empty()) else {
+    let Some(mut file) = open_file(path)? else {
         return Ok(None);
     };
     let bytes = file.read_all().map_err(|e| path_error(path, e))?;

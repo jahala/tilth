@@ -41,7 +41,7 @@ pub(super) fn answer_file(
     // From here on, everything describes the file this handle reads, its
     // size and its emptiness too, even if a rename replaced the path after
     // the metadata call above.
-    let Some(mut file) = open_file(path)?.filter(|file| !file.is_empty()) else {
+    let Some(mut file) = open_file(path)? else {
         return Ok(empty(path));
     };
     let byte_len = file.len();

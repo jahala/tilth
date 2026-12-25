@@ -43,7 +43,7 @@ fn collect_blocks(path: &Path, ranges: &[&str]) -> Result<Option<(Vec<Block>, He
             reason: SectionFault::Missing,
         });
     }
-    let Some(mut file) = open_file(path)?.filter(|file| !file.is_empty()) else {
+    let Some(mut file) = open_file(path)? else {
         // Nothing to select from, so every range shows as empty, but a
         // malformed one fails here as it does on any file.
         for range in ranges.iter().filter(|range| !range.starts_with('#')) {

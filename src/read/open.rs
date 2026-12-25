@@ -54,11 +54,12 @@ fn list_directory(path: &Path) -> Result<Vec<String>, Error> {
     Ok(entries)
 }
 
-/// Open `path` through [`OpenFile`], the one open path of every read, with
-/// its errors mapped through [`path_error`]. `None` for a pipe, socket or
-/// device, which has no fixed contents and shows as empty.
+/// The file at `path`, for every read of its bytes. `None` for one with none
+/// to read: an empty file, or a pipe, socket or device, which has no fixed
+/// contents.
 pub(super) fn open_file(path: &Path) -> Result<Option<OpenFile>, Error> {
-    OpenFile::open(path).map_err(|e| path_error(path, e))
+    let file = OpenFile::open(path).map_err(|e| path_error(path, e))?;
+    Ok(file.filter(|file| !file.is_empty()))
 }
 
 #[cfg(test)]
