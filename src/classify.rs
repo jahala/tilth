@@ -85,6 +85,10 @@ pub(crate) fn classify<'a>(query: &'a str, scope: &Path) -> Result<Classified<'a
         if resolved.try_exists().unwrap_or(false) {
             return Ok(Classified::Read(resolved));
         }
+        // `Auth.validate` looks like one too, and is a member.
+        if is_file_name(query) {
+            return Ok(Classified::Search(Find::Guess(Guess::File(query))));
+        }
     }
 
     // 6. Identifier — no whitespace, starts with letter/underscore/$/@ — or a
@@ -235,9 +239,14 @@ fn looks_like_filename(query: &str) -> bool {
             return true;
         }
     }
-    // A name without an extension: one a language gives its files, or one many
-    // projects have.
-    matches!(detect_file_type(Path::new(query)), FileType::Code(_))
+    is_file_name(query)
+}
+
+/// Is this a file's name: one of a type tilth knows, or one many projects
+/// have? Other characters make it text (`f(a.go)`) or a list (`a.go,b.go`).
+fn is_file_name(query: &str) -> bool {
+    let in_a_name = |b: u8| b.is_ascii_alphanumeric() || b"._-".contains(&b) || !b.is_ascii();
+    let known = !matches!(detect_file_type(Path::new(query)), FileType::Other)
         || matches!(
             query,
             "README"
@@ -249,7 +258,8 @@ fn looks_like_filename(query: &str) -> bool {
                 | "CONTRIBUTING"
                 | "AUTHORS"
                 | "CODEOWNERS"
-        )
+        );
+    known && query.bytes().all(in_a_name)
 }
 
 /// Does the pattern contain regex metacharacters?
@@ -383,6 +393,29 @@ mod tests {
             classify("/src/", &scope),
             Ok(Classified::Search(Find::Regex(_)))
         ));
+    }
+
+    #[test]
+    fn a_file_name_that_names_no_file_is_a_guess_of_its_own() {
+        let dir = tempfile::tempdir().unwrap();
+        for query in ["nosuch.go", "404.md", ".env", "Makefile", "README"] {
+            assert!(
+                matches!(
+                    classify(query, dir.path()),
+                    Ok(Classified::Search(Find::Guess(Guess::File(_))))
+                ),
+                "{query}"
+            );
+        }
+        for query in ["Auth.validate", "a.go,b.go", "f(a.go)", "1.5", "nosuch"] {
+            assert!(
+                !matches!(
+                    classify(query, dir.path()),
+                    Ok(Classified::Search(Find::Guess(Guess::File(_))))
+                ),
+                "{query}"
+            );
+        }
     }
 
     #[test]

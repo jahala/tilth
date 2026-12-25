@@ -593,7 +593,7 @@ overrides every guess from the query's shape, with one rule of its own
 without a kind, and a search for a name refuses a query written so.
 
 `Find::Guess` is a CLI query of no declared kind, which MCP never
-builds. With `expand` 0, `answer` searches it by a cascade:
+builds. `answer` searches it by a cascade:
 
 - **Word** (`Guess::Word`, a lowercase identifier): a symbol search; if
   it found definitions, accept; otherwise a text search; otherwise any
@@ -609,9 +609,13 @@ builds. With `expand` 0, `answer` searches it by a cascade:
   (`a.*b|b.*a` for two words; full OR for 3+). Ranking's
   `multi_word_boost` then does the relevance lifting.
 
-With `expand` above 0 the cascade is skipped: a phrase is a text
-search, a word or a path a symbol search, since the inline source
-already makes the definitions-vs-content distinction moot.
+- **File** (`Guess::File`, a file's name that names no file:
+  `nosuch.go`, `Makefile`): any symbol hit, else a text search. When both
+  find nothing, the answer says that no file has the path.
+
+With `expand` above 0 a word is a symbol search and a phrase a text
+search, since the inline source already makes the
+definitions-vs-content distinction moot.
 
 A comma list of names follows one rule, `search::Names::parse`, in both
 doors and for both symbol and callers searches: the pieces are trimmed,
@@ -634,7 +638,8 @@ holds. That is one more text search over the same walk, so it keeps the
 call's scope, glob and `Cancel`. When it finds something, the answer says
 in one line how the query was read, how to ask for the other reading in
 the words of the caller's `Door`, and how many matches that has; when it
-finds nothing, the answer is a bare `0 matches`. The signs are few because
+finds nothing, the answer is a bare `0 matches`, or, for a guess of a file,
+the line that no file has that path (`OtherReading::File`). The signs are few because
 a query pays for the second search whenever it holds one.
 
 A search's answer is data before it is text: `enrich` reads what the
@@ -722,7 +727,9 @@ ladder that returns a `Classified`: a file to `Read`, a `Glob`, or a
 5. **Pure numeric** — all ASCII digits → text search (HTTP codes,
    error numbers).
 6. **Bare filename** — has an extension or is a known
-   extensionless-name (README, Makefile, etc.); check the filesystem.
+   extensionless-name (README, Makefile, etc.); check the filesystem. One
+   that names no file is a `Guess::File` when its type is one tilth knows
+   (`is_file_name`), so `Auth.validate` goes on as a symbol.
 7. **Identifier vs concept** — starts with letter/underscore/$/@, no
    whitespace. `looks_like_exact_symbol` (case + length heuristics)
    splits a symbol search from a `Guess::Word`.

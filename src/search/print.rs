@@ -88,27 +88,45 @@ pub(super) fn part(out: &mut String, part: &Part<'_>) {
     }
 }
 
-/// The line on another way to read the query: how it was read, how to ask for
-/// the other in the words of the caller's door, and what that finds.
+/// The line on another way to read the query: that it names no file, or how it
+/// was read, how to ask for the other in the words of the caller's door, and
+/// what that finds.
 fn other_reading(out: &mut String, other: &OtherReading) {
-    let (read, meant) = match other.reading {
+    let (reading, pattern, matches, door) = match other {
+        OtherReading::File { path, similar } => {
+            let _ = write!(
+                out,
+                "\n\n> No file has the path `{path}`, so its text was searched."
+            );
+            if let Some(file) = similar {
+                let _ = write!(out, " A file has a similar name: {file}");
+            }
+            return;
+        }
+        OtherReading::Regex {
+            reading,
+            pattern,
+            matches,
+            door,
+        } => (reading, pattern, *matches, door),
+    };
+    let (read, meant) = match reading {
         Reading::Pattern => ("literal text", "a pattern"),
         Reading::List => ("one text, comma included", "a list"),
     };
-    let mut ask = match other.door {
+    let mut ask = match door {
         Door::Cli => "`--kind regex`",
         Door::Mcp => "`kind: \"regex\"`",
     }
     .to_owned();
-    if let Reading::List = other.reading {
-        let _ = write!(ask, " with query `{}`", other.pattern);
+    if let Reading::List = reading {
+        let _ = write!(ask, " with query `{pattern}`");
     }
     let (one, many) = MATCHES;
     let _ = write!(
         out,
-        "\n\n> Read as {read}. {ask} reads it as {meant}: {} {}.",
-        other.matches,
-        noun(other.matches, one, many)
+        "\n\n> Read as {read}. {ask} reads it as {meant}: {matches} {}.",
+        noun(matches, one, many)
     );
 }
 

@@ -205,6 +205,8 @@ pub(crate) enum Guess<'a> {
     Phrase(&'a str),
     /// A path that names no file: any symbol hit, else text, else not found.
     Path(&'a str),
+    /// A file's name that names no file: any symbol hit, else text.
+    File(&'a str),
 }
 
 /// The answer to `query`, as both doors print it.
@@ -217,23 +219,16 @@ pub(crate) fn answer(
         walk,
         context,
         full,
-        expand,
         ..
     } = *query;
     let show = |found: &SearchResult| Ok(single(found, query, cache, bloom));
     match &query.find {
-        Find::Guess(guess) if expand == 0 => guessed(guess, query, cache, bloom),
+        Find::Guess(guess) => guessed(guess, query, cache, bloom),
         Find::Symbol(names) => match names[..] {
             [name] => show(&symbol::search(name, walk, context, full)?),
             _ => several_symbols(names, query, cache, bloom),
         },
-        // A guess that shows source is searched as what it most likely is.
-        Find::Text(text) | Find::Guess(Guess::Phrase(text)) => {
-            show(&content::search(text, walk, false, context, full)?)
-        }
-        Find::Guess(Guess::Word(name) | Guess::Path(name)) => {
-            show(&symbol::search(name, walk, context, full)?)
-        }
+        Find::Text(text) => show(&content::search(text, walk, false, context, full)?),
         Find::Regex(pattern) => show(&content::search(pattern, walk, true, context, full)?),
         Find::Callers(names) => {
             let answer = callers::answer(names, query, bloom)?;
@@ -242,8 +237,9 @@ pub(crate) fn answer(
     }
 }
 
-/// The CLI's cascade for a guess that shows no source: each stage searches
-/// only when the one before found nothing it takes.
+/// The CLI's cascade for a guess: each stage searches only when the one
+/// before found nothing it takes. A word or a phrase that shows source is
+/// searched as what it most likely is.
 fn guessed(
     guess: &Guess<'_>,
     query: &Query<'_>,
@@ -254,6 +250,7 @@ fn guessed(
         walk,
         context,
         full,
+        expand,
         ..
     } = *query;
     let show = |found: &SearchResult| Ok(single(found, query, cache, bloom));
@@ -267,6 +264,25 @@ fn guessed(
         })
     };
     match *guess {
+        Guess::File(name) => {
+            let symbols = shape::is_symbol_name(name)
+                .then(|| symbol::search(name, walk, context, full))
+                .transpose()?;
+            if let Some(symbols) = symbols.as_ref().filter(|s| s.total_found > 0) {
+                return show(symbols);
+            }
+            let text = content::search(name, walk, false, context, full)?;
+            // `Store.json` may be a member of another type, which only the
+            // symbol search says.
+            match &symbols {
+                Some(symbols) if text.total_found == 0 => show(symbols),
+                _ => show(&text),
+            }
+        }
+        Guess::Word(word) if expand > 0 => show(&symbol::search(word, walk, context, full)?),
+        Guess::Phrase(phrase) if expand > 0 => {
+            show(&content::search(phrase, walk, false, context, full)?)
+        }
         Guess::Word(word) => {
             let symbols = symbol::search(word, walk, context, full)?;
             if symbols.definitions > 0 {
@@ -289,7 +305,8 @@ fn guessed(
             let (pattern, is_regex) = parse_pattern(path);
             let text = content::search(pattern, walk, is_regex, context, full)?;
             let other = other_reading(&text, query);
-            if text.total_found > 0 || !text.past_line_bound.is_empty() || other.is_some() {
+            let as_regex = matches!(other, Some(OtherReading::Regex { .. }));
+            if text.total_found > 0 || !text.past_line_bound.is_empty() || as_regex {
                 return Ok(fitted(&text, other.as_ref(), query, cache, bloom));
             }
             let missing = walk.scope.join(path);
@@ -338,11 +355,26 @@ fn guessed(
     }
 }
 
-/// Another way to read a query that `found` nothing, when a search for it over
-/// the same walk finds something: a text or name with a sign of a pattern as
-/// that pattern, and a text that lists names as any of them.
+/// Another way to read a query that `found` nothing: as a regex that finds
+/// something, else as the path of a file that is not there.
 fn other_reading(found: &SearchResult, query: &Query<'_>) -> Option<OtherReading> {
-    if found.total_found > 0 || matches!(query.find, Find::Regex(_)) {
+    if found.total_found > 0 {
+        return None;
+    }
+    as_regex(found, query).or(match query.find {
+        Find::Guess(Guess::Path(path) | Guess::File(path)) => Some(OtherReading::File {
+            path: path.to_owned(),
+            similar: suggest_similar(&query.walk.scope.join(path)),
+        }),
+        _ => None,
+    })
+}
+
+/// The regex a query that found nothing may have meant, when a search for it
+/// over the same walk finds something: a text or name with a sign of a pattern
+/// as that pattern, and a text that lists names as any of them.
+fn as_regex(found: &SearchResult, query: &Query<'_>) -> Option<OtherReading> {
+    if let Find::Regex(_) = query.find {
         return None;
     }
     let text = found.query.as_str();
@@ -358,7 +390,7 @@ fn other_reading(found: &SearchResult, query: &Query<'_>) -> Option<OtherReading
     let matches = content::search(&pattern, query.walk, true, None, false)
         .ok()?
         .total_found;
-    (matches > 0).then_some(OtherReading {
+    (matches > 0).then_some(OtherReading::Regex {
         reading,
         pattern,
         matches,

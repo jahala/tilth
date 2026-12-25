@@ -714,6 +714,8 @@ fn a_missing_file_or_folder_is_one_fault_in_every_command() {
         let lines = [
             path.to_owned(),
             format!("{path} --json"),
+            format!("{path} --full"),
+            format!("{path} --expand"),
             format!("{path} --section 1"),
             format!("{path} --deps"),
             format!("grok {path}:1"),
@@ -1063,4 +1065,52 @@ fn a_command_wraps_its_answer_in_json_as_a_query_does() {
         let got = serde_json::json!({ "query": json["query"], "output": output });
         assert_eq!(got, expected, "{args:?}");
     }
+}
+
+#[test]
+fn a_file_name_that_no_file_has_is_said_to_be_missing_and_searched() {
+    let dir = project();
+    let line = |name: &str, similar: &str| {
+        format!("— 0 matches\n\n> No file has the path `{name}`, so its text was searched.{similar}\n\n(")
+    };
+    for (name, similar) in [
+        ("nosuchfile.go", ""),
+        (".zzqqrc.json", ""),
+        ("404.md", ""),
+        ("Makefile", ""),
+        ("Crago.toml", " A file has a similar name: Cargo.toml"),
+    ] {
+        for args in [&[name][..], &[name, "--full"]] {
+            let out = answer(args, dir.path());
+            assert!(out.contains(&line(name, similar)), "{args:?}: {out}");
+        }
+    }
+    for args in [
+        // Text and a number, not a file's name.
+        &["zzqq.run()"][..],
+        &["9.75"],
+        &["zzqq"],
+        // A search was asked for, and no file.
+        &["nosuchfile.go", "--kind", "content"],
+        &["nosuchfile.go", "--kind", "symbol"],
+    ] {
+        let out = answer(args, dir.path());
+        assert!(out.contains("— 0 matches\n\n("), "{args:?}: {out}");
+    }
+    // Something was found, the second inside a longer word.
+    std::fs::write(dir.path().join("src/see.rs"), "// see nosuchfile.go\n").unwrap();
+    for name in ["nosuchfile.go", "file.go"] {
+        let out = answer(&[name], dir.path());
+        assert!(out.contains("— 1 match"), "{out}");
+        assert!(!out.contains("No file"), "{out}");
+    }
+    // A member of another type has a file's name too.
+    std::fs::write(
+        dir.path().join("src/reply.rs"),
+        "struct Reply;\nimpl Reply {\n    fn json(&self) {}\n}\n",
+    )
+    .unwrap();
+    let out = answer(&["Store.json"], dir.path());
+    assert!(out.contains("No file has the path `Store.json`"), "{out}");
+    assert!(out.contains("No `json` is defined in `Store`"), "{out}");
 }
