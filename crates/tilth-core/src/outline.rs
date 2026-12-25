@@ -1,14 +1,15 @@
 use std::collections::HashSet;
+use std::ops::Range;
 use std::path::Path;
 
 use crate::imports::extract_imports;
 use crate::lang::definitions::{Definition, Reader};
-use crate::lang::entries::{self, doc_comment};
+use crate::lang::entries::doc_comment;
 use crate::lang::import_rules::Import;
 use crate::lang::is_test_file;
 use crate::lang::table::spec;
 use crate::lang::treesitter::{
-    NodeTextMode, PASS_THROUGH_KINDS, elide_middle, is_or_body_of, is_type_reference,
+    NodeTextMode, PASS_THROUGH_KINDS, elide_middle, first_line, is_or_body_of, is_type_reference,
     node_text_simple, rows,
 };
 use crate::lines::{LineRange, line_of, lines_of};
@@ -16,9 +17,42 @@ use crate::parsed::Parsed;
 use crate::test_structure::test_entries;
 use crate::types::{Lang, OutlineEntry, OutlineKind, TestEntry};
 
+/// An entry and where in the tree it was read, for a reader that asks the
+/// source what the entry does not say.
+pub struct Declared<'t> {
+    /// The entry, without its members.
+    pub entry: OutlineEntry,
+    /// The definition, the import or the `export` that the entry is.
+    pub node: tree_sitter::Node<'t>,
+    /// The `export` around `node`, or `node` itself.
+    pub statement: tree_sitter::Node<'t>,
+    /// The bytes that spell its names, and for an `impl` the trait it
+    /// implements. An import goes by its first line.
+    pub names: Vec<Range<usize>>,
+    /// Where the header that its signature shows ends. `None` for an entry
+    /// whose signature is no header, or that has none.
+    pub header_end: Option<tree_sitter::Point>,
+    /// The entries of what it holds.
+    pub members: Vec<Self>,
+}
+
+impl Declared<'_> {
+    fn into_entry(self) -> OutlineEntry {
+        let members = self.members.into_iter();
+        OutlineEntry {
+            children: members.map(Self::into_entry).collect(),
+            ..self.entry
+        }
+    }
+}
+
 /// Walk top-level children of the root node, extracting outline entries.
 #[must_use]
-pub fn walk_top_level(root: tree_sitter::Node, lines: &[&str], lang: Lang) -> Vec<OutlineEntry> {
+pub fn walk_top_level<'t>(
+    root: tree_sitter::Node<'t>,
+    lines: &[&str],
+    lang: Lang,
+) -> Vec<Declared<'t>> {
     let mut entries = Entries::default();
     let mut cursor = root.walk();
 
@@ -35,20 +69,20 @@ pub fn walk_top_level(root: tree_sitter::Node, lines: &[&str], lang: Lang) -> Ve
 
 /// The entries of a file or a type, and the names they define.
 #[derive(Default)]
-struct Entries {
-    listed: Vec<OutlineEntry>,
+struct Entries<'t> {
+    listed: Vec<Declared<'t>>,
     names: HashSet<String>,
 }
 
-impl Entries {
-    /// Lists `entry`, which `node` defines. Python and Ruby define a name by
-    /// its first assignment: a later one sets it anew and is not listed.
-    fn push(&mut self, node: tree_sitter::Node, entry: OutlineEntry) {
+impl<'t> Entries<'t> {
+    /// Lists `declared`. Python and Ruby define a name by its first
+    /// assignment: a later one sets it anew and is not listed.
+    fn push(&mut self, declared: Declared<'t>) {
         let known = self.names.len();
-        self.names.extend(entry.names().map(str::to_owned));
+        self.names.extend(declared.entry.names().map(str::to_owned));
         let is_first = self.names.len() > known;
-        if is_first || node.kind() != "assignment" {
-            self.listed.push(entry);
+        if is_first || declared.statement.kind() != "assignment" {
+            self.listed.push(declared);
         }
     }
 }
@@ -57,16 +91,16 @@ impl Entries {
 /// entries of what a pass-through wrapper (`#ifdef`, `extern "C" { ... }`,
 /// `template <...>`) or a group of the language (Go's `const ( ... )`) holds
 /// follow, beside it.
-fn push_entries(
-    node: tree_sitter::Node,
-    parent: tree_sitter::Node,
+fn push_entries<'t>(
+    node: tree_sitter::Node<'t>,
+    parent: tree_sitter::Node<'t>,
     lines: &[&str],
     lang: Lang,
     depth: usize,
-    out: &mut Entries,
+    out: &mut Entries<'t>,
 ) {
-    if let Some(entry) = node_to_entry(node, lines, lang, depth) {
-        out.push(node, entry);
+    if let Some(declared) = node_to_entry(node, lines, lang, depth) {
+        out.push(declared);
     }
     if spec(lang).entries.groups.contains(&node.kind())
         || is_or_body_of(node, Some(parent), PASS_THROUGH_KINDS)
@@ -79,12 +113,12 @@ fn push_entries(
 }
 
 /// The entry of `node`: a definition, an import or an `export`.
-fn node_to_entry(
-    node: tree_sitter::Node,
+fn node_to_entry<'t>(
+    node: tree_sitter::Node<'t>,
     lines: &[&str],
     lang: Lang,
     depth: usize,
-) -> Option<OutlineEntry> {
+) -> Option<Declared<'t>> {
     // A keyword token is never an entry: Ruby's `class` keyword has the kind
     // of the class it opens. Nor is a bare `struct point` or `class Forward;`,
     // which names a type defined elsewhere.
@@ -113,7 +147,7 @@ fn node_to_entry(
     let kind = definition
         .outlined()
         .filter(|_| (spec.entries.is_entry)(node))?;
-    let children = if definition.thing().holds_members() && depth < 1 {
+    let members = if definition.thing().holds_members() && depth < 1 {
         // The types in a module list their members, those in a type do not.
         let is_module = definition.lists_as_module();
         collect_children(node, lines, lang, if is_module { depth } else { depth + 1 })
@@ -130,12 +164,19 @@ fn node_to_entry(
     if binds == [name.as_str()] {
         binds.clear();
     }
-    Some(OutlineEntry {
-        binds,
-        children,
-        bodiless,
-        implements: implemented.map(|name| statement_on_one_line(name, lines)),
-        ..entry_of(node, kind, name, lines, lang)
+    let names = definition.name_nodes(lines).into_iter().chain(implemented);
+    let names = names.map(|name| name.byte_range()).collect();
+    let declared = entry_of(node, kind, name, lines, lang);
+    Some(Declared {
+        entry: OutlineEntry {
+            binds,
+            bodiless,
+            implements: implemented.map(|name| statement_on_one_line(name, lines)),
+            ..declared.entry
+        },
+        names,
+        members,
+        ..declared
     })
 }
 
@@ -144,12 +185,12 @@ fn node_to_entry(
 /// covers it. A decorated entry keeps the `def`/`class` line as its first
 /// line, the line every view prints for it. An `export` of no declaration
 /// (`export * from …`, `export default <expr>`) is an entry of its own.
-fn wrapper_entry(
-    node: tree_sitter::Node,
+fn wrapper_entry<'t>(
+    node: tree_sitter::Node<'t>,
     lines: &[&str],
     lang: Lang,
     depth: usize,
-) -> Option<OutlineEntry> {
+) -> Option<Declared<'t>> {
     let mut cursor = node.walk();
     let inner = node
         .children(&mut cursor)
@@ -157,8 +198,12 @@ fn wrapper_entry(
     if node.kind() != "export_statement" {
         return inner;
     }
-    let covering = inner.map(|inner| OutlineEntry {
-        start_line: line_of(node),
+    let covering = inner.map(|inner| Declared {
+        entry: OutlineEntry {
+            start_line: line_of(node),
+            ..inner.entry
+        },
+        statement: node,
         ..inner
     });
     covering.or_else(|| {
@@ -169,36 +214,41 @@ fn wrapper_entry(
     })
 }
 
-/// The entry of `kind` called `name` that `node` is, without members.
-fn entry_of(
-    node: tree_sitter::Node,
+/// The entry of `kind` called `name` that `node` is, without members. It goes
+/// by its first line.
+fn entry_of<'t>(
+    node: tree_sitter::Node<'t>,
     kind: OutlineKind,
     name: String,
     lines: &[&str],
     lang: Lang,
-) -> OutlineEntry {
+) -> Declared<'t> {
     let rules = &spec(lang).entries;
     let covered = lines_of(node);
-    OutlineEntry {
+    let header_end = (rules.header_end)(node, kind, rules.bodies, lines);
+    let entry = OutlineEntry {
         kind,
         name,
         binds: Vec::new(),
         start_line: covered.first(),
         end_line: covered.last(),
-        signature: (rules.signature)(node, kind, rules.bodies, lines),
+        signature: header_end.map(|end| (rules.signature)(node, end, lines)),
         children: Vec::new(),
         doc: (rules.doc)(node, lines),
         bodiless: false,
         local_name: None,
         implements: None,
+    };
+    let start = node.start_byte();
+    let its_first_line = start..start + first_line(node, lines).len();
+    Declared {
+        entry,
+        node,
+        statement: node,
+        names: vec![its_first_line],
+        header_end,
+        members: Vec::new(),
     }
-}
-
-/// Where the header of function `node` ends: before its body and what only
-/// introduces it, or at its last part when it has none.
-#[must_use]
-pub fn header_end(node: tree_sitter::Node, lang: Lang) -> tree_sitter::Point {
-    entries::header_end(node, OutlineKind::Function, spec(lang).entries.bodies)
 }
 
 /// What the entry of `node`, a definition the source gives no name, is called:
@@ -228,12 +278,12 @@ fn bound(definition: &Definition, lines: &[&str]) -> Option<String> {
 }
 
 /// Collect child entries from a class/struct/impl body.
-fn collect_children(
-    node: tree_sitter::Node,
+fn collect_children<'t>(
+    node: tree_sitter::Node<'t>,
     lines: &[&str],
     lang: Lang,
     depth: usize,
-) -> Vec<OutlineEntry> {
+) -> Vec<Declared<'t>> {
     let mut children = Entries::default();
     let mut cursor = node.walk();
 
@@ -275,7 +325,10 @@ fn node_text(node: tree_sitter::Node, lines: &[&str]) -> String {
 /// clause's own lines. Its `signature` is the clause as written, on one
 /// line, which is how the outline renders the clause. `None` for any other
 /// node, including `export * from`, exports of a declaration and `export {}`.
-fn export_clause_entries(node: tree_sitter::Node, lines: &[&str]) -> Option<Vec<OutlineEntry>> {
+fn export_clause_entries<'t>(
+    node: tree_sitter::Node<'t>,
+    lines: &[&str],
+) -> Option<Vec<Declared<'t>>> {
     if node.kind() != "export_statement" || node.child_by_field_name("declaration").is_some() {
         return None;
     }
@@ -297,15 +350,15 @@ fn export_clause_entries(node: tree_sitter::Node, lines: &[&str]) -> Option<Vec<
         let Some(local) = specifier.child_by_field_name("name") else {
             continue;
         };
+        let alias = specifier.child_by_field_name("alias");
+        let names = vec![alias.unwrap_or(local).byte_range()];
         let local = node_text(local, lines);
-        let exported = specifier
-            .child_by_field_name("alias")
-            .map(|alias| node_text(alias, lines));
+        let exported = alias.map(|alias| node_text(alias, lines));
         let (name, local_name) = match exported {
             Some(exported) if exported != local => (exported, Some(local)),
             _ => (local, None),
         };
-        entries.push(OutlineEntry {
+        let entry = OutlineEntry {
             kind: OutlineKind::Export,
             name,
             binds: Vec::new(),
@@ -317,6 +370,14 @@ fn export_clause_entries(node: tree_sitter::Node, lines: &[&str]) -> Option<Vec<
             bodiless: false,
             local_name,
             implements: None,
+        };
+        entries.push(Declared {
+            entry,
+            node,
+            statement: node,
+            names,
+            header_end: None,
+            members: Vec::new(),
         });
     }
     // `export {}` names nothing; it stays one entry, as written.
@@ -335,7 +396,8 @@ fn statement_on_one_line(node: tree_sitter::Node, lines: &[&str]) -> String {
 #[must_use]
 pub fn outline_entries(parsed: &Parsed) -> Vec<OutlineEntry> {
     let lines = parsed.lines();
-    walk_top_level(parsed.root(), &lines, parsed.lang())
+    let declared = walk_top_level(parsed.root(), &lines, parsed.lang());
+    declared.into_iter().map(Declared::into_entry).collect()
 }
 
 /// What a code file declares, uncapped: every view of its outline prints

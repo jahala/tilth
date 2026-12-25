@@ -1,4 +1,4 @@
-# grok: ping [net/ping.py:2]
+# grok: Pinger.ping [net/ping.py:2]
 
 ## signature
 def ping(self, host)

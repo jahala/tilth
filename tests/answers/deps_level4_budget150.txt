@@ -1,8 +1,8 @@
 # Deps: shop/cart.py — 2 local, 6 external, 8 dependents, 3 of them by name only
 > By name: the file uses a name the target defines, but no import of the target binds it or the name it is reached through, so it may be another definition of the name.
 
-> Callers searched for 25 of 30 names: first the ones other files import by name, then the longest. Not searched: checkout_step_23, checkout_step_24, checkout_step_25, checkout_step_26, checkout_step_27.
+> Callers by name searched for 25 of 30 names: first the ones other files import by name, then the longest. Not searched: checkout_step_23, checkout_step_24, checkout_step_25, checkout_step_26, checkout_step_27.
 
 ... truncated: 2 local imports, 2 symbol lists, 6 external imports, 10 dependent rows and 3 test rows left out (budget: 150). Pass a narrower scope or a larger budget.
 
-[~157 tokens]
+[~159 tokens]

@@ -57,7 +57,7 @@ def settle(book):
 ... and 3 more
 
 ## siblings (books/settle.py)
-closed                   [5-6]   def closed(book)
+opened                   [1-2]   def opened(book)
 ... and 1 more
 
 ## tests (1 of 4)

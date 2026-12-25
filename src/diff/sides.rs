@@ -1,6 +1,8 @@
 //! Which two versions a diff compares, the patch git makes of them, and what
 //! each holds of a file.
 
+use std::borrow::Cow;
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -8,6 +10,7 @@ use tilth_core::program::source::OpenFile;
 use tilth_core::program::{shown, source};
 
 use super::error::{DiffError, Unread};
+use super::parse::FileDiff;
 use crate::error::{Error, path_error};
 use crate::git::{self, Git, GitError};
 
@@ -56,6 +59,26 @@ pub(super) enum Side {
     File(PathBuf),
     /// No content to read (a patch file names no revisions).
     Unavailable,
+}
+
+impl Side {
+    /// How git is asked for the file at `path` here, where git holds it.
+    fn spec(&self, path: &Path) -> Option<String> {
+        match self {
+            Self::Rev(rev) => Some(in_revision(rev, path)),
+            Self::Index => Some(in_revision("", path)),
+            Self::WorkingTree | Self::File(_) | Self::Unavailable => None,
+        }
+    }
+}
+
+/// The spec of the file at `path` in `rev`, which is empty for the index.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "by design: a revision spec is text, so a path that is not UTF-8 is not found in a revision"
+)]
+fn in_revision(rev: &str, path: &Path) -> String {
+    format!("{rev}:{}", path.to_string_lossy())
 }
 
 /// The old and new side of a diff.
@@ -214,15 +237,65 @@ pub(super) fn source_label(source: &Source) -> String {
     }
 }
 
+/// What the two sides of a diff hold of its files.
+#[derive(Debug)]
+pub(super) struct Texts<'a> {
+    pub sides: &'a Sides,
+    repo: &'a Path,
+    /// Those git has given so far, by [`Side::spec`].
+    from_git: HashMap<String, String>,
+}
+
+impl<'a> Texts<'a> {
+    /// Reads each file when it is asked for.
+    pub fn new(sides: &'a Sides, repo: &'a Path) -> Self {
+        Self {
+            sides,
+            repo,
+            from_git: HashMap::new(),
+        }
+    }
+
+    /// Reads at once what git holds of `files`. What it does not give is asked
+    /// for again alone, so that git says why.
+    pub fn of(files: &[FileDiff], sides: &'a Sides, repo: &'a Path) -> Self {
+        let shown = files.iter().filter(|file| file.is_read());
+        let specs = shown.flat_map(|file| {
+            let old = file.path_before().and_then(|path| sides.old.spec(path));
+            let new = file.path_after().and_then(|path| sides.new.spec(path));
+            old.into_iter().chain(new)
+        });
+        Self {
+            from_git: git::texts(repo, specs).unwrap_or_default(),
+            ..Self::new(sides, repo)
+        }
+    }
+
+    /// The old and the new text of `file`. An added file has no old side and a
+    /// deleted one no new side: both read as empty.
+    pub fn both(&self, file: &FileDiff) -> Result<(Cow<'_, str>, Cow<'_, str>), Unread> {
+        let read = |side, path: Option<&Path>| {
+            path.map_or_else(|| Ok(Cow::default()), |path| self.read(side, path))
+        };
+        Ok((
+            read(&self.sides.old, file.path_before())?,
+            read(&self.sides.new, file.path_after())?,
+        ))
+    }
+
+    fn read(&self, side: &Side, path: &Path) -> Result<Cow<'_, str>, Unread> {
+        let given = side.spec(path).and_then(|spec| self.from_git.get(&spec));
+        given.map_or_else(
+            || read_side(side, path, self.repo).map(Cow::Owned),
+            |text| Ok(Cow::Borrowed(text.as_str())),
+        )
+    }
+}
+
 /// Read the file the patch names `path` from one side of a diff. Git runs
 /// in `repo` and names a file from there: from the repository top, or for
 /// a file pair from the side's own root.
-pub(super) fn read_side(side: &Side, path: &Path, repo: &Path) -> Result<String, Unread> {
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "by design: a revision spec is text, so a path that is not UTF-8 is not found in a revision"
-    )]
-    let path_str = path.to_string_lossy();
+fn read_side(side: &Side, path: &Path, repo: &Path) -> Result<String, Unread> {
     // With its byte-order mark, as git gives the other side: a mark that only
     // one side keeps would be a change.
     let read = |file: &Path| {
@@ -235,14 +308,14 @@ pub(super) fn read_side(side: &Side, path: &Path, repo: &Path) -> Result<String,
         })
     };
     match side {
-        Side::Rev(rev) => Ok(git_show(&format!("{rev}:{path_str}"), repo)?),
-        Side::Index => Ok(git_show(&format!(":{path_str}"), repo)?),
+        Side::Rev(rev) => Ok(git_show(&in_revision(rev, path), repo)?),
+        Side::Index => Ok(git_show(&in_revision("", path), repo)?),
         Side::WorkingTree => read(path),
         Side::File(root) => read(&file_under(root, path).ok_or_else(|| Unread::Outside {
             path: path.to_path_buf(),
             root: root.clone(),
         })?),
-        Side::Unavailable => Ok(String::new()),
+        Side::Unavailable => Err(Unread::InPatchAlone),
     }
 }
 
@@ -274,11 +347,37 @@ fn git_show(spec: &str, repo: &Path) -> Result<String, GitError> {
 )]
 mod tests {
     use super::*;
+    use crate::diff::parse::parse_unified_diff;
     use crate::diff::tests::{
         ask, commit_all, diff_at, diff_from, from_of, last_commit, log_at, repo_with, run_diff_in,
         setup_test_repo, write_files,
     };
     use crate::git::tests::{git, git_stderr, repo};
+
+    /// The files of a patch that git holds come from one reading of it.
+    #[test]
+    fn git_gives_the_files_of_a_patch_at_once() {
+        let dir = repo_with(&[("a.rs", "fn a() {}\n"), ("b.rs", "fn b() {}\n")]);
+        write_files(dir.path(), &[("a.rs", "fn a() { 1 }\n"), ("c.rs", "")]);
+        git(dir.path(), &["mv", "b.rs", "moved.rs"]);
+        git(dir.path(), &["add", "a.rs", "c.rs"]);
+        for (source, expected) in [
+            (
+                Source::Staged,
+                &["HEAD:a.rs", ":a.rs", ":c.rs", "HEAD:b.rs", ":moved.rs"][..],
+            ),
+            (Source::Uncommitted, &["HEAD:a.rs", "HEAD:b.rs"]),
+        ] {
+            let sides = resolve_sides(&source, dir.path()).unwrap();
+            let raw = run_git_diff(&source, &sides, dir.path()).unwrap();
+            let texts = Texts::of(&parse_unified_diff(&raw), &sides, dir.path());
+            let mut given: Vec<&str> = texts.from_git.keys().map(String::as_str).collect();
+            let mut expected = expected.to_vec();
+            given.sort_unstable();
+            expected.sort_unstable();
+            assert_eq!(given, expected, "{source:?}");
+        }
+    }
 
     /// Every git call that takes a caller's revision ends option parsing
     /// before it, so a revision that reaches git without passing through

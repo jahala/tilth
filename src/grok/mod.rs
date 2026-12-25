@@ -14,19 +14,19 @@ use std::sync::{Mutex, PoisonError};
 use tilth_core::program::callees::{ResolvedCallee, resolve_callees};
 use tilth_core::program::callers::{Lead, Sought, find_callers};
 use tilth_core::program::lang::outline_language;
-use tilth_core::program::scope::decorated_definition_line;
+use tilth_core::program::scope::{Holder, decorated_definition_line};
 use tilth_core::program::spec::OutlineWords;
 use tilth_core::program::table::spec;
 use tilth_core::program::{canonical, scope, shown};
 use tilth_core::{
     BloomFilterCache, Caller, CallerMatch, FileType, Lang, LineRange, OutlineEntry, OutlineKind,
-    Parsed, Walk, WalkConfig, detect_file_type, is_test_file, outline_entries,
+    Parsed, SymbolPath, UnreadSide, Walk, WalkConfig, detect_file_type, outline_entries,
 };
 
 use crate::config::Config;
 use crate::error::{Error, QueryFault, path_error};
 use crate::scope::{Fallback, Scope};
-use crate::types::{Capped, UnreadSide};
+use crate::types::{Capped, FileMatches, Skipped};
 
 /// One question to [`grok`], as both doors ask it.
 #[derive(Debug)]
@@ -238,7 +238,7 @@ fn unread_side_at(path: &Path, parsed: &Parsed, line: u32) -> Option<UnreadSide>
     Some(UnreadSide {
         path: path.to_path_buf(),
         lines: sides.swap_remove(at),
-        defines: entry.name.clone(),
+        name: entry.name.clone(),
     })
 }
 
@@ -477,13 +477,14 @@ pub(crate) struct SiblingEntry {
     pub label: String,
 }
 
-/// A reference to the target from a test file. `test_name` comes from the
-/// enclosing function the call appears in (already populated by the callers walk).
+/// A test that calls the target: the definition its calls are in.
 #[derive(Debug, Clone)]
 pub(crate) struct TestMatch {
     pub path: PathBuf,
+    pub name: Caller,
+    /// The line of its first call.
     pub line: u32,
-    pub test_name: Caller,
+    pub calls: usize,
 }
 
 /// A definition's source as a cap on its lines holds it: the first two
@@ -529,6 +530,8 @@ impl Body {
 #[derive(Debug)]
 pub(crate) struct Answer {
     pub target: ResolvedTarget,
+    /// The target's name, with the type or module that holds it.
+    pub label: SymbolPath,
     /// The target's own source.
     pub body: Body,
     pub callees_internal: Capped<ResolvedCallee>,
@@ -555,13 +558,14 @@ pub(crate) struct Answer {
     /// How many more calls of the target's name the imports of their files
     /// lead to another definition of it.
     pub calls_elsewhere: usize,
+    /// How many lines use the target's name, when nothing calls it.
+    pub named_on: usize,
     /// When the target is a thin wrapper (small body delegating to exactly one
     /// internal callee with no external callees), this holds that callee and
     /// its body. `None` otherwise.
     pub delegate_body: Option<(ResolvedCallee, Body)>,
-    /// Code files the caller walk skipped for size although they name the
-    /// target.
-    pub skipped_large: Vec<PathBuf>,
+    /// What the caller walk did not read although it names the target.
+    pub skipped: Skipped,
 }
 
 /// Resolve the spec, then gather the structural neighborhood within `caps`.
@@ -596,49 +600,65 @@ fn gather(
     let callees = parsed.as_ref().map_or_else(Callees::default, |parsed| {
         callees_of(&target, &canonical_target, parsed, bloom)
     });
-    let (calls, skipped_large) = find_calls(
+    let holder = parsed.as_ref().and_then(|parsed| {
+        scope::definition_holder_at(parsed, &target.path, target.lines.first(), &target.name)
+    });
+    let (calls, skipped) = find_calls(
         &target,
         &canonical_target,
         parsed.as_ref(),
+        holder.as_ref(),
         walk,
         bloom,
-        caps,
+        caps.callers,
     )?;
-    let Calls {
-        callers,
-        tests,
-        elsewhere,
-    } = calls;
-    let siblings = parsed.as_ref().map_or_else(Vec::new, |parsed| {
+    let named_on = if calls.is_empty() {
+        lines_naming(&target, &canonical_target, walk)?
+    } else {
+        0
+    };
+    let siblings = parsed.as_ref().map_or_else(Capped::default, |parsed| {
         collect_siblings(
             &outline_entries(parsed),
             &target,
             &spec(parsed.lang()).words,
+            caps.siblings,
         )
     });
 
     let delegate_body = delegate_body(&target, &content, &callees, caps.body_lines);
     let body = Body::slice(&content, target.lines, caps.body_lines);
+    let owner = match holder {
+        Some(Holder::Owner(owner)) => Some(owner),
+        _ => None,
+    };
+    let label = SymbolPath {
+        owner,
+        name: target.name.clone(),
+    };
+    let Calls {
+        callers,
+        tests,
+        elsewhere,
+    } = calls;
 
     Ok(Answer {
         target,
+        label,
         body,
         callees_internal: Capped::first(callees.internal, caps.callees),
         callees_external: Capped::first(callees.external, caps.callees),
         callees_by_name_only: callees.by_name_only,
         callees_maybe_in: callees.maybe_in,
         callers_matched_by_name: callers.matched_by_name,
-        callers: callers.listed(|site| site),
-        siblings: Capped::first(siblings, caps.siblings),
+        callers: callers.listed(),
+        siblings,
         tests_matched_by_name: tests.matched_by_name,
-        tests: tests.listed(|site| TestMatch {
-            path: site.path,
-            line: site.line,
-            test_name: site.caller,
-        }),
+        tests: tests.listed(caps.tests),
         calls_elsewhere: elsewhere,
+        named_on,
         delegate_body,
-        skipped_large,
+        skipped,
     })
 }
 
@@ -702,41 +722,48 @@ fn delegate_body(
 #[derive(Default)]
 struct Calls {
     callers: CallSites,
-    tests: CallSites,
+    tests: TestCalls,
     /// How many more their imports lead elsewhere.
     elsewhere: usize,
 }
 
 impl Calls {
-    /// Take in what else calls it.
-    fn merge(&mut self, other: Self, caps: GrokCaps) {
-        self.callers.merge(other.callers, caps.callers);
-        self.tests.merge(other.tests, caps.tests);
+    fn is_empty(&self) -> bool {
+        self.callers.total + self.elsewhere == 0 && self.tests.by_test.is_empty()
+    }
+
+    /// Take in what else calls it, and keep `cap` call sites of the callers.
+    fn merge(&mut self, other: Self, cap: usize) {
+        self.callers.merge(other.callers, cap);
+        self.tests.merge(other.tests);
         self.elsewhere += other.elsewhere;
     }
 }
 
-/// Find what calls the target, in one walk, and the files of
-/// [`Answer::skipped_large`]. Its callers and tests are found
-/// by its bare name; its definition's holder, its owner or else its module,
-/// tells which of them may call another definition of the name, however the
-/// target was spelled.
+/// Find what calls the target, in one walk, and what that did not read
+/// ([`Answer::skipped`]). Its callers and tests are found
+/// by its bare name; its definition's `holder` tells which of them may call
+/// another definition of the name, however the target was spelled. Keeps `cap`
+/// call sites of the callers.
 fn find_calls(
     target: &ResolvedTarget,
     canonical_target: &Path,
     parsed: Option<&Parsed>,
+    holder: Option<&Holder>,
     walk: Walk<'_>,
     bloom: &BloomFilterCache,
-    caps: GrokCaps,
-) -> Result<(Calls, Vec<PathBuf>), Error> {
-    let holder = parsed.and_then(|parsed| {
-        scope::definition_holder_at(parsed, &target.path, target.lines.first(), &target.name)
-    });
+    cap: usize,
+) -> Result<(Calls, Skipped), Error> {
     let sought = Sought {
         names: &HashSet::from([target.name.clone()]),
+        known: &HashSet::new(),
         owners_of: &HashSet::new(),
         limits: None,
-        defined_in: parsed.map(|parsed| (canonical_target, parsed)),
+        defined_in: &HashMap::from([(
+            target.name.clone(),
+            HashSet::from([canonical_target.to_path_buf()]),
+        )]),
+        before: parsed.map(|parsed| (canonical_target, parsed)),
     };
     let found: Mutex<HashMap<Lead, Calls>> = Mutex::new(HashMap::new());
     let (walked, leads) = find_callers(sought, walk, bloom, |sites, _| {
@@ -746,29 +773,28 @@ fn find_calls(
                 continue;
             }
             let file = by_lead.entry(lead).or_default();
-            let by_name = holder
-                .as_ref()
-                .is_some_and(|h| h.matched_by_name(site.named_owner()));
-            if site.in_test || is_test_file(&site.path, walk.scope) {
-                file.tests.add(site, by_name, caps.tests);
+            let by_name = holder.is_some_and(|h| h.matched_by_name(site.named_owner()));
+            if site.is_of_a_test(walk.scope) {
+                file.tests.add(site, by_name);
             } else {
-                file.callers.add(site, by_name, caps.callers);
+                file.callers.add(site, by_name, cap);
             }
         }
         let mut found = found.lock().unwrap_or_else(PoisonError::into_inner);
         for (lead, file) in by_lead {
-            found.entry(lead).or_default().merge(file, caps);
+            found.entry(lead).or_default().merge(file, cap);
         }
     })?;
     let mut calls = Calls::default();
     for (lead, found) in found.into_inner().unwrap_or_else(PoisonError::into_inner) {
         if leads.lead_away(&target.name, &lead) {
-            calls.elsewhere += found.callers.total + found.tests.total;
+            calls.elsewhere += found.callers.total + found.tests.total();
         } else {
-            calls.merge(found, caps);
+            calls.merge(found, cap);
         }
     }
-    Ok((calls, walked.skipped_large))
+    let skipped = Skipped::by_calls(walked.skipped_large, walked.unread_sides);
+    Ok((calls, skipped))
 }
 
 /// Call sites counted in full, with only the first ones kept, up to a cap:
@@ -806,12 +832,69 @@ impl CallSites {
         self.kept.truncate(cap);
     }
 
-    /// The sites kept, each as `row` lists it, and how many there are.
-    fn listed<T>(self, row: impl Fn(CallerMatch) -> T) -> Capped<T> {
+    /// The sites kept, and how many there are.
+    fn listed(self) -> Capped<CallerMatch> {
         Capped {
-            rows: self.kept.into_iter().map(|(_, site)| row(site)).collect(),
+            rows: self.kept.into_iter().map(|(_, site)| site).collect(),
             found: self.total,
         }
+    }
+}
+
+/// The tests that call a target.
+#[derive(Default)]
+struct TestCalls {
+    /// Some call's syntax does not name the target's holder.
+    matched_by_name: bool,
+    /// The line of the first call of each, by its file and name, and how many
+    /// it makes.
+    by_test: HashMap<(PathBuf, Caller), (u32, usize)>,
+}
+
+impl TestCalls {
+    fn add(&mut self, site: CallerMatch, matched_by_name: bool) {
+        self.matched_by_name |= matched_by_name;
+        self.count((site.path, site.caller), site.line, 1);
+    }
+
+    fn count(&mut self, test: (PathBuf, Caller), line: u32, calls: usize) {
+        let (first, total) = self.by_test.entry(test).or_insert((line, 0));
+        *first = line.min(*first);
+        *total += calls;
+    }
+
+    fn merge(&mut self, other: Self) {
+        self.matched_by_name |= other.matched_by_name;
+        for (test, (line, calls)) in other.by_test {
+            self.count(test, line, calls);
+        }
+    }
+
+    /// How many calls they make.
+    fn total(&self) -> usize {
+        self.by_test.values().map(|(_, calls)| calls).sum()
+    }
+
+    /// The first `cap` tests, and how many there are: every file's first test,
+    /// by path, before any file's second, as [`CallSites`] spreads its sites.
+    fn listed(self, cap: usize) -> Capped<TestMatch> {
+        let tests = self.by_test.into_iter();
+        let mut tests: Vec<TestMatch> = tests
+            .map(|((path, name), (line, calls))| TestMatch {
+                path,
+                name,
+                line,
+                calls,
+            })
+            .collect();
+        tests.sort_unstable_by(|a, b| (&a.path, a.line).cmp(&(&b.path, b.line)));
+        let mut ranked: Vec<(usize, TestMatch)> = Vec::with_capacity(tests.len());
+        for test in tests {
+            let before = ranked.last().filter(|(_, last)| last.path == test.path);
+            ranked.push((before.map_or(0, |(rank, _)| rank + 1), test));
+        }
+        ranked.sort_by_key(|(rank, _)| *rank);
+        Capped::first(ranked.into_iter().map(|(_, test)| test).collect(), cap)
     }
 }
 
@@ -842,6 +925,31 @@ fn is_self_definition(
     callee.file == canonical_target && callee.lines.first() == target.lines.first()
 }
 
+/// Whether `line` of the file at `path` is one of the target's.
+fn is_in(target: &ResolvedTarget, canonical_target: &Path, path: &Path, line: u32) -> bool {
+    // The walker's paths keep the scope's spelling, which is the target's
+    // own path when the scope sits behind a symlink.
+    (path == canonical_target || path == target.path) && target.lines.holds(line)
+}
+
+/// How many lines hold the target's name, but for definitions of it and what
+/// the target says of itself.
+fn lines_naming(
+    target: &ResolvedTarget,
+    canonical_target: &Path,
+    walk: Walk<'_>,
+) -> Result<usize, Error> {
+    let found = crate::search::symbol::search(&target.name, walk, None, false)?;
+    let lines_in = |file: &FileMatches| {
+        let lines = file.lines.iter();
+        let own = lines.filter(|&&line| is_in(target, canonical_target, &file.path, line));
+        own.count()
+    };
+    // One of them is its definition's.
+    let own = found.places.iter().map(lines_in).sum::<usize>();
+    Ok(found.usages.saturating_sub(own.saturating_sub(1)))
+}
+
 /// Is this caller match a recursive call from inside the target's own body?
 /// Both the call site and the enclosing function must match the target.
 fn is_recursive_call_site(
@@ -852,24 +960,22 @@ fn is_recursive_call_site(
     // Edge case: a legitimately distinct same-named call site nested inside the
     // target body (e.g. a recursive closure with the same name) would also be
     // filtered here. Acceptable tradeoff — true self-recursion is the common case.
-    // The walker's paths keep the scope's spelling, which is the target's
-    // own path when the scope sits behind a symlink.
-    (m.path == canonical_target || m.path == target.path)
-        && target.lines.holds(m.line)
+    is_in(target, canonical_target, &m.path, m.line)
         && matches!(&m.caller, Caller::Definition(path) if path.name == target.name)
 }
 
 /// Collect siblings of the target: peer methods if the target is a method,
 /// otherwise peer top-level definitions in the same file.
 ///
-/// Skips imports/exports (noise) and the target itself. Sorted by:
-/// functions/methods first, an `impl`, which defines no name, last, then
-/// alphabetical.
+/// Skips imports/exports (noise) and the target itself. Functions and methods
+/// come first, and an `impl`, which defines no name, last. The `cap` keeps
+/// those that stand nearest to the target, listed as they stand in the file.
 fn collect_siblings(
     entries: &[OutlineEntry],
     target: &ResolvedTarget,
     words: &OutlineWords,
-) -> Vec<SiblingEntry> {
+    cap: usize,
+) -> Capped<SiblingEntry> {
     let parent = entries.iter().find(|e| {
         e.children
             .iter()
@@ -883,24 +989,27 @@ fn collect_siblings(
         .filter(|e| !matches!(e.kind, OutlineKind::Import | OutlineKind::Export))
         .filter(|e| !(e.start_line == target.lines.first() && e.defines(&target.name)))
         .collect();
-    siblings.sort_by_key(|e| {
-        let is_impl = e.kind == OutlineKind::Impl;
-        (e.kind != OutlineKind::Function, is_impl, &e.name)
-    });
+    let found = siblings.len();
+    let by_kind = |e: &OutlineEntry| (e.kind != OutlineKind::Function, e.kind == OutlineKind::Impl);
+    let at = target.lines.first();
+    siblings.sort_by_key(|e| (by_kind(e), e.start_line.abs_diff(at)));
+    siblings.truncate(cap);
+    siblings.sort_by_key(|e| (by_kind(e), e.start_line));
 
     let label = |e: &OutlineEntry| {
         e.signature
             .clone()
             .unwrap_or_else(|| words.of(e.kind).into())
     };
-    siblings
-        .into_iter()
-        .map(|e| SiblingEntry {
-            name: e.name.clone(),
-            lines: e.lines(),
-            label: label(e),
-        })
-        .collect()
+    let rows = siblings.into_iter().map(|e| SiblingEntry {
+        name: e.name.clone(),
+        lines: e.lines(),
+        label: label(e),
+    });
+    Capped {
+        rows: rows.collect(),
+        found,
+    }
 }
 
 #[cfg(test)]
@@ -1083,7 +1192,8 @@ mod tests {
             assert_eq!((target.name.as_str(), target.lines.first()), (name, line));
             let parsed = Parsed::new(source.to_string(), Lang::JavaScript).unwrap();
             let entries = outline_entries(&parsed);
-            let siblings = collect_siblings(&entries, &target, &spec(Lang::JavaScript).words);
+            let siblings =
+                collect_siblings(&entries, &target, &spec(Lang::JavaScript).words, 8).rows;
             let names: Vec<&str> = siblings.iter().map(|s| s.name.as_str()).collect();
             assert_eq!(names, [sibling], "{asked}");
         }
@@ -1640,9 +1750,78 @@ mod tests {
         let out = whole(&result, tmp.path());
         let note = elsewhere_note(2, ["New"]).unwrap();
         assert!(
-            out.contains(&format!("## callers (1)\n{note}\n  app/main.go\n")),
+            out.contains(&format!("## callers (1)\n> {note}\n  app/main.go\n")),
             "{out}"
         );
+    }
+
+    /// A merge conflict is parsed on one side alone, and the other may call.
+    #[test]
+    fn grok_names_the_unread_side_of_a_conflict_that_calls_the_target() {
+        let tmp = tempfile::tempdir().unwrap();
+        write_fixture(tmp.path(), "c.rs", UNREAD_THEIRS_FIXTURE);
+        let out = whole(&grok_fx_c(tmp.path(), "shared"), tmp.path());
+        let note =
+            "> 1 side of a merge conflict holds a call of `shared` and was not read: c.rs:7-8\n";
+        assert!(
+            out.contains("## callers (1)\n") && out.contains(note),
+            "{out}"
+        );
+    }
+
+    /// A test that calls the target often is one test, so the cap counts
+    /// tests: every file's first before any file's second.
+    #[test]
+    fn grok_lists_a_test_once_with_its_count_of_calls() {
+        let tmp = tempfile::tempdir().unwrap();
+        write_fixture(tmp.path(), "lib.py", "def target():\n    return 1\n");
+        let mut many = String::from("from lib import target\n");
+        for i in 0..9 {
+            let _ = write!(many, "\ndef test_{i}():\n    target()\n    target()\n");
+        }
+        write_fixture(tmp.path(), "test_a.py", &many);
+        let one = "from lib import target\n\ndef test_b():\n    target()\n";
+        write_fixture(tmp.path(), "test_b.py", one);
+        let result = grok_fx_c(tmp.path(), "target");
+        assert_eq!((result.tests.rows.len(), result.tests.found), (8, 10));
+        let out = whole(&result, tmp.path());
+        assert!(out.contains("## tests (8 of 10)\n"), "{out}");
+        assert!(out.contains("test_a.py:4 ×2\n"), "{out}");
+        assert!(out.contains("test_b.py:4\n"), "{out}");
+    }
+
+    /// A function that is only passed on has no call, and lines that name it.
+    /// The lines of the function itself are not among them.
+    #[test]
+    fn grok_says_when_a_name_has_uses_but_no_call() {
+        let tmp = tempfile::tempdir().unwrap();
+        let source = "function handler(n) { return n && handler(n - 1); }\n\
+                      function other() {}\nfunction called() {}\ncalled();\n\
+                      app.get(\"/\", handler);\n";
+        write_fixture(tmp.path(), "a.js", source);
+        let note = "## callers (0)\n> No call found. 1 other line names `handler`, ";
+        for (target, is_said) in [("handler", true), ("other", false), ("called", false)] {
+            let out = whole(&grok_fx_c(tmp.path(), target), tmp.path());
+            assert_eq!(out.contains("No call found"), is_said, "{out}");
+            assert_eq!(out.contains(note), is_said, "{out}");
+        }
+    }
+
+    /// The header is a label that names the target alone, as a caller's does.
+    #[test]
+    fn the_header_names_the_type_that_holds_the_target() {
+        let tmp = tempfile::tempdir().unwrap();
+        let source = "class Shape {\n public:\n  int area() const { return 1; }\n};\n\
+                      int free_one() { return 2; }\n";
+        write_fixture(tmp.path(), "a.h", source);
+        for (target, header) in [
+            ("a.h:3", "# grok: Shape.area [a.h:3]\n"),
+            ("area", "# grok: Shape.area [a.h:3]\n"),
+            ("free_one", "# grok: free_one [a.h:5]\n"),
+        ] {
+            let out = whole(&grok_fx_c(tmp.path(), target), tmp.path());
+            assert!(out.starts_with(header), "{out}");
+        }
     }
 
     /// Many callers in test files fill the tests section; the callers section
@@ -1980,7 +2159,7 @@ mod tests {
             make_entry(OutlineKind::Function, "beta", 17, 20),
         ];
         let target = target_in_file("target", 5, 10, "src/a.rs");
-        let sibs = collect_siblings(&entries, &target, &spec(Lang::Python).words);
+        let sibs = collect_siblings(&entries, &target, &spec(Lang::Python).words, 8).rows;
         let names: Vec<&str> = sibs.iter().map(|s| s.name.as_str()).collect();
         assert_eq!(names, vec!["alpha", "beta"]);
     }
@@ -2002,7 +2181,7 @@ mod tests {
             make_entry(OutlineKind::Function, "unrelated_top_level", 60, 65),
         ];
         let target = target_in_file("target", 5, 10, "src/a.rs");
-        let sibs = collect_siblings(&entries, &target, &spec(Lang::Python).words);
+        let sibs = collect_siblings(&entries, &target, &spec(Lang::Python).words, 8).rows;
         let names: Vec<&str> = sibs.iter().map(|s| s.name.as_str()).collect();
         assert_eq!(
             names,
@@ -2021,7 +2200,7 @@ mod tests {
             make_entry(OutlineKind::Property, "size", 24, 24),
         ];
         let target = target_in_file("target", 5, 10, "src/a.rs");
-        let sibs = collect_siblings(&entries, &target, &spec(Lang::Python).words);
+        let sibs = collect_siblings(&entries, &target, &spec(Lang::Python).words, 8).rows;
         let kinds: Vec<&str> = sibs.iter().map(|s| s.label.as_str()).collect();
         assert_eq!(
             kinds,
@@ -2040,9 +2219,32 @@ mod tests {
             make_entry(OutlineKind::Struct, "Searcher", 16, 18),
         ];
         let target = target_in_file("target", 5, 10, "src/a.rs");
-        let sibs = collect_siblings(&entries, &target, &spec(Lang::Rust).words);
+        let sibs = collect_siblings(&entries, &target, &spec(Lang::Rust).words, 8).rows;
         let names: Vec<&str> = sibs.iter().map(|s| s.name.as_str()).collect();
         assert_eq!(names, ["Searcher", "Config"]);
+    }
+
+    /// A header of many macros does not fill the list with them: the cap
+    /// keeps the functions beside the target, as they stand in the file.
+    #[test]
+    fn siblings_past_the_cap_are_those_farthest_from_the_target() {
+        let at = |name, line| make_entry(OutlineKind::Function, name, line, line);
+        let entries = [
+            at("ALPHA", 1),
+            at("BETA", 2),
+            at("before", 9),
+            at("target", 10),
+            at("after", 11),
+            at("later", 13),
+            at("last", 90),
+        ];
+        let target = target_in_file("target", 10, 10, "a.h");
+        let siblings = collect_siblings(&entries, &target, &spec(Lang::Cpp).words, 3);
+        let names: Vec<&str> = siblings.rows.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(
+            (names, siblings.found),
+            (vec!["before", "after", "later"], 6)
+        );
     }
 
     // -- grok end-to-end integration ------------------------------------
@@ -2138,7 +2340,7 @@ fn test_calls_target() {
             .tests
             .rows
             .iter()
-            .map(|t| t.test_name.to_string())
+            .map(|t| t.name.to_string())
             .collect();
         assert!(
             test_names.iter().any(|n| n == "test_calls_target"),
@@ -2286,7 +2488,7 @@ fn integration_calls_target() {
             .tests
             .rows
             .iter()
-            .map(|t| t.test_name.to_string())
+            .map(|t| t.name.to_string())
             .collect();
         test_names.sort_unstable();
         assert_eq!(

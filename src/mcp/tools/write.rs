@@ -47,13 +47,20 @@ impl<'a> Request<'a> {
         }
         let server_dir = server_root.map(ServerRoot::dir);
         let base = self.root.map_or_else(|| default_dir(server_root), Ok);
+        let boundary = Boundary::of(self.scope, self.root.or(server_dir));
+        let is_named = self.scope.or(self.root).is_some();
+        let named = boundary.dir().filter(|_| is_named);
+        let callers_in = named
+            .map_or_else(|| base.clone(), Ok)
+            .map(Path::to_path_buf);
         Ok(write::Request {
             entries: (0..)
                 .zip(self.files)
                 .map(|(i, file)| read_entry(i, file, &base))
                 .collect(),
             call: Call {
-                boundary: Boundary::of(self.scope, self.root.or(server_dir)),
+                boundary,
+                callers_in,
                 server_root: server_dir
                     .filter(|_| self.root.is_none())
                     .map(Path::to_path_buf),
@@ -1815,5 +1822,33 @@ mod tests {
             assert_eq!(out.matches("Hash mismatch").count(), 1, "{case}: {out}");
             assert_eq!(std::fs::read_to_string(&path).unwrap(), text, "{case}");
         }
+    }
+
+    /// A server with no project of its own has the file system or the home
+    /// folder for its root. An edit outside any package says that its callers
+    /// were not looked for there.
+    #[test]
+    fn an_edit_outside_a_package_looks_for_no_callers_in_a_wide_server_root() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("lib.rs");
+        std::fs::write(&path, "fn target() {}\n").unwrap();
+        let top = dir.path().ancestors().last().unwrap().to_path_buf();
+        let anchor = Anchor::of(1, "fn target() {}").to_string();
+        let args = serde_json::json!({
+            "files": [{"path": path.to_str().unwrap(),
+                       "edits": [{"start": anchor, "content": "fn target(n: u8) {}"}]}],
+        });
+        let out = tool_write(
+            &args,
+            &fresh_bloom(),
+            WalkConfig::default(),
+            Some(&ServerRoot::found(top, None)),
+            &no_limit(),
+        )
+        .unwrap();
+        assert!(
+            out.contains("callers of `target` not checked: the call names no folder"),
+            "{out}"
+        );
     }
 }

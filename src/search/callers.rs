@@ -15,10 +15,10 @@ use crate::error::Error;
 use crate::search::locations::{self, Found};
 use crate::search::symbol::word_matcher;
 use crate::search::{Query, ShownBody, print};
-use crate::types::{Capped, FileMatches};
-use tilth_core::program::callers::{Lead, Sought, find_callers};
+use crate::types::{Capped, FileMatches, Skipped};
+use tilth_core::program::callers::{Callable, Lead, Sought, find_callers};
 use tilth_core::program::scope;
-use tilth_core::{BloomFilterCache, Caller, CallerMatch, LineRange, SymbolPath, Walk};
+use tilth_core::{BloomFilterCache, Caller, CallerMatch, LineRange, Walk};
 
 const MAX_MATCHES: usize = 10;
 /// Max unique caller functions to trace for 2nd hop. Above this = wide fan-out, skip.
@@ -34,7 +34,7 @@ struct TargetSites {
     /// Where every call site is.
     places: Vec<FileMatches>,
     /// Every distinct function or type a site sits in, for the second hop.
-    caller_names: HashSet<SymbolPath>,
+    callers: HashSet<Callable>,
     /// Every distinct owner a site's syntax names (see
     /// `CallerMatch::named_owner`), `None` for a site that names none.
     named_owners: HashSet<Option<String>>,
@@ -57,7 +57,7 @@ impl TargetSites {
     /// Takes in the `other` sites, and keeps the first `keep` of both.
     fn merge(&mut self, other: Self, keep: usize, scope: &Path, context: Option<&Path>) {
         self.places.extend(other.places);
-        self.caller_names.extend(other.caller_names);
+        self.callers.extend(other.callers);
         self.named_owners.extend(other.named_owners);
         self.kept.extend(other.kept);
         rank_callers(&mut self.kept, scope, context);
@@ -77,20 +77,22 @@ impl TargetSites {
 /// the order files arrive in. Only `keep` sites per target and lead are held
 /// at once, which keeps memory flat on a large tree: each site holds its
 /// file's text. The sites of a lead that reaches no definition are counted
-/// alone. Also returns the code files skipped for size that hold a target.
+/// alone. Also returns the code that holds a target and was not read.
 fn collect_sites(
     targets: &HashSet<String>,
     walk: Walk<'_>,
     bloom: &BloomFilterCache,
     context: Option<&Path>,
     keep: usize,
-) -> Result<(HashMap<String, TargetSites>, Vec<PathBuf>), Error> {
+) -> Result<(HashMap<String, TargetSites>, Skipped), Error> {
     let merged: Mutex<HashMap<(String, Lead), TargetSites>> = Mutex::new(HashMap::new());
     let sought = Sought {
         names: targets,
+        known: &HashSet::new(),
         owners_of: &HashSet::new(),
         limits: None,
-        defined_in: None,
+        defined_in: &HashMap::new(),
+        before: None,
     };
     let (walked, leads) = find_callers(sought, walk, bloom, |sites, _| {
         let mut by_lead: HashMap<(String, Lead), TargetSites> = HashMap::new();
@@ -103,9 +105,7 @@ fn collect_sites(
                     lines: vec![m.line],
                 }),
             }
-            if let (Caller::Definition(path), true) = (&m.caller, m.caller_is_callable) {
-                entry.caller_names.insert(path.clone());
-            }
+            entry.callers.extend(Callable::around(&m));
             entry
                 .named_owners
                 .insert(m.named_owner().map(str::to_string));
@@ -149,7 +149,8 @@ fn collect_sites(
             is_same
         });
     }
-    Ok((by_target, walked.skipped_large))
+    let skipped = Skipped::by_calls(walked.skipped_large, walked.unread_sides);
+    Ok((by_target, skipped))
 }
 
 /// Scan the files `walk` visits for the literal `target` byte sequence.
@@ -164,11 +165,7 @@ fn target_seen_in_scope(target: &str, walk: Walk<'_>) -> bool {
         // One finder per walker thread, its buffers reused for every file.
         let mut finder = tilth_core::program::source::StreamFinder::new(target.as_bytes());
         move |path: &Path| {
-            // Streamed through the finder's buffer, so a multi-gigabyte file
-            // costs one chunk of memory, and the scan stops at the first
-            // match. The open never blocks, so a pipe swapped in for the
-            // file after the walk listed it reads as empty. A file that
-            // cannot be read counts as not naming the target.
+            // Read in chunks: the file can be of any size.
             let is_seen = tilth_core::program::source::OpenFile::open(path)
                 .ok()
                 .flatten()
@@ -211,11 +208,11 @@ pub(super) fn answer<'a>(
         .iter()
         .map(|&target| {
             let name = called_name(target);
-            // The walk lists a file that holds any of the names.
-            let holding = skipped
-                .iter()
-                .filter(|file| tilth_core::program::source::file_mentions(file, &[name]));
-            let skipped: Vec<PathBuf> = holding.cloned().collect();
+            // The walk lists what holds any of the names.
+            let mut skipped = skipped.clone();
+            let holds = |file: &PathBuf| tilth_core::program::source::file_mentions(file, &[name]);
+            skipped.too_large.retain(holds);
+            skipped.unread_sides.retain(|side| side.name == name);
             let found = by_target.get(name);
             if let Some(sites) = found.filter(|sites| !sites.kept.is_empty()) {
                 let bodies = bodies(&sites.kept, expand, &mut shown);
@@ -258,12 +255,12 @@ pub(super) fn answer<'a>(
 }
 
 /// `target`'s part: its kept sites, each with what `bodies` holds of its
-/// caller, the second hop, and the `skipped` files that hold its name.
+/// caller, the second hop, and what was `skipped` although it holds its name.
 fn part<'a>(
     target: &'a str,
     found: &TargetSites,
     bodies: Vec<Option<CallerBody>>,
-    skipped: Vec<PathBuf>,
+    skipped: Skipped,
     walk: Walk<'_>,
     bloom: &BloomFilterCache,
 ) -> Result<CallerPart<'a>, Error> {
@@ -287,7 +284,7 @@ fn part<'a>(
         marker: word_matcher(target, called_name(target))?,
         sites,
         locations: None,
-        impact: impact(&found.caller_names, &found.kept, walk, bloom),
+        impact: impact(&found.callers, &found.kept, walk, bloom),
         skipped,
         left_out: None,
     }))
@@ -296,14 +293,18 @@ fn part<'a>(
 /// What each of `calls` shows of the function that makes it, while the
 /// `left` slots last: its source, which spends one, or for a function among
 /// the `shown`, whose source is higher up in the answer, a pointer at it. A
-/// call in no function shows neither.
+/// call in no function shows neither, nor does one in a caller of one line,
+/// which the answer shows as it is.
 fn bodies(
     calls: &[CallerMatch],
     mut left: usize,
     shown: &mut HashSet<ShownBody>,
 ) -> Vec<Option<CallerBody>> {
     let body = |call: &CallerMatch| {
-        let range = call.caller_range.filter(|_| left > 0)?;
+        let range = call.caller_range.filter(|range| range.count() > 1)?;
+        if left == 0 {
+            return None;
+        }
         if !shown.insert((call.path.clone(), range.first())) {
             return Some(CallerBody::Above(range));
         }
@@ -378,34 +379,31 @@ impl Hop2File {
 
 /// The second hop: the functions that call the target's callers, found by
 /// their bare names. `None` when the callers fan out past
-/// `IMPACT_FANOUT_THRESHOLD`, or when none is called.
+/// `IMPACT_FANOUT_THRESHOLD`, or when none is called in all there is to read.
 ///
-/// `caller_names` holds every caller of the target that code may call, not
+/// `callers` holds every caller of the target that code may call, not
 /// only the kept sites', so the fan-out check and the affected total count
 /// them all.
 fn impact(
-    caller_names: &HashSet<SymbolPath>,
+    callers: &HashSet<Callable>,
     kept: &[CallerMatch],
     walk: Walk<'_>,
     bloom: &BloomFilterCache,
 ) -> Option<Impact> {
-    if caller_names.is_empty() || caller_names.len() > IMPACT_FANOUT_THRESHOLD {
+    if callers.is_empty() || callers.len() > IMPACT_FANOUT_THRESHOLD {
         return None;
     }
 
-    // Filter out hop-1 matches (same file+line = same call site)
+    // The lines the answer lists as calls of the target.
     let hop1_locations: HashSet<(PathBuf, u32)> =
         kept.iter().map(|c| (c.path.clone(), c.line)).collect();
 
-    // A caller has its owner (`Service.run`); a call site names the method
-    // alone (`s.run()`), so the second hop looks for the bare names. A site
-    // of a method name that several types define could reach any of them,
-    // so those sites are counted apart instead of listed as affected. The
-    // walk that finds the sites also finds the types that define each
-    // method name, from the same parse.
+    // A call names a method without its type (`s.run()`), so one of a name
+    // that several types define could reach any of them: such calls are
+    // counted apart, and the walk also asks who defines each method's name.
     let mut hop2_targets: HashSet<String> = HashSet::new();
     let mut method_names: HashSet<String> = HashSet::new();
-    for path in caller_names {
+    for Callable { path, .. } in callers {
         hop2_targets.insert(path.name.clone());
         if path.owner.is_some() {
             method_names.insert(path.name.clone());
@@ -414,9 +412,11 @@ fn impact(
 
     let sought = Sought {
         names: &hop2_targets,
+        known: callers,
         owners_of: &method_names,
         limits: None,
-        defined_in: None,
+        defined_in: &HashMap::new(),
+        before: None,
     };
     let (walked, leads) = find_callers(sought, walk, bloom, |sites, owners| {
         Hop2File::new(sites, owners, &hop1_locations)
@@ -425,10 +425,8 @@ fn impact(
 
     let ambiguous = ambiguous(&walked.per_file);
 
-    // Per file: each calling function once, at its first call by line of a
-    // name not ambiguous. The listing is the first `IMPACT_MAX_RESULTS` of
-    // those by depth, path and line; the count of distinct functions is kept
-    // in full for the "... and N more" line and the affected total.
+    // Each function counts once, at its first call of a name that is not
+    // ambiguous; all count toward the total, though only the first are listed.
     let mut unique_total = 0;
     let mut listed: Vec<Reached> = Vec::new();
     let mut unattributed: HashMap<&str, usize> = HashMap::new();
@@ -458,7 +456,8 @@ fn impact(
         }
         unique_total += functions.len();
     }
-    if unique_total == 0 && unattributed.is_empty() && elsewhere.is_empty() {
+    let skipped = Skipped::by_calls(walked.skipped_large, walked.unread_sides);
+    if unique_total == 0 && unattributed.is_empty() && elsewhere.is_empty() && skipped.is_empty() {
         return None;
     }
     listed.sort_by(|a, b| {
@@ -483,8 +482,9 @@ fn impact(
             found: unique_total,
         },
         unattributed,
-        affected: caller_names.len() + unique_total,
-        at_least: !walked.skipped_large.is_empty(),
+        affected: callers.len() + unique_total,
+        names: hop2_targets.into_iter().collect(),
+        skipped,
         method_calls_by_name,
         elsewhere,
     })
@@ -504,12 +504,10 @@ fn ambiguous(files: &[Hop2File]) -> HashMap<&str, usize> {
         .collect()
 }
 
-/// Simple ranking: context file first, then by path length (proximity
-/// heuristic), then by path and line. Stable, so two calls on one line keep
-/// their order.
+/// Orders `callers`: the context file's first, then those nearest to `scope`,
+/// then by path and line. Stable, so two calls on one line keep their order.
 fn rank_callers(callers: &mut [CallerMatch], scope: &Path, context: Option<&Path>) {
     callers.sort_by(|a, b| {
-        // Context file wins
         if let Some(ctx) = context {
             match (a.path == ctx, b.path == ctx) {
                 (true, false) => return std::cmp::Ordering::Less,
@@ -518,7 +516,6 @@ fn rank_callers(callers: &mut [CallerMatch], scope: &Path, context: Option<&Path
             }
         }
 
-        // Shorter paths (more similar to scope) rank higher
         path_depth(&a.path, scope)
             .cmp(&path_depth(&b.path, scope))
             .then_with(|| a.path.cmp(&b.path))
@@ -543,6 +540,7 @@ mod tests {
     use std::fmt::Write as _;
     use tilth_core::WalkConfig;
     use tilth_core::program::cache::OutlineCache;
+    use tilth_core::program::fixtures::UNREAD_THEIRS_FIXTURE;
 
     /// The callers answer for the targets `query` lists, over `walk`, the
     /// first `expand` sites with their source.
@@ -748,7 +746,7 @@ mod tests {
             .join(" + ");
         std::fs::write(
             dir.path().join("lib.rs"),
-            format!("pub fn target_fn() -> u32 {{ 1 }}\nfn caller() -> u32 {{ {pad} + target_fn() + {pad} }}\n"),
+            format!("pub fn target_fn() -> u32 {{ 1 }}\nfn caller() -> u32 {{\n{pad} + target_fn() + {pad}\n}}\n"),
         )
         .unwrap();
         let out = callers_of(
@@ -1152,7 +1150,7 @@ mod tests {
 
         write("use.go", "package gin\n\nfunc use() { Error() }\n");
         let out = callers();
-        assert!(out.contains(&format!("— 1 call site\n{note}\n")), "{out}");
+        assert!(out.contains(&format!("— 1 call site\n> {note}\n")), "{out}");
         assert!(!out.contains("errors_test.go"), "{out}");
     }
 
@@ -1194,5 +1192,133 @@ mod tests {
         );
         assert!(out.contains("1 function affected across 2 hops."), "{out}");
         assert!(out.contains(&elsewhere_note(1, ["New"]).unwrap()), "{out}");
+    }
+
+    /// What a caller search of `target` in `files` says.
+    fn callers_in(files: &[(&str, &str)], target: &str) -> String {
+        let dir = tempfile::tempdir().unwrap();
+        for (file, text) in files {
+            std::fs::write(dir.path().join(file), text).unwrap();
+        }
+        let walk = Walk::new(dir.path(), WalkConfig::default());
+        callers_of(target, walk, 0, false)
+    }
+
+    /// A Ruby `run` is called from Ruby. The calls and the types of a `run`
+    /// in Elixir and Rust are of other programs.
+    #[test]
+    fn a_second_hop_stays_in_the_language_of_the_caller() {
+        let out = callers_in(
+            &[
+                (
+                    "a.rb",
+                    "class Job\n  def run\n    target\n    target()\n  end\nend\n",
+                ),
+                ("top.rb", "def top(job)\n  job.run()\nend\n"),
+                (
+                    "b.ex",
+                    "defmodule Other do\n  def run(x), do: x\n  def go(x), do: run(x)\nend\n",
+                ),
+                (
+                    "c.rs",
+                    "struct A;\nimpl A {\n    fn run(&self) {}\n}\nfn go(a: A) { a.run() }\n",
+                ),
+            ],
+            "target",
+        );
+        let hop = out.split_once("(2nd hop) --\n").expect("a second hop").1;
+        assert!(hop.contains("top.rb:2  -> run"), "{hop}");
+        assert!(
+            !hop.contains("go") && !hop.contains("not attributed"),
+            "{hop}"
+        );
+        assert!(hop.contains("2 functions affected across 2 hops"), "{hop}");
+    }
+
+    /// `x.data()` calls a member, never the type `data`.
+    #[test]
+    fn a_second_hop_follows_a_type_to_no_call_on_a_value() {
+        let out = callers_in(
+            &[
+                ("a.cpp", "struct data { int n = target(); };\n"),
+                ("b.cpp", "int member(vec x) { return x.data(); }\n"),
+                ("c.cpp", "void make() { data(); }\n"),
+            ],
+            "target",
+        );
+        let hop = out.split_once("(2nd hop) --\n").expect("a second hop").1;
+        assert!(hop.contains("make"), "{hop}");
+        assert!(!hop.contains("member"), "{hop}");
+    }
+
+    /// Where nothing calls the caller but a file too large to read names it,
+    /// the second hop says so.
+    #[test]
+    fn a_second_hop_that_found_nothing_names_the_file_it_did_not_read() {
+        let limit = usize::try_from(tilth_core::program::source::MAX_FILE_SIZE).unwrap();
+        let pad = "// padding line to push the file over the size limit\n".repeat(limit / 50 + 1);
+        let big = format!("{pad}fn b() {{ mid(); }}\n");
+        let files = [
+            ("lib.rs", "fn target() {}\nfn mid() { target(); }\n"),
+            ("big.rs", &big),
+        ];
+        let out = callers_in(&files, "target");
+        let hop = out.split_once("(2nd hop) --\n").expect("a second hop").1;
+        assert!(
+            hop.contains("contains `mid` and was not searched: big.rs"),
+            "{hop}"
+        );
+        assert!(
+            hop.contains("at least 1 function affected across 2 hops"),
+            "{hop}"
+        );
+    }
+
+    /// The count of the rows left out is a lower bound where the total is.
+    #[test]
+    fn the_rows_a_partial_second_hop_leaves_out_are_a_lower_bound() {
+        let limit = usize::try_from(tilth_core::program::source::MAX_FILE_SIZE).unwrap();
+        let pad = "// padding line to push the file over the size limit\n".repeat(limit / 50 + 1);
+        let big = format!("{pad}fn b() {{ mid(); }}\n");
+        let mut calls = String::from("fn target() {}\nfn mid() { target(); }\n");
+        for i in 0..IMPACT_MAX_RESULTS + 5 {
+            let _ = writeln!(calls, "fn top{i}() {{ mid(); }}");
+        }
+        let out = callers_in(&[("lib.rs", &calls), ("big.rs", &big)], "target");
+        assert!(out.contains("  ... and at least 5 more\n"), "{out}");
+    }
+
+    /// A merge conflict is parsed on one side alone, and the other may call.
+    #[test]
+    fn a_caller_search_names_the_unread_side_of_a_conflict() {
+        let uncalled = UNREAD_THEIRS_FIXTURE.replacen("    shared();\n", "", 1);
+        for (conflict, note) in [
+            (
+                UNREAD_THEIRS_FIXTURE,
+                "> 1 side of a merge conflict holds a call of `shared` and was not read: c.rs:7-8\n",
+            ),
+            (
+                uncalled.as_str(),
+                "> 1 side of a merge conflict holds a call of `shared` and was not read: c.rs:6-7\n",
+            ),
+        ] {
+            let out = callers_in(&[("c.rs", conflict)], "shared");
+            assert!(out.contains(note), "{out}");
+        }
+    }
+
+    /// The `->` line is all of a caller that is one line, so its source would
+    /// say it twice, and one blank line stands before the footer.
+    #[test]
+    fn a_caller_of_one_line_shows_no_source() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = "const app = target();\nfunction top() {\n  target();\n}\n";
+        std::fs::write(dir.path().join("a.js"), source).unwrap();
+        let walk = Walk::new(dir.path(), WalkConfig::default());
+        let out = callers_of("target", walk, 1, false);
+        assert_eq!(out.matches("const app = target();").count(), 1, "{out}");
+        assert!(out.contains("```a.js:2-4\n"), "{out}");
+        let (before, _) = out.rsplit_once("\n(~").unwrap();
+        assert!(before.ends_with("```\n"), "{out}");
     }
 }

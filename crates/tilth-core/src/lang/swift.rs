@@ -12,6 +12,7 @@ use crate::lang::spec::{
     TestRules,
 };
 use crate::lang::treesitter::{is_bodiless, name_fields};
+use crate::types::Lang;
 
 /// Every name; `callee_is_call` keeps the ones a call calls.
 const CALLEE_QUERY: &str = "(simple_identifier) @callee\n";
@@ -115,7 +116,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     line_comment: "//",
     strip_family: None,
     callee_filter: Some(callee_is_call),
-    is_callee_keyword: |_| false,
+    calls_into: &[Lang::C],
     call_forms: CallForms {
         members_bare: true,
         bases: &["inheritance_specifier"],
@@ -137,16 +138,19 @@ const IMPORTS: ImportRules = ImportRules {
     resolver: None,
     module_name: module_by_stem,
     // A module's files share its names, and only the build says which they are.
+    around: None,
     package: Some(Package {
         around: |_, _| vec![String::new()],
         members: Members::Program,
         root: None,
         continues: |_, _| false,
+        is_before_globs: false,
     }),
     names_type: Some(names_type),
     program_wide: None,
     reexports: None,
     private_names: None,
+    prototypes: None,
 };
 
 /// A type has a kind of its own where only a type can stand, and a

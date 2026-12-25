@@ -73,7 +73,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     line_comment: "//",
     strip_family: None,
     callee_filter: None,
-    is_callee_keyword: |_| false,
+    calls_into: &[],
     call_forms: CallForms {
         bases: &["base_clause", "class_interface_clause"],
         ..CallForms::PLAIN
@@ -113,16 +113,19 @@ const IMPORTS: ImportRules = ImportRules {
         outside: None,
     }),
     module_name: module_by_stem,
+    around: None,
     package: Some(Package {
         around: |node, src| vec![namespace(node, src)],
         members: Members::Namespace,
         root: Some("\\"),
         continues: |_, _| false,
+        is_before_globs: false,
     }),
     names_type: Some(names_type),
     program_wide: None,
     reexports: None,
     private_names: None,
+    prototypes: None,
 };
 
 /// The namespace `node` is in: the one whose body holds it, or the last one

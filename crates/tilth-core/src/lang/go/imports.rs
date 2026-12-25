@@ -31,23 +31,21 @@ pub(crate) const IMPORTS: ImportRules = ImportRules {
         }),
     }),
     module_name,
+    around: None,
     package: Some(Package {
         around: |node, src| one_package(node, "package_clause", src),
         members: Members::Directory {
-            // It takes a name that starts with `_` or `.` too, which the go
-            // tool ignores and `is_package_file` leaves out.
-            built: |name| {
-                let name = name.as_encoded_bytes();
-                name.ends_with(b".go") && !name.ends_with(b"_test.go")
-            },
+            built: is_package_file,
         },
         root: None,
         continues: |_, _| false,
+        is_before_globs: false,
     }),
     names_type: Some(names_type),
     program_wide: None,
     reexports: None,
     private_names: None,
+    prototypes: None,
 };
 
 /// A type has a kind of its own where only a type can stand. A conversion
@@ -251,10 +249,9 @@ fn package_files(dir: &Path) -> Vec<PathBuf> {
     files
 }
 
-/// Whether a file named `name` is part of its directory's package when
-/// another package imports it: a `.go` file that is no test (`_test.go`),
-/// and whose name starts with neither `_` nor `.`, which the go tool
-/// ignores.
+/// Whether the package of its directory is built from a file named `name`: a
+/// `.go` file that is no test (`_test.go`), and whose name starts with neither
+/// `_` nor `.`, which the go tool ignores.
 fn is_package_file(name: &std::ffi::OsStr) -> bool {
     Path::new(name).extension().is_some_and(|e| e == "go")
         && name

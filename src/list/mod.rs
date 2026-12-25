@@ -15,6 +15,7 @@ use globset::GlobMatcher;
 use ignore::DirEntry;
 use rayon::prelude::*;
 
+use self::names::Defines;
 use crate::error::Error;
 use tilth_core::Walk;
 use tilth_core::program::walk::{ParallelWalk, walk_builder};
@@ -80,8 +81,8 @@ struct Folder {
 struct File {
     name: OsString,
     bytes: u64,
-    /// The names it defines, in a map; none in any other listing.
-    defines: Vec<String>,
+    /// What it defines, in a map; nothing in any other listing.
+    defines: Defines,
 }
 
 /// The flat list's answer: the first [`MAX_FILES`] matched files in path
@@ -113,7 +114,7 @@ pub(crate) fn list(request: Request<'_>) -> Result<String, Error> {
             depth,
             budget,
         } => Ok(fit::tree(
-            &tree(request.walk, depth, Some(&patterns), |_| Vec::new())?,
+            &tree(request.walk, depth, Some(&patterns), |_| Defines::default())?,
             budget,
         )),
         Ask::Map { budget } => Ok(fit::tree(
@@ -129,7 +130,7 @@ fn tree(
     walk: Walk<'_>,
     depth: Option<usize>,
     patterns: Option<&[GlobMatcher]>,
-    defines: impl Fn(&Path) -> Vec<String> + Sync,
+    defines: impl Fn(&Path) -> Defines + Sync,
 ) -> Result<Tree, Error> {
     let (matched, extensions) = found(walk, depth, patterns)?;
     let files: Vec<_> = matched
@@ -152,7 +153,7 @@ struct Listed<'a> {
     /// Below the root.
     path: &'a Path,
     bytes: u64,
-    defines: Vec<String>,
+    defines: Defines,
 }
 
 impl Tree {
@@ -339,7 +340,7 @@ pub(super) mod tests {
             .map(|(path, bytes)| Listed {
                 path,
                 bytes: *bytes,
-                defines: Vec::new(),
+                defines: Defines::default(),
             })
             .collect();
         Tree::new(OsStr::new("proj"), &files, Vec::new())
@@ -506,5 +507,22 @@ pub(super) mod tests {
         std::fs::remove_dir_all(&root).unwrap();
         assert_eq!(printed(), before);
         assert!(before.1.contains("binary, 5B, image/png"), "{}", before.1);
+    }
+
+    /// A merge conflict is parsed on one side alone, and a map says so where
+    /// the other defines more.
+    #[test]
+    fn a_map_names_the_unread_side_of_a_conflict() {
+        use tilth_core::program::fixtures::UNREAD_THEIRS_FIXTURE;
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("a.rs"), UNREAD_THEIRS_FIXTURE).unwrap();
+        let ask = Ask::Map {
+            budget: DEFAULT_BUDGET,
+        };
+        let walk = Walk::new(tmp.path(), WalkConfig::default());
+        let out = list(Request { ask, walk }).unwrap();
+        let line = "   shared, ours   \
+                    (1 side of a merge conflict holds more names and was not read: 7-8)\n";
+        assert!(out.contains(line), "{out}");
     }
 }

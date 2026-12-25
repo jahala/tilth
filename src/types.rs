@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::SystemTime;
 
-use tilth_core::LineRange;
+use tilth_core::{LineRange, UnreadSide};
 
 /// What the output contains — shown in the header bracket.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -187,18 +187,9 @@ pub enum Skip {
     Minified,
 }
 
-/// A side of a merge conflict that the parse of its file left out, and the
-/// name of a definition on it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct UnreadSide {
-    pub path: PathBuf,
-    pub lines: LineRange,
-    pub defines: String,
-}
-
-/// What a symbol search did not search although it holds the name: files, by
-/// why, and sides of merge conflicts that define it. Each list is sorted.
-#[derive(Debug, Default)]
+/// What a search for definitions or for calls did not read although it holds
+/// one: files, by why, and sides of merge conflicts. Each list is sorted.
+#[derive(Debug, Clone, Default)]
 pub struct Skipped {
     pub too_large: Vec<PathBuf>,
     pub minified: Vec<PathBuf>,
@@ -206,6 +197,15 @@ pub struct Skipped {
 }
 
 impl Skipped {
+    /// What a walk for calls did not read.
+    pub fn by_calls(too_large: Vec<PathBuf>, unread_sides: Vec<UnreadSide>) -> Self {
+        Self {
+            too_large,
+            unread_sides,
+            ..Self::default()
+        }
+    }
+
     pub fn is_empty(&self) -> bool {
         self.too_large.is_empty() && self.minified.is_empty() && self.unread_sides.is_empty()
     }

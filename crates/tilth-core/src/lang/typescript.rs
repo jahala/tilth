@@ -5,6 +5,7 @@ use crate::lang::javascript::{
     CALLEE_QUERY, CONSTANT, EXPORT, MEMBER_FUNCTION, SIBLINGS, declaration, function_value,
 };
 use crate::lang::spec::{CallForms, EntryRules, LangSpec, StdlibRule, StripFamily};
+use crate::types::Lang;
 
 /// What a TypeScript or a TSX node defines. A property of a type written in a
 /// function's signature is local to it.
@@ -66,7 +67,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     line_comment: "//",
     strip_family: Some(StripFamily::JsTs),
     callee_filter: None,
-    is_callee_keyword: |_| false,
+    calls_into: &[Lang::JavaScript, Lang::Tsx],
     call_forms: CallForms {
         bases: &["class_heritage"],
         ..CallForms::PLAIN
