@@ -521,10 +521,9 @@ fn mcp(cli: &Cli, config: Config, launch_dir: io::Result<PathBuf>) -> Result<(),
 }
 
 fn map(cli: &Cli, walk: WalkConfig) -> Result<String, Failure> {
-    let cache = OutlineCache::new();
     let scope =
         cli_dir(&cli.scope, "--map draws a directory's tree", walk).map_err(Failure::Scope)?;
-    Ok(tilth::map::generate(&scope, 3, cli.budget, &cache, walk))
+    tilth::map(tilth_core::Walk::new(&scope, walk), cli.budget).map_err(Failure::Query)
 }
 
 /// The dependencies of the file `query` names.

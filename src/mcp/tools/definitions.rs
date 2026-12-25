@@ -491,7 +491,7 @@ mod tests {
     /// allows 96,000 bytes: 30 answers were lost that way in 45 days (#537).
     #[test]
     fn every_tool_declares_a_limit_its_default_answer_fits() {
-        let largest = crate::fit::bytes(crate::budget::DEFAULT_BUDGET) as u64;
+        let largest = crate::fit::bytes(crate::fit::DEFAULT_BUDGET) as u64;
         for tool in tool_definitions(true) {
             let declared = tool["_meta"]["anthropic/maxResultSizeChars"].as_u64();
             assert!(declared >= Some(largest), "{}: {declared:?}", tool["name"]);

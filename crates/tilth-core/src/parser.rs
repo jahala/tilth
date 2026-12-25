@@ -120,7 +120,7 @@ pub fn tree(grammar: &tree_sitter::Language, text: &str) -> Option<tree_sitter::
 /// tree of the text with the other side of each, and the lines of those
 /// sides. `None` where it left no side out.
 #[must_use]
-pub fn unread_sides(
+pub(crate) fn unread_sides(
     grammar: &tree_sitter::Language,
     text: &str,
     read: &tree_sitter::Tree,

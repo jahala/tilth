@@ -15,6 +15,7 @@ mod canonical;
 mod conflict;
 mod data;
 mod error;
+mod fingerprint;
 mod imports;
 mod index;
 mod lang;

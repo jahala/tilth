@@ -41,7 +41,7 @@ impl<'a> Request<'a> {
                 .map_or(0, |n| usize::try_from(n).unwrap_or(usize::MAX)),
             budget: args
                 .whole_number("budget", 1)?
-                .unwrap_or(crate::budget::DEFAULT_BUDGET),
+                .unwrap_or(crate::fit::DEFAULT_BUDGET),
             root: args.string("root")?.map(Path::new),
         })
     }

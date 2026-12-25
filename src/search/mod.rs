@@ -577,7 +577,7 @@ pub(crate) fn format_token_count(tokens: u64) -> String {
 mod tests {
     use super::spec_tests::lines;
     use super::*;
-    use crate::budget::DEFAULT_BUDGET;
+    use crate::fit::DEFAULT_BUDGET;
     use tilth_core::WalkConfig;
     use tilth_core::program::fixtures::UNREAD_THEIRS_FIXTURE;
 
@@ -618,9 +618,10 @@ mod tests {
         }
     }
 
-    /// An expanded definition hit parses its file once.
+    /// An expanded definition hit parses its file once, and the definition
+    /// search, which parses every file that holds the name, once more.
     #[test]
-    fn an_expanded_hit_parses_its_file_once() {
+    fn an_expanded_hit_parses_its_file_once_beside_the_search() {
         let tmp = tempfile::tempdir().unwrap();
         let engine = "// an expanded hit parses this once\npub fn helper() -> u32 { 1 }\npub fn start() -> u32 {\n    helper()\n}\n";
         std::fs::write(tmp.path().join("engine.rs"), engine).unwrap();
@@ -628,7 +629,7 @@ mod tests {
         let walk = Walk::new(tmp.path(), WalkConfig::default());
         let answer = answer_to(symbols("start"), walk, 2, DEFAULT_BUDGET);
         assert!(answer.contains("helper"), "{answer}");
-        assert_eq!(tilth_core::program::parses::of(engine), 1);
+        assert_eq!(tilth_core::program::parses::of(engine), 2);
     }
 
     // ── end-to-end through search functions ──

@@ -23,7 +23,7 @@ on:
       # edit target
       - "src/write/**"
       # budget target
-      - "src/budget.rs"
+      - "src/fit.rs"
   workflow_dispatch:
     inputs:
       duration_seconds:
