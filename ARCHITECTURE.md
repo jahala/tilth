@@ -1412,7 +1412,10 @@ machinery:
   lists every dependent found by name, since real ones are among
   them. The header counts the dependents found by a name alone; the
   note that explains them shows only with that count and stays with it
-  under any budget. For a target without a grammar and without an
+  under any budget. A row is under "Used by (tests)" where its file is a
+  test file, or its call or import sits in test code inside the file
+  (`Call::in_test`, `ImportLine::in_test`), so one file can have rows in
+  both sections. For a target without a grammar and without an
   importer, a note says that only imports were searched. The
   external-dep stdlib heuristic (`is_stdlib`) is per-language;
   module-path validation (`is_valid_module_path`) avoids treating

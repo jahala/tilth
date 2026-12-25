@@ -304,6 +304,13 @@ pub struct TestRules {
 }
 
 impl TestRules {
+    /// Whether `node`, of a file with this `text`, is in test code that the
+    /// file marks as such.
+    pub(crate) fn is_test_code(&self, node: Node, text: &str) -> bool {
+        let in_source = self.in_source.as_ref();
+        in_source.is_some_and(|tests| (tests.holds)(&node, text.as_bytes()))
+    }
+
     /// The rules of a language whose tooling finds tests by directory alone.
     pub(crate) const BY_DIRECTORY: Self = Self {
         file_name: |_, _| None,

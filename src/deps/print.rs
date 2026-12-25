@@ -202,8 +202,8 @@ impl<'a> Page<'a> {
             result,
             scope,
             head,
-            dependents: rows(listed().filter(|d| !d.is_test), scope, cap(MAX_ROWS)),
-            tests: rows(listed().filter(|d| d.is_test), scope, cap(MAX_ROWS)),
+            dependents: rows(listed(), false, scope, cap(MAX_ROWS)),
+            tests: rows(listed(), true, scope, cap(MAX_ROWS)),
             notes,
             max_symbols: cap(MAX_SYMBOLS),
             budget,
@@ -412,9 +412,15 @@ struct Row<'a> {
     first_of: Option<&'a Path>,
 }
 
-/// The rows of `deps`, in their order. Of one file the first `cap` callers
-/// have a row, and the others one for each kind of `Link` that ties them.
-fn rows<'a>(deps: impl Iterator<Item = &'a Dependent>, scope: &Path, cap: usize) -> Vec<Row<'a>> {
+/// The rows of `deps`, in their order, for what is in test code or for the
+/// rest, as `in_tests` says. Of one file the first `cap` callers have a row,
+/// and the others one for each kind of `Link` that ties them.
+fn rows<'a>(
+    deps: impl Iterator<Item = &'a Dependent>,
+    in_tests: bool,
+    scope: &Path,
+    cap: usize,
+) -> Vec<Row<'a>> {
     let mut out = Vec::new();
     for dep in deps {
         let mut first_of = Some(&*dep.path);
@@ -425,10 +431,13 @@ fn rows<'a>(deps: impl Iterator<Item = &'a Dependent>, scope: &Path, cap: usize)
             });
         };
         let file = rel(&dep.path, scope);
+        let is_here = |in_test| (dep.is_test || in_test) == in_tests;
+        let calls = || dep.calls.iter().filter(|call| is_here(call.in_test));
+        let mut imports = dep.import_lines.iter();
         // One row per caller and link, at its first line. Rows follow their
         // callers' first lines, then their own lines, then the order of `Link`.
         let mut by_caller: BTreeMap<(&Caller, Link), (u32, Vec<&Call>)> = BTreeMap::new();
-        for call in &dep.calls {
+        for call in calls() {
             let row = by_caller
                 .entry((&call.caller, call.link))
                 .or_insert((call.line, Vec::new()));
@@ -440,7 +449,7 @@ fn rows<'a>(deps: impl Iterator<Item = &'a Dependent>, scope: &Path, cap: usize)
             .map(|((caller, link), (line, calls))| (caller, line, link, calls))
             .collect();
         let first_line = |caller: &Caller| {
-            let lines = dep.calls.iter().filter(|call| call.caller == *caller);
+            let lines = calls().filter(|call| call.caller == *caller);
             lines.map(|call| call.line).min()
         };
         // Callers that start on one line keep the order of their text.
@@ -448,10 +457,10 @@ fn rows<'a>(deps: impl Iterator<Item = &'a Dependent>, scope: &Path, cap: usize)
             (first_line(caller), caller.to_string(), line, link)
         });
         // A file whose imports of the target tie none of its calls.
-        if !dep.calls.iter().any(|call| call.link == Link::Imports)
-            && let Some(line) = dep.import_lines.first()
+        if !calls().any(|call| call.link == Link::Imports)
+            && let Some(import) = imports.find(|import| is_here(import.in_test))
         {
-            let loc = format!("{file}:{line}");
+            let loc = format!("{file}:{}", import.line);
             match &dep.via {
                 Some(via) => {
                     let via = rel(via, scope);
@@ -530,7 +539,12 @@ mod tests {
     use crate::deps::{Request, deps};
     use crate::fit::fits;
     use std::path::PathBuf;
-    use tilth_core::{Call, LocalDep, SymbolPath};
+    use tilth_core::{Call, ImportLine, LocalDep, SymbolPath};
+
+    const IMPORT: ImportLine = ImportLine {
+        line: 1,
+        in_test: false,
+    };
 
     /// The caller of a call in the definition `name`, held by `owner`.
     fn caller(owner: Option<&str>, name: &str) -> Caller {
@@ -543,7 +557,7 @@ mod tests {
     /// Ties `dependent` and each of its calls to the target as `link` says.
     fn tie(dependent: &mut Dependent, link: Link) {
         dependent.import_lines = if link == Link::Imports {
-            vec![1]
+            vec![IMPORT]
         } else {
             Vec::new()
         };
@@ -586,9 +600,10 @@ mod tests {
                     name: "libFn".to_string(),
                     line: 2,
                     link: Link::Imports,
+                    in_test: false,
                 }],
                 is_test: i >= 15,
-                import_lines: vec![1],
+                import_lines: vec![IMPORT],
                 via: None,
                 same_package: false,
                 other_definers: 0,
@@ -614,7 +629,7 @@ mod tests {
             path: PathBuf::from(format!("/r/{name}")),
             calls: Vec::new(),
             is_test: false,
-            import_lines: vec![3],
+            import_lines: vec![ImportLine { line: 3, ..IMPORT }],
             via: via.map(|v| PathBuf::from(format!("/r/{v}"))),
             same_package: false,
             other_definers: 0,
@@ -660,6 +675,38 @@ mod tests {
         );
     }
 
+    /// A test inside an application file is no use by the application, whose
+    /// own import then ties no call.
+    #[test]
+    fn a_file_with_tests_of_its_own_has_rows_for_each() {
+        let mut result = twenty_dependents();
+        result.used_by.truncate(2);
+        let in_test = |link| Call {
+            caller: caller(Some("tests"), "t"),
+            name: "libFn".to_string(),
+            line: 9,
+            link,
+            in_test: true,
+        };
+        result.used_by[0].calls.push(in_test(Link::Imports));
+        result.used_by[1].calls = vec![in_test(Link::Imports)];
+        let out = print(&answered(result, false), None, u64::MAX);
+        assert_eq!(
+            under(&out, "## Used by"),
+            [
+                "user00.ts:2                    user0                \u{2192} libFn (imports it)",
+                "user01.ts:1                    imports it",
+            ]
+        );
+        assert_eq!(
+            under(&out, "## Used by (tests)"),
+            [
+                "user00.ts:9                    tests.t              \u{2192} libFn (imports it)",
+                "user01.ts:9                    tests.t              \u{2192} libFn (imports it)",
+            ]
+        );
+    }
+
     /// #526: a file whose import of the target accounts for none of its
     /// calls keeps its `imports it` line, and its calls are by name.
     #[test]
@@ -667,7 +714,7 @@ mod tests {
         let mut result = twenty_dependents();
         result.used_by.truncate(1);
         let importer = &mut result.used_by[0];
-        importer.import_lines = vec![1];
+        importer.import_lines = vec![IMPORT];
         importer.calls[0].link = Link::ByName;
         let out = print(&answered(result, false), None, u64::MAX);
         assert!(
@@ -693,6 +740,7 @@ mod tests {
             name: name.to_string(),
             line,
             link,
+            in_test: false,
         };
         result.used_by[0].calls = vec![
             call("late", "libFn", 9, Link::ByName),
@@ -724,6 +772,7 @@ mod tests {
             name: name.to_string(),
             line,
             link: Link::Imports,
+            in_test: false,
         };
         result.used_by[0].calls = vec![
             call("close", 9),
@@ -756,6 +805,7 @@ mod tests {
             name: String::from(if is_last_two(line) { "open" } else { "libFn" }),
             line,
             link,
+            in_test: false,
         });
         result.used_by[0].calls = calls.collect();
         result
@@ -836,6 +886,7 @@ mod tests {
             name: name.to_string(),
             line: 4,
             link,
+            in_test: false,
         };
         result.used_by[0].calls = vec![call("new", Link::ByName), call("libFn", Link::Imports)];
         let answer = answered(result, false);
@@ -863,6 +914,7 @@ mod tests {
             name: "libFn".to_string(),
             line,
             link: Link::Imports,
+            in_test: false,
         };
         result.used_by[0].calls = vec![
             call(caller(None, "alpha"), 4),
@@ -1266,6 +1318,7 @@ mod tests {
                             name: "libFn".to_string(),
                             line: 2 + u32::try_from(c).unwrap(),
                             link: Link::ByName,
+                            in_test: false,
                         })
                         .collect(),
                     is_test: i >= 22,

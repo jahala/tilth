@@ -37,6 +37,8 @@ pub(crate) struct Statement {
     /// it binds stand.
     pub(crate) scope: Range<usize>,
     pub(crate) names: Vec<Reference>,
+    /// It sits in test code inside the file.
+    pub(crate) in_test: bool,
 }
 
 impl Statement {
@@ -46,7 +48,7 @@ impl Statement {
         self.scope == WHOLE_FILE
     }
 
-    fn new(at: Node, names: Vec<Reference>) -> Self {
+    fn new(at: Node, names: Vec<Reference>, parsed: &Parsed) -> Self {
         let mut around = ancestors(at);
         let declarator = around.find(|around| around.kind() == "variable_declarator");
         let declares = declarator.and_then(|declarator| declarator.child_by_field_name("name"));
@@ -57,6 +59,7 @@ impl Statement {
             declares: declares.map(|name| name.byte_range()),
             scope: scope.map_or(WHOLE_FILE, |scope| scope.byte_range()),
             names,
+            in_test: spec(parsed.lang()).tests.is_test_code(at, parsed.text()),
         }
     }
 }
@@ -79,7 +82,7 @@ impl<'t> Names<'t> {
     pub(crate) fn new(parsed: &'t Parsed) -> Self {
         // An inline module names no other, and is around code.
         let imports = statements(parsed, |at, names| {
-            (!names.is_empty()).then(|| Statement::new(at, names))
+            (!names.is_empty()).then(|| Statement::new(at, names, parsed))
         });
         Self {
             parsed,

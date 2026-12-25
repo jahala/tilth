@@ -52,12 +52,14 @@ fn callee_is_call(node: &tree_sitter::Node, _content: &[u8]) -> bool {
     }
 }
 
-/// Whether a Rust call site is test code by its source: it sits in a
-/// `#[test]` or `#[<path>::test]` function, or a `#[cfg(test)]` module.
+/// Whether a node of a Rust file is test code by its source: it sits in a
+/// `#[test]` or `#[<path>::test]` function, or in a `#[cfg(test)]` module or
+/// `use`.
 fn is_test_site(node: &tree_sitter::Node, content: &[u8]) -> bool {
     let mut current = Some(*node);
     while let Some(n) = current {
-        if matches!(n.kind(), "function_item" | "mod_item") && has_test_attribute(n, content) {
+        let can_be_marked = matches!(n.kind(), "function_item" | "mod_item" | "use_declaration");
+        if can_be_marked && has_test_attribute(n, content) {
             return true;
         }
         current = n.parent();

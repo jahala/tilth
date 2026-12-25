@@ -60,7 +60,7 @@ pub struct DepsResult {
     /// Every file that calls one of the target's symbols, uses one of its
     /// types or imports it: those an import or the package ties, then those
     /// only a name does, by their `other_definers`. Among equals the target's
-    /// directory comes first, then non-tests before tests, then the path.
+    /// directory comes first, then test code after the rest, then the path.
     pub used_by: Vec<Dependent>,
     /// Code files skipped for size although they name one of the target's
     /// symbols or its module, so they may be dependents nobody checked.
@@ -111,12 +111,13 @@ pub struct Dependent {
     pub path: PathBuf,
     /// Its calls of the target's names and uses of its types, sorted.
     pub calls: Vec<Call>,
-    /// Whether it is a test file, by its path.
+    /// Whether it is a test file, by its path. A file that is none can hold
+    /// test code: see `Call::in_test`.
     pub is_test: bool,
-    /// The first lines of this file's import statements that name the
-    /// target, a thing it defines or `via`, or that give a name in the file
-    /// the target's meaning. Empty when none does.
-    pub import_lines: Vec<u32>,
+    /// This file's import statements that name the target, a thing it
+    /// defines or `via`, or that give a name in the file the target's
+    /// meaning, sorted. Empty when none does.
+    pub import_lines: Vec<ImportLine>,
     /// The file this one imports the target through: a file that
     /// re-exports it (`index.ts`, `__init__.py`, `export … from`). `None`
     /// when the file imports the target itself, or does not import it.
@@ -148,6 +149,33 @@ impl Dependent {
         let of_calls = self.calls.iter().map(|call| call.link);
         of_calls.fold(of_file, Link::min)
     }
+
+    /// Whether test code alone ties it to the target.
+    fn is_all_tests(&self) -> bool {
+        self.is_test
+            || self.calls.iter().all(|call| call.in_test)
+                && self.import_lines.iter().all(|import| import.in_test)
+    }
+}
+
+/// An import statement of a dependent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct ImportLine {
+    /// Its first line, 1-based.
+    pub line: u32,
+    /// It sits in test code inside the file, as `Call::in_test` says.
+    pub in_test: bool,
+}
+
+impl ImportLine {
+    /// One outside test code, as every import is in a language that keeps its
+    /// tests in files of their own.
+    const fn outside_tests(line: u32) -> Self {
+        Self {
+            line,
+            in_test: false,
+        }
+    }
 }
 
 /// One call of a target's name in a dependent, or a use of one of its types
@@ -163,6 +191,9 @@ pub struct Call {
     pub line: u32,
     /// What ties it to the target.
     pub link: Link,
+    /// It sits in test code inside a file that need not be a test file, as
+    /// `CallerMatch::in_test` says.
+    pub in_test: bool,
 }
 
 /// How a dependent, or one call in it, is tied to the target.
@@ -473,6 +504,7 @@ impl<'a> Target<'a> {
                 }
                 let call = Call {
                     link,
+                    in_test: m.in_test,
                     caller: m.caller,
                     name,
                     line: m.line,
@@ -481,9 +513,10 @@ impl<'a> Target<'a> {
                 (is_looked_for && meaning != Some(Meaning::Another)).then_some((call, meaning))
             });
         let uses = reading.uses.into_iter();
+        let import_lines = reading.import_lines.into_iter();
         let mut found = Found {
             dependent: Dependent {
-                import_lines: reading.import_lines,
+                import_lines: import_lines.map(ImportLine::outside_tests).collect(),
                 same_package: reading.same_package,
                 ..Dependent::new(path.to_path_buf(), scope)
             },
@@ -564,7 +597,8 @@ impl Found<'_> {
             let holding = holding.get(&nearer.word);
             let mut packages = nearer.packages.iter();
             if holding.is_none_or(|holding| !packages.any(|package| holding.contains(package))) {
-                dependent.import_lines.extend(nearer.import_line);
+                let import = nearer.import_line.map(ImportLine::outside_tests);
+                dependent.import_lines.extend(import);
                 dependent.calls.extend(calls);
             }
         }
@@ -674,7 +708,7 @@ fn in_order(found: HashMap<PathBuf, Dependent>, target: &Path) -> Vec<Dependent>
     let rank = |d: &Dependent| {
         let by_name = (d.link() == Link::ByName).then_some(d.other_definers);
         let is_elsewhere = d.path.parent() != target.parent();
-        (by_name, is_elsewhere, d.is_test)
+        (by_name, is_elsewhere, d.is_all_tests())
     };
     used_by.sort_by(|a, b| rank(a).cmp(&rank(b)).then_with(|| a.path.cmp(&b.path)));
     used_by
@@ -1919,6 +1953,58 @@ mod tests {
         }
     }
 
+    /// A Rust file holds its own tests, so what they call and import says
+    /// nothing of the code beside them.
+    #[test]
+    fn a_call_and_an_import_in_test_code_say_so() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = canonical::path(tmp.path()).unwrap();
+        for (rel, content) in [
+            ("src/lib.rs", "mod both;\nmod checked;\nmod till;\n"),
+            ("src/till.rs", "pub fn open() {}\n"),
+            (
+                "src/both.rs",
+                "use crate::till::open;\nfn run() { open(); }\n#[cfg(test)]\nmod tests {\n    fn t() { super::open(); }\n}\n",
+            ),
+            (
+                "src/checked.rs",
+                "#[cfg(test)]\nuse crate::till;\n#[cfg(test)]\nmod tests {\n    use crate::till::open;\n    fn t() { open(); }\n}\n",
+            ),
+        ] {
+            write(&root, rel, content);
+        }
+        let bloom = crate::index::bloom::BloomFilterCache::new();
+        let till = root.join("src/till.rs");
+        let result = analyze_deps(&till, &root, &bloom, WalkConfig::default()).unwrap();
+        type InTests = Vec<(u32, bool)>;
+        let found: Vec<(String, InTests, InTests)> = result
+            .used_by
+            .iter()
+            .map(|d| {
+                let imports = d.import_lines.iter().map(|i| (i.line, i.in_test));
+                let calls = d.calls.iter().map(|call| (call.line, call.in_test));
+                let file = crate::test_paths::relative(&d.path, &root);
+                (file, imports.collect(), calls.collect())
+            })
+            .collect();
+        assert_eq!(
+            found,
+            [
+                (
+                    "src/both.rs".to_owned(),
+                    vec![(1, false)],
+                    vec![(2, false), (5, true)]
+                ),
+                ("src/lib.rs".to_owned(), vec![(3, false)], vec![]),
+                (
+                    "src/checked.rs".to_owned(),
+                    vec![(2, true), (5, true)],
+                    vec![(6, true)]
+                ),
+            ]
+        );
+    }
+
     /// An import of the module around a file spells no name of it.
     #[test]
     fn an_import_of_the_module_around_is_found_without_its_name() {
@@ -2042,12 +2128,12 @@ mod tests {
             WalkConfig::default(),
         )
         .unwrap();
-        let found: Vec<(PathBuf, &[u32], Link)> = result
+        let found: Vec<(PathBuf, Vec<u32>, Link)> = result
             .used_by
             .iter()
-            .map(|d| (d.path.clone(), d.import_lines.as_slice(), d.link()))
+            .map(|d| (d.path.clone(), import_lines(d), d.link()))
             .collect();
-        assert_eq!(found, [(root.join("A.java"), &[2][..], Link::Imports)]);
+        assert_eq!(found, [(root.join("A.java"), vec![2], Link::Imports)]);
     }
 
     #[test]
@@ -2239,12 +2325,12 @@ mod tests {
             WalkConfig::default(),
         )
         .unwrap();
-        let used_by: Vec<(&Path, &[u32])> = foo
+        let used_by: Vec<(&Path, Vec<u32>)> = foo
             .used_by
             .iter()
-            .map(|d| (d.path.as_path(), d.import_lines.as_slice()))
+            .map(|d| (d.path.as_path(), import_lines(d)))
             .collect();
-        assert_eq!(used_by, [(root.join("src/main.rs").as_path(), &[1][..])]);
+        assert_eq!(used_by, [(root.join("src/main.rs").as_path(), vec![1])]);
     }
 
     /// A Node module imports its neighbours with `require` (#440). Matching
@@ -2283,12 +2369,12 @@ mod tests {
             WalkConfig::default(),
         )
         .unwrap();
-        let used_by: Vec<(&Path, &[u32])> = ledger
+        let used_by: Vec<(&Path, Vec<u32>)> = ledger
             .used_by
             .iter()
-            .map(|d| (d.path.as_path(), d.import_lines.as_slice()))
+            .map(|d| (d.path.as_path(), import_lines(d)))
             .collect();
-        assert_eq!(used_by, [(root.join("app.js").as_path(), &[1][..])]);
+        assert_eq!(used_by, [(root.join("app.js").as_path(), vec![1])]);
     }
 
     /// `module.exports = require("./b")` makes a file's exports those of
@@ -3273,6 +3359,12 @@ mod tests {
             .collect();
         calls.sort();
         calls
+    }
+
+    /// The lines of the imports of the target in `dependent`.
+    fn import_lines(dependent: &Dependent) -> Vec<u32> {
+        let imports = dependent.import_lines.iter();
+        imports.map(|import| import.line).collect()
     }
 
     fn owned(expected: &[(&str, u32, &str, Link)]) -> Vec<(String, u32, String, Link)> {

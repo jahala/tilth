@@ -8,6 +8,7 @@ use std::sync::Arc;
 
 use dashmap::DashMap;
 
+use super::ImportLine;
 use super::bound::Names;
 use crate::canonical;
 use crate::error::TilthError;
@@ -27,8 +28,8 @@ use crate::types::FileType;
 /// A file found to import one of the files it was searched for.
 pub(super) struct Importer {
     pub(super) path: PathBuf,
-    /// First lines of the statements that name the file.
-    pub(super) lines: Vec<u32>,
+    /// The statements that name the file.
+    pub(super) lines: Vec<ImportLine>,
     /// The text of those statements, which names what the file imports.
     pub(super) statements: String,
     /// What those statements take from it.
@@ -432,7 +433,10 @@ fn importer_from(file: &Path, wanted: &[Wanted<'_>], search: Search<'_>) -> Opti
         if !takes_any && passes_on.is_nothing() && !is_named() {
             continue;
         }
-        importer.lines.push(import.lines.first());
+        importer.lines.push(ImportLine {
+            line: import.lines.first(),
+            in_test: import.in_test,
+        });
         if search.through {
             importer.via.get_or_insert_with(|| from.path.to_path_buf());
         }
@@ -468,6 +472,8 @@ struct FileImport {
     passes: Passes,
     /// The names it binds are the file's.
     is_of_file: bool,
+    /// It sits in test code inside the file.
+    in_test: bool,
     /// It is a Rust `mod name;`.
     declares: bool,
 }
@@ -483,7 +489,7 @@ impl FileImports {
         let exported = reexports.map(|rules| (rules.exported)(parsed.root(), content));
         let statements = Names::new(&parsed).into_imports().into_iter();
         let imports = statements.flat_map(|statement| {
-            let is_of_file = statement.is_of_file();
+            let (is_of_file, in_test) = (statement.is_of_file(), statement.in_test);
             statement
                 .names
                 .into_iter()
@@ -492,6 +498,7 @@ impl FileImports {
                     names: reference.bound().map(str::to_owned).collect(),
                     taken: reference.takes(file, lang, manifests),
                     is_of_file,
+                    in_test,
                     declares: matches!(reference, Reference::Mod(_)),
                     passes: reference.into_passes(),
                 })

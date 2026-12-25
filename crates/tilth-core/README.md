@@ -50,7 +50,7 @@ breaks a `match` that names every case, and comes with a version that says so.
 | `Walk` | Where and how one walk runs: its directory (`scope`), an optional `file` in it to visit alone, an optional `glob` that narrows the files it visits (`*.rs`, or `!*.md` to leave some out), and its `WalkConfig`. `Walk::new(scope, config)` visits every file. |
 | `WalkConfig` | How a walk runs: its worker `threads` (`None` lets the walker choose), whether `.gitignore`, `.ignore` and Git exclude rules apply, and the `Cancel` that stops it. `WalkConfig::default()` uses half the cores, between 2 and 6, ignores gitignore-style files, and is never stopped. |
 | `Cancel` | A flag that stops every walk that carries it once it is `set()`. Clones share the flag. |
-| `DepsResult`, `LocalDep`, `Dependent`, `Call`, `Link` | The shape of a dependency report. |
+| `DepsResult`, `LocalDep`, `Dependent`, `ImportLine`, `Call`, `Link` | The shape of a dependency report. |
 | `TilthError` | The crate's error type: `InvalidQuery`, a `Walk` whose glob does not parse, or `IoError`, a file it cannot read, with the `path` and the system's error as `source`. It is `std::error::Error + Send + Sync`. |
 
 `tests/api.rs` uses each item from outside the crate, and fails when this table
