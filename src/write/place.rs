@@ -95,7 +95,7 @@ impl Place<'_> {
 fn resolve(path: &Path) -> (PathBuf, PathBuf) {
     // Windows cancels `..` against the name before it, a link or not.
     let given = if cfg!(windows) {
-        Cow::Owned(lexical_normalize(path))
+        Cow::Owned(canonical::normalize_path(path))
     } else {
         Cow::Borrowed(path)
     };
@@ -194,43 +194,6 @@ fn write_boundary(scope: Option<&Path>, base: Option<&Path>) -> Result<PathBuf, 
         Some(scope) => anchor_path(scope, Some(require_root(base)?), "scope"),
         None => require_root(base).map(Path::to_path_buf),
     }
-}
-
-/// `path` by its names alone, as Windows reads it: `.` is dropped, and `..`
-/// takes back the name before it. At a root there is none to take back, so
-/// `..` is dropped there; at the start of a relative path it stays, as
-/// `../foo.rs` is not `foo.rs`.
-fn lexical_normalize(path: &Path) -> PathBuf {
-    let mut out = PathBuf::new();
-    let mut is_absolute = false;
-    // Count of `Normal` segments currently on the stack. Lets us decide
-    // in O(1) whether `..` can pop something real (vs. needing to be
-    // preserved as an unresolved `..` in a relative path).
-    let mut normal_count: usize = 0;
-    for component in path.components() {
-        match component {
-            Component::Prefix(_) | Component::RootDir => {
-                is_absolute = true;
-                out.push(component.as_os_str());
-            }
-            Component::Normal(_) => {
-                out.push(component.as_os_str());
-                normal_count += 1;
-            }
-            Component::CurDir => {}
-            Component::ParentDir => {
-                if normal_count > 0 {
-                    out.pop();
-                    normal_count -= 1;
-                } else if !is_absolute {
-                    // Preserve unresolved `..` in relative paths.
-                    out.push("..");
-                }
-                // Absolute path with `..` at root → no-op.
-            }
-        }
-    }
-    out
 }
 
 /// Walk up from `path` to the nearest directory containing a `.git` entry
@@ -472,61 +435,5 @@ mod tests {
         use std::os::unix::ffi::OsStrExt as _;
         let names = [b"a\xfe.rs", b"a\xff.rs"].map(|name| OsStr::from_bytes(name));
         assert_eq!(repeats(&names), [None, None]);
-    }
-
-    #[test]
-    fn lexical_normalize_strips_curdir() {
-        assert_eq!(
-            lexical_normalize(Path::new("./foo.rs")),
-            PathBuf::from("foo.rs")
-        );
-        assert_eq!(
-            lexical_normalize(Path::new("a/./b/./c.rs")),
-            PathBuf::from("a/b/c.rs")
-        );
-    }
-
-    #[test]
-    fn lexical_normalize_pops_on_parentdir() {
-        assert_eq!(
-            lexical_normalize(Path::new("a/../b.rs")),
-            PathBuf::from("b.rs")
-        );
-        assert_eq!(
-            lexical_normalize(Path::new("a/b/../../c.rs")),
-            PathBuf::from("c.rs")
-        );
-    }
-
-    #[test]
-    fn lexical_normalize_preserves_absolute() {
-        assert_eq!(
-            lexical_normalize(Path::new("/abs/./foo.rs")),
-            PathBuf::from("/abs/foo.rs")
-        );
-        assert_eq!(
-            lexical_normalize(Path::new("/foo/../bar.rs")),
-            PathBuf::from("/bar.rs")
-        );
-        // `..` at absolute root is a no-op (Linux: /.. == /).
-        assert_eq!(lexical_normalize(Path::new("/..")), PathBuf::from("/"));
-    }
-
-    /// `../foo.rs` and `foo.rs` refer to DIFFERENT files (one in parent
-    /// dir, one in cwd). The dedup must NOT collide them. Tests the
-    /// fix to v1 of `lexical_normalize` which mistakenly popped at empty
-    /// stack and collapsed `../foo.rs` → `foo.rs`.
-    #[test]
-    fn lexical_normalize_preserves_unresolved_parentdir() {
-        assert_eq!(
-            lexical_normalize(Path::new("../foo.rs")),
-            PathBuf::from("../foo.rs")
-        );
-        // Multi-level: foo/bar/../../../baz.rs → ../baz.rs
-        // (foo → +foo, bar → +bar, .. → pop bar, .. → pop foo, .. → push .., baz.rs → +baz.rs)
-        assert_eq!(
-            lexical_normalize(Path::new("foo/bar/../../../baz.rs")),
-            PathBuf::from("../baz.rs")
-        );
     }
 }
