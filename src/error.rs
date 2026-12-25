@@ -116,7 +116,7 @@ pub enum SectionFault {
     #[error("heading not found in file{}", closest_matches(closest))]
     NoHeading { closest: Vec<String> },
     #[error("starts past the end of the file, which has {lines} {}", noun(*lines, "line", "lines"))]
-    PastEnd { lines: usize },
+    PastEnd { lines: u32 },
 }
 
 /// A quoted line for each kind of file in `skipped`, which hold `query`'s

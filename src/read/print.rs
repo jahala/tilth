@@ -5,11 +5,10 @@ use std::borrow::Cow;
 use std::fmt::Write as _;
 use std::path::Path;
 
+use super::answer::{Batch, Block, Body, FileAnswer, Head, Outlined, Related, Whole};
 use super::fit::{Holds, Lines, Text, argument, rows};
 use super::outline;
-use super::{
-    Batch, Block, Body, FileAnswer, Head, Outlined, Related, Show, Whole, outline_saves_enough,
-};
+use super::size::outline_saves_enough;
 use crate::anchor::anchored;
 use crate::fit::{bytes, counted, fair_share, left_out, longest};
 use crate::format;
@@ -151,15 +150,17 @@ pub(super) fn takes_hint(answer: &FileAnswer, budget: u64) -> bool {
     len < bytes(budget)
 }
 
-/// The text of a read of one file, as `show` asked for it, cut to `budget`.
-/// The hint naming `units` prints last, only where it fits under that.
-pub(super) fn one(answer: &FileAnswer, units: &[Unit], show: &Show, budget: Option<u64>) -> String {
+/// The text of a read of one file, cut to `budget`. The hint naming `units`
+/// as `related` says prints last, only where it fits under that.
+pub(super) fn one(
+    answer: &FileAnswer,
+    units: &[Unit],
+    related: &Related,
+    budget: Option<u64>,
+) -> String {
     let budget = budget.unwrap_or(u64::MAX);
     let text = view(answer).fit(budget, "");
-    let hint = match show {
-        Show::View { related, .. } => related_hint(units, related),
-        Show::Section { .. } | Show::Sections { .. } => String::new(),
-    };
+    let hint = related_hint(units, related);
     if text.len() + hint.len() <= bytes(budget) {
         text + &hint
     } else {
@@ -563,23 +564,10 @@ mod tests {
     use tilth_core::Lang;
     use tilth_core::program::lang::outline_language;
 
-    /// What the printer may take from the read module: the answer's types,
-    /// the fit and outline modules, and the pure rule of when an outline saves
-    /// enough, which the answer asks too. Anything else of `super` may read.
-    const FROM_READ: [&str; 12] = [
-        "Batch",
-        "Block",
-        "Body",
-        "FileAnswer",
-        "Head",
-        "Outlined",
-        "Related",
-        "Show",
-        "Whole",
-        "fit",
-        "outline",
-        "outline_saves_enough",
-    ];
+    /// The files of the read module the printer may take from. Anything else of
+    /// `super` may read. So does its function `answer`, which takes the cache
+    /// that `READS` forbids.
+    const FROM_READ: [&str; 4] = ["answer", "fit", "outline", "size"];
 
     /// The code of print.rs and fit.rs before their tests.
     #[expect(

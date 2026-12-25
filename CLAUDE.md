@@ -119,10 +119,18 @@ src/
     fit.rs             Cuts an answer to its budget: the longest prefix of its steps (Step) that fits. One row of each section, then the body's lines from both ends, then the other rows in turn.
     print.rs           print(): writes an Answer as far as the fit keeps it, with the counts of the rest, and reads nothing; a test in it fails if it names a read.
   read/
-    mod.rs             The request both doors build (Request: One with a Show, or a Batch; View; Related), answer(): reads each file once into a FileAnswer (head, body), and read(), which is answer() then print(). The smart view's decision tree (full vs outline by token count) and line ranges.
-    print.rs           Writes an Answer to its budget: what each file prints (Printed) and how a budget cuts it, a batch's fair share, and the "Related:" hint. Reads nothing; a test in it fails if it, or fit.rs, names a read, another if either takes from the read module anything but the answer's types and pure rules.
+    mod.rs             The request both doors build (Request: One with a Show, or a Batch; View), answer(): reads each file once, by the file below that knows how, and read(), which is answer() then print().
+    answer.rs          The answer as data: FileAnswer (Head, Body) and what a Body holds, Batch, and Related, how the hint names a file.
+    print.rs           Writes an Answer to its budget: what each file prints (Printed) and how a budget cuts it, a batch's fair share, and the "Related:" hint. Reads nothing; a test in it fails if it, or fit.rs, names a read, another if either takes from the read module anything but answer.rs, fit.rs, size.rs and outline/.
     fit.rs             Cuts what a read prints of one file to its budget. Text: the lines asked for (full, stripped, signature, ranges), the longest prefix that fits, and a last line that names those left out as the section or sections that read them. rows(): the same for an outline's or a listing's rows.
+    file.rs            One file whole or as its outline, in up to three steps (Asked): by its header, by its first and last lines, by its text.
     views.rs           The signature and stripped views of a code file, read into their answers; its text where a view would show nothing.
+    sections.rs        The lines a read names: what a range or a heading means, and LineSelector, which takes the lines out of a file as it streams.
+    headings.rs        Which lines of a Markdown text a heading names, and the headings closest to one that names none.
+    open.rs            What stands at a path: open_file(), a directory's entries, and what has no lines to show.
+    related.rs         The local files a file imports, for the "Related:" hint.
+    size.rs            Whether a file shows whole or as its outline: TOKEN_THRESHOLD, and when an outline saves enough.
+    stream.rs          stream(): the one pass over a file's bytes in pieces, with its UTF-8 check; and LineCounter, the one rule for a line count.
     ends.rs            A text's first and last lines and line count, fed in pieces: the log, CSV and fallback views stream through it.
     outline/
       mod.rs           FileOutline (a code file's cached Outline, a data file's Rows, or text) and generate() — dispatches to the right outline backend by file type, appends the truncation note when a cap is hit. shown(): the outline fit.
@@ -172,7 +180,7 @@ prompts/               MCP server instruction source (mcp-base.md + mcp-edit.md)
 AGENTS.md              User-facing copy of the MCP instructions. Generated from prompts/*.md via scripts/regen-agents-md.sh — do not edit directly.
 ```
 
-A module uses only the modules below it, in `src/`, in its `diff/`, in `crates/tilth-core/src/`, and in the library's `lang/` and `search/`. `tests/structure/layers.rs` holds each order as data and fails on a use that does not go down it, and on a module it does not name; `ARCHITECTURE.md` explains it.
+A module uses only the modules below it, in `src/`, in its `diff/` and `read/`, in `crates/tilth-core/src/`, and in the library's `lang/` and `search/`. `tests/structure/layers.rs` holds each order as data and fails on a use that does not go down it, and on a module it does not name; `ARCHITECTURE.md` explains it.
 
 A range of lines is a `LineRange`, never a pair. A line is a `u32` from 1 and a tree's row a `usize` from 0; `tests/structure/lines.rs` fails on a row turned into a line in the production code of either crate outside `crates/tilth-core/src/lines.rs`. Nothing yet fails on a pair.
 
