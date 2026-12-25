@@ -2,7 +2,14 @@
 
 use crate::types::estimate_tokens;
 
+/// The most tokens a file shows whole in, where a read lets its size decide.
 pub(super) const TOKEN_THRESHOLD: u64 = 6_000;
+
+/// Whether a file of `bytes` is over [`TOKEN_THRESHOLD`].
+pub(super) fn is_large(bytes: u64) -> bool {
+    estimate_tokens(bytes) > TOKEN_THRESHOLD
+}
+
 /// Minimum compression ratio required to prefer the outline over full content.
 /// If `outline_tokens >= full_tokens * OUTLINE_MIN_COMPRESSION / 100`, the
 /// outline saves too few tokens to be worth the information loss, so the full

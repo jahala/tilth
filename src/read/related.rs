@@ -2,8 +2,7 @@
 
 use std::path::Path;
 
-use super::size::TOKEN_THRESHOLD;
-use crate::types::estimate_tokens;
+use super::size::is_large;
 use tilth_core::program::cache::OutlineCache;
 use tilth_core::program::lang::refine_lang;
 use tilth_core::{FileType, Unit, detect_file_type, resolve_units};
@@ -19,7 +18,7 @@ pub(super) fn related_units(path: &Path, cache: &OutlineCache) -> Vec<Unit> {
 
 /// Would this file produce an outline (rather than full content) in default read mode?
 fn would_outline(path: &Path) -> bool {
-    std::fs::metadata(path).is_ok_and(|m| !m.is_dir() && estimate_tokens(m.len()) > TOKEN_THRESHOLD)
+    std::fs::metadata(path).is_ok_and(|m| !m.is_dir() && is_large(m.len()))
 }
 
 /// The local units a code file's imports name (see [`resolve_units`]). A

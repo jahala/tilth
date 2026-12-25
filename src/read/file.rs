@@ -10,7 +10,7 @@ use super::answer::{Body, FileAnswer, Outlined, Whole, answered, empty};
 use super::ends::EndsCollector;
 use super::open::{open_file, without_lines};
 use super::outline::{self, FileOutline};
-use super::size::{TOKEN_THRESHOLD, outline_saves_enough};
+use super::size::{is_large, outline_saves_enough};
 use super::stream::{LineCounter, count_lines, invalid_utf8, stream};
 use crate::error::{Error, path_error};
 use crate::format;
@@ -234,12 +234,9 @@ fn outlined(
 }
 
 /// Whether a file of `byte_len` bytes is too large to show whole: over its
-/// cap in a full read, over [`TOKEN_THRESHOLD`] in the smart view.
+/// cap in a full read, [`is_large`] in the smart view.
 fn is_outlined(byte_len: u64, full_cap: Option<u64>) -> bool {
-    full_cap.map_or_else(
-        || estimate_tokens(byte_len) > TOKEN_THRESHOLD,
-        |cap| byte_len > cap,
-    )
+    full_cap.map_or_else(|| is_large(byte_len), |cap| byte_len > cap)
 }
 
 /// Whether a file's outline lists at most `outline::OUTLINE_CAP` entries: one
@@ -285,6 +282,7 @@ mod tests {
     use super::*;
     use crate::anchor::{Anchor, anchored};
     use crate::read::answer::Head;
+    use crate::read::size::TOKEN_THRESHOLD;
     use crate::read::tests::{full_cap, read_whole};
     use crate::read::{View, print};
     use std::fmt::Write as _;
