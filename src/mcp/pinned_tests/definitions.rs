@@ -11,7 +11,6 @@
 use std::num::NonZeroUsize;
 use std::path::Path;
 
-use tilth_core::program::cache::OutlineCache;
 use tilth_core::program::lang::outline_language;
 use tilth_core::program::scope::enclosing_definition_at;
 use tilth_core::program::table::spec;
@@ -132,12 +131,9 @@ fn answer(lang: Lang, file: &str, extension: &str) -> String {
     let file = format!("a.{extension}");
     write_files(dir.path(), &[(&file, text.as_bytes())]);
     let found = searched(dir.path(), &text);
-    let cache = OutlineCache::new();
+    let parsed = Parsed::new(text.clone(), lang).unwrap();
     let mut entries = Vec::new();
-    outlined(
-        &outline_entries(&Parsed::new(text.clone(), lang).unwrap()),
-        &mut entries,
-    );
+    outlined(&outline_entries(&parsed), &mut entries);
 
     let row = |line: &str, search: &str, scope: &str, outline: &str| {
         format!("{line:<44}{search:<28}{scope:<32}{outline}")
@@ -178,7 +174,7 @@ fn answer(lang: Lang, file: &str, extension: &str) -> String {
             .filter(|(line, ..)| *line == number)
             .map(|(_, name, weight)| format!("{name} {weight}"))
             .collect();
-        let scope = enclosing_definition_at(&dir.path().join(&file), number, &cache)
+        let scope = enclosing_definition_at(&parsed, number)
             .map_or_else(|| "-".to_owned(), |s| format!("{} {}", s.kind, s.path));
         let outline = entries
             .iter()

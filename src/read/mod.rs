@@ -10,7 +10,7 @@ use std::io::{self, Read};
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{Instant, SystemTime};
+use std::time::Instant;
 
 use crate::error::{Error, SectionFault, edit_distance, path_error};
 use crate::format;
@@ -24,9 +24,7 @@ use tilth_core::program::source::{
     OpenFile, STREAM_CHUNK, is_binary, read_chunks, strip_bom, strip_bom_bytes,
 };
 use tilth_core::program::{detection, shown};
-use tilth_core::{
-    FileType, Parsed, Unit, detect_file_type, detect_file_type_with_content, resolve_units,
-};
+use tilth_core::{FileType, Unit, detect_file_type, detect_file_type_with_content, resolve_units};
 
 pub(crate) const TOKEN_THRESHOLD: u64 = 6_000;
 /// Minimum compression ratio required to prefer the outline over full content.
@@ -447,14 +445,13 @@ fn answer_file(
         return Ok(answer);
     }
 
-    // From here on, everything describes the file this handle reads: its
-    // size, its emptiness and the mtime its outline is cached under, even if
-    // a rename replaced the path after the metadata call above.
+    // From here on, everything describes the file this handle reads, its
+    // size and its emptiness too, even if a rename replaced the path after
+    // the metadata call above.
     let Some(mut file) = open_file(path)?.filter(|file| !file.is_empty()) else {
         return Ok(empty(path));
     };
     let byte_len = file.len();
-    let mtime = file.metadata().modified().unwrap_or(SystemTime::UNIX_EPOCH);
 
     let failed = |e| path_error(path, e);
     let mut reader = file.reader().map_err(failed)?;
@@ -467,9 +464,7 @@ fn answer_file(
         ByEnds::Whole(bytes) => bytes,
         ByEnds::Unread => file.read_all().map_err(failed)?,
     };
-    Ok(read_whole_file(
-        path, bytes, mtime, full_cap, anchors, cache,
-    ))
+    Ok(read_whole_file(path, bytes, full_cap, anchors, cache))
 }
 
 /// The answer of a binary, generated or minified file of `byte_len` bytes,
@@ -595,12 +590,10 @@ fn is_capped(byte_len: u64, full_cap: Option<u64>) -> bool {
     full_cap.is_some() || byte_len > tilth_core::program::source::MAX_FILE_SIZE
 }
 
-/// The answer of a file whose bytes are all of `bytes`, last changed at
-/// `mtime`. The other arguments are those of [`answer_file`].
+/// The answer of a file whose bytes are all of `bytes`. The other arguments are those of [`answer_file`].
 fn read_whole_file(
     path: &Path,
     bytes: Vec<u8>,
-    mtime: SystemTime,
     full_cap: Option<u64>,
     anchors: bool,
     cache: &OutlineCache,
@@ -616,7 +609,7 @@ fn read_whole_file(
     let line_count = count_lines(text.as_bytes());
     let whole = Whole { text, anchors };
     let body = if is_outlined(byte_len, full_cap) {
-        outlined(path, whole, byte_len, mtime, full_cap, cache)
+        outlined(path, whole, byte_len, full_cap, cache)
     } else if full_cap.is_some() {
         Body::Whole(whole)
     } else {
@@ -632,7 +625,6 @@ fn outlined(
     path: &Path,
     whole: Whole,
     byte_len: u64,
-    mtime: SystemTime,
     full_cap: Option<u64>,
     cache: &OutlineCache,
 ) -> Body {
@@ -644,7 +636,7 @@ fn outlined(
     let code = declared(cache, path, file_type, text);
     let max_lines = outline::max_lines(is_capped(byte_len, full_cap));
     let outline = FileOutline::of(file_type, max_lines, code, || {
-        cache.text_outline(path, mtime, max_lines, |max_lines| {
+        cache.text_outline(path, text, max_lines, |max_lines| {
             outline::generate(path, file_type, text, max_lines)
         })
     });
@@ -685,27 +677,22 @@ fn related_units(path: &Path, cache: &OutlineCache) -> Vec<Unit> {
     resolve_related_units(path, cache)
 }
 
-/// The local units a code file's imports name (see [`resolve_units`]),
-/// read through `cache`'s parsed tree so an outlined read does not parse
-/// the file a second time. A Rust file's `mod` declarations count as
-/// imports of their files. Returns empty for non-code files, files with no
-/// imports, or when all imports are external.
+/// The local units a code file's imports name (see [`resolve_units`]). A
+/// Rust file's `mod` declarations count as imports of their files. Returns
+/// empty for non-code files, files with no imports, or when all imports are
+/// external.
 fn resolve_related_units(file_path: &Path, cache: &OutlineCache) -> Vec<Unit> {
     // The path alone says whether a file is code, so a log or data file of
     // any size is never read just to find it names no imports.
     let FileType::Code(lang) = detect_file_type(file_path) else {
         return Vec::new();
     };
-    if let Some(parsed) = cache.parsed(file_path) {
-        return resolve_units(file_path, &parsed);
-    }
-    // The cache holds no tree for this file (no grammar, or over its size
-    // cap): read it and parse here.
     let Ok(Some(content)) = tilth_core::program::source::read_source(file_path) else {
         return Vec::new();
     };
     let lang = refine_lang(lang, file_path, &content);
-    Parsed::new(content, lang).map_or_else(Vec::new, |parsed| resolve_units(file_path, &parsed))
+    let parsed = cache.parsed(file_path, &content, lang);
+    parsed.map_or_else(Vec::new, |parsed| resolve_units(file_path, &parsed))
 }
 
 /// Would this file produce an outline (rather than full content) in default read mode?
