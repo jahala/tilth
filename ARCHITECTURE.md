@@ -1140,9 +1140,7 @@ machinery:
   (`Call::in_test`, `ImportLine::in_test`), so one file can have rows in
   both sections. For a target without a grammar and without an
   importer, a note says that only imports were searched. The
-  external-dep stdlib heuristic (`is_stdlib`) is per-language;
-  module-path validation (`is_valid_module_path`) avoids treating
-  relative paths as packages.
+  external-dep stdlib heuristic (`is_stdlib`) is per-language.
 - **Blast** (`src/blast.rs`) — symbol-level blast radius, printed after
   an edit-mode write and counted by `tilth_diff --blast`. A write lists
   the callers of each function that existed before it and whose

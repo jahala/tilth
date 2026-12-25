@@ -71,6 +71,40 @@ fn go_import_block_names_each_module() {
     );
 }
 
+/// A module is listed however its name starts, or the list reads as complete
+/// and is not.
+#[test]
+fn an_external_module_may_start_with_any_character() {
+    for (file, content, external) in [
+        (
+            "m.py",
+            "from _pytest.config import Config\n",
+            "_pytest.config",
+        ),
+        ("m.js", "import db from \"#db\";\n", "#db"),
+        ("m.js", "import { x } from \"/lib/x.js\";\n", "/lib/x.js"),
+        ("m.rs", "use _private::Seal;\n", "_private::Seal"),
+        (
+            "m.c",
+            "#include <stdio.h>\n#include <curl/curl.h>\n",
+            "<curl/curl.h>",
+        ),
+        (
+            "m.cpp",
+            "#include <vector>\n#include <QString>\n",
+            "<QString>",
+        ),
+        ("m.sh", "source /etc/profile\n", "/etc/profile"),
+        (
+            "m.php",
+            "<?php\nrequire '/srv/app/boot.php';\n",
+            "/srv/app/boot.php",
+        ),
+    ] {
+        assert_eq!(externals_of(file, content), [external], "{content}");
+    }
+}
+
 /// `import requests, numpy` names two modules. Read as one, the source
 /// was `requests, numpy`, which is no module path, so both were dropped,
 /// and so was the aliased `yaml as y`.

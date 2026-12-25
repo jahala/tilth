@@ -406,10 +406,7 @@ fn uses(path: &Path, parsed: &Parsed, manifests: &Manifests) -> (Vec<LocalDep>, 
     };
     // External deps: one per module the imports name that is not local
     let external = elsewhere.into_iter().filter(|import| {
-        is_external(&import.source, lang)
-            && !is_own(import)
-            && !is_stdlib(&import.source, lang)
-            && is_valid_module_path(&import.source)
+        is_external(&import.source, lang) && !is_own(import) && !is_stdlib(&import.source, lang)
     });
     let mut uses_external: Vec<String> = external.map(|import| import.source.clone()).collect();
     uses_external.sort();
@@ -421,18 +418,4 @@ fn uses(path: &Path, parsed: &Parsed, manifests: &Manifests) -> (Vec<LocalDep>, 
 /// Agents can't navigate into stdlib — showing these is noise.
 fn is_stdlib(source: &str, lang: Lang) -> bool {
     spec(lang).stdlib.matches(source)
-}
-
-/// Returns true if the string looks like a valid module/package path.
-/// Filters out what a line-read import yields that names no module.
-fn is_valid_module_path(source: &str) -> bool {
-    // Must not contain spaces (real module paths don't)
-    if source.contains(' ') {
-        return false;
-    }
-    // Must start with an alphanumeric, @, or dot
-    source
-        .chars()
-        .next()
-        .is_some_and(|c| c.is_alphanumeric() || c == '@' || c == '.')
 }

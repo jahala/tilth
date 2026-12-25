@@ -178,7 +178,7 @@ pub(crate) enum StdlibRule {
     /// Source matches if its first `'.'`-delimited segment is in `set` (Python).
     PythonSegment(&'static [&'static str]),
     /// Source matches if it is one of these paths or lies under one (Go's
-    /// `net`, Ruby's `net/http`).
+    /// `net`, Ruby's `net/http`, C's `<stdio.h>`).
     Paths(&'static [&'static str]),
 }
 
