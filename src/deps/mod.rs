@@ -9,7 +9,7 @@ use crate::error::Error;
 use tilth_core::program::canonical;
 use tilth_core::{BloomFilterCache, DepsResult, WalkConfig};
 
-use crate::budget::DEFAULT_BUDGET;
+use crate::fit::DEFAULT_BUDGET;
 use crate::scope::Fallback;
 
 /// One question to [`deps`], as both doors ask it.

@@ -8,7 +8,7 @@ use tilth_core::WalkConfig;
 
 use super::args::{Args, refusal};
 use super::walk_for_call;
-use crate::budget::DEFAULT_BUDGET;
+use crate::fit::DEFAULT_BUDGET;
 use crate::list;
 use crate::scope::{self, ServerRoot};
 use crate::types::estimate_tokens;

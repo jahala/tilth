@@ -23,7 +23,7 @@ use crate::scope::{ScopeError, is_denied};
 
 pub use self::error::{DiffError, Unread};
 use self::overlay::Unlinked;
-pub use crate::budget::DEFAULT_BUDGET;
+pub use crate::fit::DEFAULT_BUDGET;
 
 /// One question to [`diff`], as both doors ask it.
 #[derive(Debug)]
@@ -141,7 +141,7 @@ pub struct Gap {
 #[derive(Debug, Clone)]
 pub struct DiffSymbol {
     pub identity: SymbolIdentity,
-    /// As [`OutlineEntry::binds`].
+    /// As [`tilth_core::OutlineEntry::binds`].
     pub binds: Vec<String>,
     pub span: LineRange,
     pub signature: Option<String>,
@@ -199,7 +199,7 @@ impl<T: Copy> Versions<T> {
 #[derive(Debug)]
 pub struct SymbolChange {
     pub name: String,
-    /// As [`OutlineEntry::binds`].
+    /// As [`tilth_core::OutlineEntry::binds`].
     pub binds: Vec<String>,
     /// The enclosing types and modules, joined by `::`. Empty at top level.
     pub parent: String,

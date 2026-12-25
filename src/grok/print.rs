@@ -7,7 +7,7 @@ use std::path::Path;
 
 use super::fit::{self, Step, count};
 use super::{Answer, Body, Request};
-use crate::budget::DEFAULT_BUDGET;
+use crate::fit::DEFAULT_BUDGET;
 use crate::fit::{counted, left_out};
 use crate::format::{
     BY_NAME, and_more, calls_by_name_note, elsewhere_note, more_by_name, names_phrase, noun, rel,

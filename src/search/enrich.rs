@@ -5,10 +5,12 @@
 use std::borrow::Cow;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use tilth_core::program::cache::OutlineCache;
 use tilth_core::program::callees;
 use tilth_core::program::callees::{Callees, ResolvedCallee, ResolvedCalleeNode};
+use tilth_core::program::lang::refine_lang;
 use tilth_core::program::lines::lines_of;
 use tilth_core::program::scope::{
     Holder, definition_holder_at, enclosing_definition_at, split_qualified,
@@ -211,7 +213,7 @@ impl<'r> Reader<'r> {
     /// of its parent it uses. Spends a slot; `None` when the file cannot be
     /// read.
     fn source(&mut self, hit: &Hit) -> Option<Body> {
-        let parsed = self.cache.parsed(&hit.path);
+        let parsed = parsed(&hit.path, self.cache);
         let content = match &parsed {
             Some(parsed) => Cow::Borrowed(parsed.text()),
             None => Cow::Owned(
@@ -480,10 +482,7 @@ fn overview(query: &str, hits: &[Hit], walk: Walk<'_>, cache: &OutlineCache) -> 
         .ok()
         .flatten()?;
     let file_type = detect_file_type_with_content(&path, &content);
-    let mtime = std::fs::metadata(&path)
-        .and_then(|m| m.modified())
-        .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
-    let outline = cache.text_outline(&path, mtime, usize::MAX, |max_lines| {
+    let outline = cache.text_outline(&path, &content, usize::MAX, |max_lines| {
         read::outline::generate(&path, file_type, &content, max_lines)
     });
     if outline.trim().is_empty() {
@@ -505,6 +504,21 @@ fn within_parse_limit(path: &Path) -> bool {
         .is_ok_and(|meta| meta.len() <= tilth_core::program::source::MAX_FILE_SIZE)
 }
 
+/// The parse of what the code file at `path` holds now. `None` for a file
+/// that is not code, is over the parse limit, or does not parse.
+pub(super) fn parsed(path: &Path, cache: &OutlineCache) -> Option<Arc<Parsed>> {
+    let FileType::Code(lang) = detect_file_type(path) else {
+        return None;
+    };
+    if !within_parse_limit(path) {
+        return None;
+    }
+    let text = tilth_core::program::source::read_source(path)
+        .ok()
+        .flatten()?;
+    cache.parsed(path, &text, refine_lang(lang, path, &text))
+}
+
 /// The innermost scope around a usage: a definition in code, a section in
 /// Markdown.
 #[derive(Debug, PartialEq, Eq)]
@@ -523,7 +537,7 @@ fn scope(hit: &Hit, cache: &OutlineCache) -> Option<Scope> {
     }
     match detect_file_type(&hit.path) {
         FileType::Code(_) => {
-            let s = enclosing_definition_at(&hit.path, hit.line, cache)?;
+            let s = enclosing_definition_at(&*parsed(&hit.path, cache)?, hit.line)?;
             Some(Scope {
                 start: s.line,
                 label: format!("{} {}", s.kind, s.path),
@@ -541,7 +555,7 @@ fn owner(hit: &Hit, cache: &OutlineCache) -> Option<String> {
     let HitKind::Definition { name, .. } = &hit.kind else {
         return None;
     };
-    let parsed = cache.parsed(&hit.path)?;
+    let parsed = parsed(&hit.path, cache)?;
     match definition_holder_at(&parsed, &hit.path, hit.line, split_qualified(name).1)? {
         Holder::Owner(owner) => Some(owner),
         Holder::Module(_) => None,
@@ -618,6 +632,8 @@ mod tests {
     use std::fmt::Write as _;
     use std::time::SystemTime;
 
+    use tilth_core::program::test_readers::set_modified;
+
     use super::*;
 
     /// `hit` read alone as an answer's one entry with `expand` slots, and
@@ -633,6 +649,34 @@ mod tests {
     /// A usage on `line` of `path`.
     fn usage(path: &Path, line: u32) -> Hit {
         Hit::new(path, line, "", false, 5, SystemTime::now(), HitKind::Usage)
+    }
+
+    /// The parse behind an answer is of what the file holds now, and is made
+    /// once for each text, whatever the file's time says.
+    #[test]
+    fn a_file_is_parsed_once_until_its_text_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.rs");
+        let cache = OutlineCache::new();
+        let write = |text| {
+            std::fs::write(&path, text).unwrap();
+            set_modified(&path, SystemTime::UNIX_EPOCH);
+        };
+        let parsed = || parsed(&path, &cache).unwrap();
+
+        write("fn foo() {}\n");
+        let first = parsed();
+        assert!(Arc::ptr_eq(&first, &parsed()));
+        write("fn bar() {}\n");
+        assert_eq!(parsed().text(), "fn bar() {}\n");
+    }
+
+    #[test]
+    fn a_file_that_is_not_code_has_no_parse() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.md");
+        std::fs::write(&path, "# heading\n\nsome text\n").unwrap();
+        assert!(parsed(&path, &OutlineCache::new()).is_none());
     }
 
     /// The heading hit of a section spanning `section` in `path`.

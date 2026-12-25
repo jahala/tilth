@@ -7,7 +7,7 @@ use serde_json::Value;
 
 use super::args::{Args, refusal};
 use super::definitions::{EDIT_TAKES, FILE_TAKES};
-use crate::budget::DEFAULT_BUDGET;
+use crate::fit::DEFAULT_BUDGET;
 use crate::format::parse_anchor;
 use crate::scope::{ScopeError, ServerRoot, default_dir};
 use crate::timeout::TimeLimit;
@@ -695,7 +695,7 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&small).unwrap(), "tiny\n");
 
         assert!(
-            crate::fit::fits(&out, crate::budget::DEFAULT_BUDGET),
+            crate::fit::fits(&out, crate::fit::DEFAULT_BUDGET),
             "~{} tokens",
             crate::types::estimate_tokens(out.len() as u64)
         );

@@ -13,6 +13,7 @@ mod cache;
 mod canonical;
 mod conflict;
 mod error;
+mod fingerprint;
 mod imports;
 mod index;
 mod lang;

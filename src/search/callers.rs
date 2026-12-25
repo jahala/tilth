@@ -537,7 +537,7 @@ fn path_depth(path: &Path, scope: &Path) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::budget::DEFAULT_BUDGET;
+    use crate::fit::DEFAULT_BUDGET;
     use crate::format::{calls_by_name_note, elsewhere_note};
     use crate::search::{Door, Find, Names, window};
     use std::fmt::Write as _;
