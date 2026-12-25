@@ -17,7 +17,7 @@ use crate::imports::{Taken, written_out};
 use crate::lang::definitions::{Reader, Thing};
 use crate::lang::detect_file_type_with_content;
 use crate::lang::import_rules::{Binding, Import, Members, Reference, is_under};
-use crate::lang::spec::LangSpec;
+use crate::lang::spec::{Bases, LangSpec};
 use crate::lang::table::spec;
 use crate::lang::treesitter::{FUNCTION_KINDS, has_child};
 use crate::lines::{LineRange, line_of, lines_of};
@@ -613,8 +613,12 @@ impl Defined {
                             let is_type = defines.is_type(child, &lines);
                             in_type |= is_type;
                             if is_type {
-                                let mut bases = call_forms.bases.iter();
-                                in_derived = bases.any(|kind| has_child(child, kind));
+                                in_derived = match call_forms.bases {
+                                    Bases::Typed(kinds) => {
+                                        kinds.iter().any(|kind| has_child(child, kind))
+                                    }
+                                    Bases::Untyped(_) => false,
+                                };
                             }
                         }
                     }

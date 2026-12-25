@@ -665,6 +665,52 @@ pub fn base_type_name(node: tree_sitter::Node, lines: &[&str]) -> Option<String>
     }
 }
 
+/// Whether the type `node` names `wanted` among the types it builds on: an
+/// interface it implements, or a class it extends.
+#[must_use]
+pub fn builds_on(node: tree_sitter::Node, text: &str, lang: Lang, wanted: &str) -> bool {
+    let kinds = spec(lang).call_forms.bases.kinds();
+    let mut cursor = node.walk();
+    node.children(&mut cursor)
+        .any(|child| kinds.contains(&child.kind()) && names_type(child, text, wanted))
+}
+
+/// Whether `bases`, a node that names types, has `wanted` as the last name of
+/// one: `Store` in `x.Store<Item>`, where neither `x` nor `Item` is.
+fn names_type(bases: tree_sitter::Node, text: &str, wanted: &str) -> bool {
+    let mut cursor = bases.walk();
+    for (place, child) in bases.children(&mut cursor).enumerate() {
+        let source = &text[child.byte_range()];
+        let opens = source.starts_with(['(', '[', '<', '{']);
+        // What follows is no base: an index, or the object of Kotlin's `by`.
+        if child.kind() == "by" || (opens && !child.is_named() && place > 0) {
+            return false;
+        }
+        // The arguments of a type, and what is worked out when the code runs.
+        let is_other = (opens && child.is_named())
+            || matches!(
+                child.kind(),
+                "call" | "call_expression" | "keyword_argument"
+            )
+            || child.kind().ends_with("annotation");
+        if is_other {
+            continue;
+        }
+        let is_found = if child.child_count() == 0 {
+            let after = text[child.end_byte()..].trim_start();
+            child.is_named()
+                && source == wanted
+                && ![".", "::", "\\"].iter().any(|part| after.starts_with(part))
+        } else {
+            names_type(child, text, wanted)
+        };
+        if is_found {
+            return true;
+        }
+    }
+    false
+}
+
 /// The definition that starts on `row` in `wrapper`, a node that defines
 /// nothing itself and stands for what it holds: `var x = 1` in Go, `export
 /// X=1` in Bash, `template <...>`. `None` for any other node.

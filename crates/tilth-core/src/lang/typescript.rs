@@ -4,7 +4,7 @@ use crate::lang::definitions::{Definitions, Row, Thing};
 use crate::lang::javascript::{
     CALLEE_QUERY, CONSTANT, EXPORT, MEMBER_FUNCTION, SIBLINGS, declaration, function_value,
 };
-use crate::lang::spec::{CallForms, EntryRules, LangSpec, StdlibRule, StripFamily};
+use crate::lang::spec::{Bases, CallForms, EntryRules, LangSpec, StdlibRule, StripFamily};
 use crate::types::Lang;
 
 /// What a TypeScript or a TSX node defines. A property of a type written in a
@@ -77,7 +77,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     callee_filter: None,
     calls_into: &[Lang::JavaScript, Lang::Tsx],
     call_forms: CallForms {
-        bases: &["class_heritage"],
+        bases: Bases::Typed(&["class_heritage"]),
         ..CallForms::PLAIN
     },
     tests: crate::lang::javascript::TESTS,

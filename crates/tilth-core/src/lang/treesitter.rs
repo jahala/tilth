@@ -592,28 +592,6 @@ pub fn extract_impl_type(node: tree_sitter::Node, lines: &[&str]) -> Option<Stri
     Some(node_text_simple(type_node, lines, NodeTextMode::Full))
 }
 
-/// Extract implemented interface names from TS/Java class declaration.
-/// Walks `implements_clause` (TS) and `super_interfaces` (Java) children.
-#[must_use]
-pub fn extract_implemented_interfaces(node: tree_sitter::Node, lines: &[&str]) -> Vec<String> {
-    let mut interfaces = Vec::new();
-    let mut cursor = node.walk();
-    for child in node.children(&mut cursor) {
-        if child.kind() == "implements_clause" || child.kind() == "super_interfaces" {
-            let mut inner = child.walk();
-            for ident in child.children(&mut inner) {
-                if ident.kind().contains("identifier") {
-                    let text = node_text_simple(ident, lines, NodeTextMode::Full);
-                    if !text.is_empty() {
-                        interfaces.push(text);
-                    }
-                }
-            }
-        }
-    }
-    interfaces
-}
-
 /// A stable key for a grammar: `(node_kind_count, field_count)`, which
 /// differs for every grammar tilth ships. `Language::name()` would not do,
 /// because grammars older than ABI 15 (tree-sitter-kotlin-ng) return `None`.

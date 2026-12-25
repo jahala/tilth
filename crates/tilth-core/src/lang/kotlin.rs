@@ -9,8 +9,8 @@ use crate::lang::import_rules::{
 };
 use crate::lang::java::dotted_import;
 use crate::lang::spec::{
-    CallForms, EntryRules, LangSpec, NameRule, OutlineWords, OwnObject, SiblingRules, StdlibRule,
-    StripFamily, TestRules,
+    Bases, CallForms, EntryRules, LangSpec, NameRule, OutlineWords, OwnObject, SiblingRules,
+    StdlibRule, StripFamily, TestRules,
 };
 use crate::lang::treesitter::{bound_parts, extract_definition_name, has_child, is_bodiless};
 use crate::types::Lang;
@@ -112,7 +112,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     call_forms: CallForms {
         members_bare: true,
         extended_type: Some(extended_type),
-        bases: &["delegation_specifiers"],
+        bases: Bases::Typed(&["delegation_specifiers"]),
         ..CallForms::PLAIN
     },
     tests: TestRules::BY_SOURCE_SET,

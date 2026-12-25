@@ -10,8 +10,8 @@ use crate::lang::import_rules::{
     ancestors, compact, is_under, join_path, last_name, module_by_stem, source_by_shape, text,
 };
 use crate::lang::spec::{
-    CallForms, EntryRules, LangSpec, NameRule, OutlineWords, OwnObject, SiblingRules, StdlibRule,
-    TestRules,
+    Bases, CallForms, EntryRules, LangSpec, NameRule, OutlineWords, OwnObject, SiblingRules,
+    StdlibRule, TestRules,
 };
 use crate::lang::treesitter::{declared_name, is_bodiless};
 use crate::manifests::Manifests;
@@ -88,7 +88,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     callee_filter: None,
     calls_into: &[],
     call_forms: CallForms {
-        bases: &["base_clause", "class_interface_clause"],
+        bases: Bases::Typed(&["base_clause", "class_interface_clause"]),
         type_mark: Some("new"),
         ..CallForms::PLAIN
     },
