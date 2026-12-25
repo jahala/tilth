@@ -692,10 +692,11 @@ fn p6_left_out(answer: &str, whole: &str) -> Vec<String> {
 }
 
 /// P7: a part that shows fewer hits than it found lists where they are,
-/// unless a budget cut it, and one that shows them all lists nothing. The list's heading is true of its rows: "every location" stands
-/// over lines, as many as there are hits and each hit shown among them, and
-/// counts add up to the hits when it names every file. The lists of one
-/// answer cost at most 1,000 tokens.
+/// unless a budget cut it, and one that shows them all lists nothing. The
+/// list's heading is true of its rows: "every location" stands over lines, as
+/// many as there are hits and each hit shown among them, and counts add up to
+/// the hits when it names every file. The lists of one answer cost at most
+/// 1,000 tokens.
 fn p7_lists(answer: &str) -> Vec<String> {
     let mut found = Vec::new();
     let mut bytes = 0;

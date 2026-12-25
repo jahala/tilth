@@ -35,7 +35,7 @@ Every module opens with a `//!` heading that says what it is for, and that is th
 grep -rm1 '^//!' src crates/tilth-core/src
 ```
 
-Each tool is built the same way: a door (`src/main.rs`, or a file in `src/mcp/tools/`) builds a request; every read happens next, into an answer that is plain data; `fit` cuts it to the budget, so that a larger budget never shows less; `print` writes it and reads nothing. `ARCHITECTURE.md` walks through each subsystem.
+Each tool is built the same way: a door (`src/main.rs`, or a file in `src/mcp/tools/`) builds a request; every read happens next, into an answer that is plain data; `fit` cuts it to the budget, so that a larger budget never shows less; `print` writes it and reads nothing. `ARCHITECTURE.md` says why the parts are as they are.
 
 ## Rules, and what holds them
 

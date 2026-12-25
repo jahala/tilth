@@ -18,9 +18,10 @@ use tilth_core::Cancel;
 
 /// Warn-once threshold: print a single stderr line the first time the
 /// abandoned-thread count crosses this value. [`Call::wait`] checks for
-/// `==`, deliberately not `>=`, so the operator gets one signal at the threshold rather than a flood as each
-/// subsequent timeout piles on. The hard cap at [`MAX_ABANDONED_THREADS`]
-/// stops accepting work entirely, so silence past this point is bounded.
+/// `==`, deliberately not `>=`, so the operator gets one signal at the
+/// threshold rather than a flood as each subsequent timeout piles on. The hard
+/// cap at [`MAX_ABANDONED_THREADS`] stops accepting work entirely, so silence
+/// past this point is bounded.
 const ABANDONED_THREAD_WARN: usize = 3;
 /// Hard cap: refuse new work when this many prior threads are still running
 /// after timeout. Prevents unbounded thread accumulation on stuck operations.
