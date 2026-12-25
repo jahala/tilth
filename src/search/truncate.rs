@@ -25,7 +25,6 @@ const SMART_TRUNCATE_MAX_LINES: usize = 40;
 /// When `query` is `Some(symbol)`, lines containing the symbol (case-sensitive
 /// substring) receive a [`QUERY_MATCH_BOOST`] on top of their structural score,
 /// and their immediate neighbours (±1) receive a [`QUERY_PROXIMITY_BOOST`].
-/// When `query` is `None`, behaviour is byte-identical to the previous version.
 pub(crate) fn select_diverse_lines(
     content: &str,
     range: LineRange,
@@ -36,8 +35,7 @@ pub(crate) fn select_diverse_lines(
     }
 
     let lines: Vec<&str> = content.lines().collect();
-    // Treat an empty query as no query, so the boost pass below is skipped and
-    // behaviour stays byte-identical to the `None` path.
+    // Every line holds an empty query, so it says nothing of any.
     let query = query.filter(|q| !q.is_empty());
     let mut scored: Vec<(u32, u32, bool)> = Vec::new(); // (line_number, score, matches_query)
 
