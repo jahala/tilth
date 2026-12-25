@@ -154,6 +154,7 @@ const IMPORTS: ImportRules = ImportRules {
         members: Members::Namespace,
         root: Some("global::"),
         continues: is_partial,
+        is_before_globs: true,
     }),
     names_type: Some(names_type),
     program_wide: Some("global"),

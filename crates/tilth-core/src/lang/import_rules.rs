@@ -97,6 +97,9 @@ pub(crate) struct Package {
     /// Whether the definition at a node, given its file's text, may be one
     /// part of a type that other files hold the rest of.
     pub(crate) continues: fn(Node, &str) -> bool,
+    /// Whether a name means a type of the package before one that an import of
+    /// all of another package gives.
+    pub(crate) is_before_globs: bool,
 }
 
 /// Where the files of one package are.

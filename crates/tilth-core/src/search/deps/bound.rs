@@ -93,6 +93,12 @@ impl<'t> Names<'t> {
         self.imports.iter().flat_map(|import| &import.names)
     }
 
+    /// Whether an import of the file gives this `binding`.
+    pub(crate) fn binds(&self, binding: &Binding) -> bool {
+        let mut imports = self.references().filter_map(Reference::import);
+        imports.any(|import| import.bindings.contains(binding))
+    }
+
     fn lines(&self) -> &[&'t str] {
         self.lines.get_or_init(|| self.parsed.lines())
     }

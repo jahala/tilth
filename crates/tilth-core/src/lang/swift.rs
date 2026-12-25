@@ -146,6 +146,7 @@ const IMPORTS: ImportRules = ImportRules {
         members: Members::Program,
         root: None,
         continues: |_, _| false,
+        is_before_globs: false,
     }),
     names_type: Some(names_type),
     program_wide: None,

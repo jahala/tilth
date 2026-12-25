@@ -25,6 +25,8 @@ pub(crate) const IMPORTS: ImportRules = ImportRules {
         members: Members::Jvm,
         root: None,
         continues: |_, _| false,
+        // Only a definition in the same file is.
+        is_before_globs: false,
     }),
     names_type: Some(names_type),
     program_wide: None,

@@ -37,6 +37,7 @@ pub(crate) const IMPORTS: ImportRules = ImportRules {
         members: Members::Program,
         root: Some("::"),
         continues: |_, _| true,
+        is_before_globs: false,
     }),
     names_type: Some(names_constant),
     program_wide: None,

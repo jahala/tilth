@@ -34,7 +34,7 @@ use crate::search::walk::{Walk, WalkConfig};
 use crate::source::{file_mentions, mentions};
 use crate::types::{FileType, Lang, OutlineEntry, OutlineKind};
 use bound::Names;
-use names::{Exports, Meaning, parts};
+use names::{Exports, Meaning, Nearer, Parts, parts};
 use taken::{User, Uses};
 
 /// How many of a file's names the call-site search looks for in the files
@@ -263,7 +263,15 @@ pub fn analyze_deps(
         searched,
         every: every_name.into_iter().collect(),
     };
-    let target = Target::new(path, lang, parsed.as_ref(), &entries, names, exports);
+    let target = Target::new(
+        path,
+        lang,
+        parsed.as_ref(),
+        &entries,
+        names,
+        exports,
+        importable,
+    );
     let mut found = callers_of(
         &target,
         &importers,
@@ -357,6 +365,8 @@ struct Target<'a> {
     /// What its names mean in another file, in a language that needs no
     /// import of the file for them.
     exports: Option<Exports<'a>>,
+    /// What uses it imports it, by an import that `Importer`s hold.
+    is_importable: bool,
 }
 
 impl<'a> Target<'a> {
@@ -367,6 +377,7 @@ impl<'a> Target<'a> {
         entries: &'a [OutlineEntry],
         names: Wide,
         exports: Option<Exports<'a>>,
+        is_importable: bool,
     ) -> Self {
         let private_names = parsed.and_then(|parsed| {
             let names = spec(parsed.lang()).imports.private_names?;
@@ -381,6 +392,7 @@ impl<'a> Target<'a> {
             build_package: manifest_root(path, lang.as_slice()),
             top_level: top_level.flat_map(OutlineEntry::names).collect(),
             exports,
+            is_importable,
         }
     }
 
@@ -406,7 +418,11 @@ impl<'a> Target<'a> {
             .map(|(node, name, site)| (node, (name, site)))
             .unzip();
         let bindings = importer.map_or(&[][..], |importer| &importer.bindings);
-        let imported = importer.map(|importer| (importer, Names::new(parsed)));
+        let imports = &spec(parsed.lang()).imports;
+        let members = imports.package.as_ref().map(|package| &package.members);
+        let is_by_directory = matches!(members, Some(Members::Directory { .. }));
+        let of_file = (importer.is_some() || is_by_directory).then(|| Names::new(parsed));
+        let imported = importer.zip(of_file.as_ref());
         let exports = self.exports.as_ref();
         let reading = exports.and_then(|exports| exports.read(path, parsed, &sites, bindings));
         // A file that declares the target as its module (through `#[path]`)
@@ -417,20 +433,34 @@ impl<'a> Target<'a> {
             && manifest_root(path, self.lang.as_slice()) != self.build_package;
         let reading = reading.unwrap_or_default();
         let meanings = reading.calls.into_iter().map(Some);
+        // `os.Open()`: a package that is a directory passes on no function of
+        // another.
+        let is_elsewhere = |callee: Node| {
+            let through = receiver(callee, parsed.text()).unwrap_or_default();
+            let module = Binding::source(through);
+            let names = of_file.as_ref().filter(|_| is_by_directory);
+            let first = first_name(callee, parsed).unwrap_or(callee);
+            !bindings.contains(&module)
+                && names.is_some_and(|names| names.binds(&module) && !names.is_own(first, false))
+        };
         let calls = names
             .into_iter()
             .zip(sites)
             .zip(meanings.chain(std::iter::repeat(None)))
             .filter(|((_, (name, _)), _)| !(other_package && self.private_names.contains(name)))
             .filter_map(|((node, (name, m)), meaning)| {
-                let mut link = link(node, parsed, &m, imported.as_ref(), &self.top_level);
+                let is_elsewhere = is_elsewhere(node);
+                if is_elsewhere && self.is_importable {
+                    return None;
+                }
+                let mut link = link(node, parsed, &m, imported, &self.top_level);
                 if link != Link::Imports && self.is_at_the_path_of(node, path, parsed, manifests) {
                     link = Link::Imports;
                 }
-                if let Some(Meaning::Target(said)) = meaning {
+                if let Some(Meaning::Target(said) | Meaning::UnlessNearer(said, _)) = meaning {
                     link = link.min(said);
                 }
-                if reading.same_package {
+                if reading.same_package && !is_elsewhere {
                     link = link.min(Link::SamePackage);
                 }
                 let call = Call {
@@ -443,20 +473,30 @@ impl<'a> Target<'a> {
                 (is_looked_for && meaning != Some(Meaning::Another)).then_some((call, meaning))
             });
         let uses = reading.uses.into_iter();
-        let (loose, calls): (Vec<_>, Vec<_>) = calls
-            .chain(uses.map(|(call, meaning)| (call, Some(meaning))))
-            .partition(|(_, meaning)| *meaning == Some(Meaning::IfProgramWide));
-        let calls_of = |found: Vec<(Call, _)>| found.into_iter().map(|(call, _)| call).collect();
-        Some(Found {
+        let mut found = Found {
             dependent: Dependent {
-                calls: calls_of(calls),
                 import_lines: reading.import_lines,
                 same_package: reading.same_package,
                 ..Dependent::new(path.to_path_buf(), scope)
             },
-            if_program_wide: calls_of(loose),
+            if_program_wide: Vec::new(),
             is_program_wide: reading.is_program_wide,
-        })
+            unless_nearer: reading
+                .nearer
+                .into_iter()
+                .map(|n| (n, Vec::new()))
+                .collect(),
+            defines: reading.defines,
+        };
+        for (call, meaning) in calls.chain(uses.map(|(call, meaning)| (call, Some(meaning)))) {
+            let calls = match meaning {
+                Some(Meaning::IfProgramWide) => &mut found.if_program_wide,
+                Some(Meaning::UnlessNearer(_, place)) => &mut found.unless_nearer[place].1,
+                _ => &mut found.dependent.calls,
+            };
+            calls.push(call);
+        }
+        Some(found)
     }
 
     /// Whether the call of `callee` in `parsed`, the file at `path`, says by a
@@ -487,6 +527,40 @@ struct Found {
     if_program_wide: Vec<Call>,
     /// It imports a package of the target for every file of its program.
     is_program_wide: bool,
+    /// Its calls, and uses, that mean the target unless a nearer package has a
+    /// type of the name.
+    unless_nearer: Vec<(Nearer, Vec<Call>)>,
+    /// The types it defines by a name of one of the target's, each with its
+    /// package.
+    defines: Vec<(Parts, String)>,
+}
+
+impl Found {
+    /// What it is once every file is read: whether one `is_program_wide`, and
+    /// the packages that hold a type of each name the target has one of.
+    fn settled(
+        self,
+        is_program_wide: bool,
+        holding: &HashMap<String, HashSet<Parts>>,
+    ) -> Dependent {
+        let mut dependent = self.dependent;
+        if is_program_wide {
+            dependent.calls.extend(self.if_program_wide);
+        }
+        for (nearer, calls) in self.unless_nearer {
+            let holding = holding.get(&nearer.word);
+            let mut packages = nearer.packages.iter();
+            if holding.is_none_or(|holding| !packages.any(|package| holding.contains(package))) {
+                dependent.import_lines.extend(nearer.import_line);
+                dependent.calls.extend(calls);
+            }
+        }
+        dependent.import_lines.sort_unstable();
+        dependent.import_lines.dedup();
+        dependent.calls.sort();
+        dependent.calls.dedup();
+        dependent
+    }
 }
 
 impl Dependent {
@@ -548,15 +622,16 @@ fn callers_of(
     }
     skipped_large.extend(skipped);
     let is_program_wide = found.iter().any(|found| found.is_program_wide);
-    let dependents = found.into_iter().map(|found| {
-        let mut dependent = found.dependent;
-        if is_program_wide {
-            dependent.calls.extend(found.if_program_wide);
-        }
-        dependent.calls.sort();
-        dependent.calls.dedup();
-        dependent
-    });
+    let mut holding: HashMap<String, HashSet<Parts>> = HashMap::new();
+    for (package, word) in found.iter().flat_map(|found| &found.defines) {
+        holding
+            .entry(word.clone())
+            .or_default()
+            .insert(package.clone());
+    }
+    let dependents = found
+        .into_iter()
+        .map(|found| found.settled(is_program_wide, &holding));
     Ok(dependents
         .filter(|d| !d.calls.is_empty() || !d.import_lines.is_empty())
         .map(|d| (d.path.clone(), d))
@@ -700,7 +775,7 @@ fn link(
     callee: Node,
     parsed: &Parsed,
     m: &CallerMatch,
-    importer: Option<&(&Importer, Names)>,
+    importer: Option<(&Importer, &Names)>,
     top_level: &HashSet<&str>,
 ) -> Link {
     let (Some((importer, names)), Some(head)) = (importer, m.head.as_deref()) else {
@@ -3686,10 +3761,7 @@ mod tests {
         ];
         assert_eq!(
             calls_of(&go, "codec/codec.go"),
-            owned(&[
-                ("user/user.go", 9, "Marshal", Link::Imports),
-                ("user/user.go", 10, "Marshal", Link::ByName),
-            ])
+            owned(&[("user/user.go", 9, "Marshal", Link::Imports)])
         );
         let rust = [
             ("Cargo.toml", "[package]\nname = \"r\"\n"),
@@ -3714,6 +3786,36 @@ mod tests {
                 ("src/user.rs", 4, "new", Link::ByName),
             ])
         );
+    }
+
+    /// `os.Open()` is no call of the `Open` a file beside it defines, by an
+    /// alias neither. A value that has the package's name can be of a type of
+    /// the target, and without a `go.mod` no import says where it leads.
+    #[test]
+    fn a_call_through_another_package_is_not_of_the_same_package() {
+        let files = [
+            (
+                "a.go",
+                "package m\n\ntype File struct{}\n\nfunc (File) Open(s string) {}\n",
+            ),
+            (
+                "b.go",
+                "package m\n\nimport (\n\t\"os\"\n\tzip \"archive/zip\"\n)\n\nfunc f() { os.Open(\"\") }\nfunc g() { zip.Open(\"\") }\nfunc h(os File) { os.Open(\"\") }\nfunc i() { zip.Default.Open(\"\") }\n",
+            ),
+        ];
+        let kept = [
+            ("b.go", 10, "File", Link::SamePackage),
+            ("b.go", 10, "Open", Link::SamePackage),
+            ("b.go", 11, "Open", Link::SamePackage),
+        ];
+        let module = [("go.mod", "module example.com/m\n"), files[0], files[1]];
+        assert_eq!(calls_of(&module, "a.go"), owned(&kept));
+        let by_name = [
+            ("b.go", 8, "Open", Link::ByName),
+            ("b.go", 9, "Open", Link::ByName),
+        ];
+        let expected: Vec<_> = by_name.into_iter().chain(kept).collect();
+        assert_eq!(calls_of(&files, "a.go"), owned(&expected));
     }
 
     /// `json.API.Marshal()` is written through `json`, the name the import

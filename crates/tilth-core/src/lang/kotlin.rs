@@ -124,6 +124,7 @@ const IMPORTS: ImportRules = ImportRules {
         members: Members::Jvm,
         root: None,
         continues: is_in_two_source_sets,
+        is_before_globs: true,
     }),
     names_type: Some(names_type),
     program_wide: None,
