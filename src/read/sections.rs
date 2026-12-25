@@ -4,7 +4,7 @@ use std::io;
 use std::ops::ControlFlow;
 use std::path::Path;
 
-use super::answer::{Block, Body, FileAnswer, Head, empty};
+use super::answer::{Block, Body, FileAnswer, answered, empty};
 use super::headings::{resolve_heading, suggest_headings};
 use super::open::{open_file, without_lines};
 use super::stream::{LineCounter, stream};
@@ -17,26 +17,13 @@ pub(super) fn answer_section(path: &Path, range: &str, anchors: bool) -> Result<
     without_lines(path)?.map_or_else(|| answer_ranges(path, &[range], anchors), Ok)
 }
 
-/// The line ranges or headings `ranges` of `path`.
+/// The line ranges or headings `ranges` of `path`. An empty file, and a pipe,
+/// socket or device, shows as empty, whatever its well-formed ranges.
 pub(super) fn answer_ranges(
     path: &Path,
     ranges: &[&str],
     anchors: bool,
 ) -> Result<FileAnswer, Error> {
-    Ok(match collect_blocks(path, ranges)? {
-        Some((blocks, head)) => FileAnswer {
-            head,
-            body: Body::Ranges { blocks, anchors },
-        },
-        None => empty(path),
-    })
-}
-
-/// The blocks of a section read, with the file's length and line count,
-/// or `None` for an empty file and for a pipe, socket or device, which has
-/// no fixed contents: both show as empty, whatever their well-formed
-/// ranges.
-fn collect_blocks(path: &Path, ranges: &[&str]) -> Result<Option<(Vec<Block>, Head)>, Error> {
     if ranges.is_empty() {
         return Err(Error::InvalidSection {
             section: String::new(),
@@ -44,37 +31,23 @@ fn collect_blocks(path: &Path, ranges: &[&str]) -> Result<Option<(Vec<Block>, He
         });
     }
     let Some(mut file) = open_file(path)? else {
-        // Nothing to select from, so every range shows as empty, but a
-        // malformed one fails here as it does on any file.
-        for range in ranges.iter().filter(|range| !range.starts_with('#')) {
+        // Nothing to select from, but a malformed range fails here as it does
+        // on any file.
+        for range in ranges.iter().filter(|range| !is_heading(range)) {
             line_range(range)?;
         }
-        return Ok(None);
+        return Ok(empty(path));
     };
 
-    // A heading anchor needs the text to find its lines. Line ranges do not,
-    // so without one the file streams and is never held in memory.
-    let text = if ranges.iter().any(|range| range.starts_with('#')) {
-        Some(file.read_all().map_err(|e| path_error(path, e))?)
+    let failed = |e| path_error(path, e);
+    // A heading needs the text to find its lines. Line ranges do not, so
+    // without one the file streams and is never held in memory.
+    let text = if ranges.iter().any(|range| is_heading(range)) {
+        Some(file.read_all().map_err(failed)?)
     } else {
         None
     };
-    // Headings are found in the lossy text, as an outline reads them. A
-    // byte that is not UTF-8 is no line break, so its lines are the file's.
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "by design: a section shows the lines asked for, binary or not"
-    )]
-    let decoded = text.as_deref().map(String::from_utf8_lossy);
-    let resolved: Vec<Result<LineRange, Error>> = ranges
-        .iter()
-        .map(|range| {
-            decoded
-                .as_deref()
-                .map_or_else(|| line_range(range), |text| resolve_range(text, range))
-        })
-        .collect();
-
+    let resolved = resolve(ranges, text.as_deref());
     let mut selector = LineSelector::new(&resolved);
     let lossy = match &text {
         Some(text) => stream(text, io::empty(), |chunk| selector.feed(chunk)),
@@ -82,41 +55,61 @@ fn collect_blocks(path: &Path, ranges: &[&str]) -> Result<Option<(Vec<Block>, He
             .reader()
             .and_then(|reader| stream(&[], reader, |chunk| selector.feed(chunk))),
     }
-    .map_err(|e| path_error(path, e))?;
+    .map_err(failed)?;
     let (selected, total) = selector.finish();
-    let file_lines = u32::try_from(total).unwrap_or(u32::MAX);
 
-    let mut blocks: Vec<Block> = Vec::with_capacity(ranges.len());
-    for ((range, resolved), selected) in ranges.iter().zip(resolved).zip(selected) {
-        let asked = resolved?;
-        // An end past the last line clamps to it.
-        let last = asked.last().min(file_lines);
-        let Some(lines) = LineRange::new(asked.first(), last) else {
-            return Err(Error::InvalidSection {
-                section: (*range).to_string(),
-                reason: SectionFault::PastEnd { lines: total },
-            });
-        };
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "by design: a section shows the lines asked for, binary or not"
-        )]
-        let text = String::from_utf8_lossy(&selected).into_owned();
-        blocks.push(Block { lines, text });
-    }
-    let head = Head {
-        path: path.to_path_buf(),
-        bytes: file.len(),
-        lines: file_lines,
-        lossy,
+    let blocks = ranges
+        .iter()
+        .zip(resolved)
+        .zip(&selected)
+        .map(|((range, lines), selected)| block(range, lines?, selected, total))
+        .collect::<Result<_, _>>()?;
+    let body = Body::Ranges { blocks, anchors };
+    Ok(answered(path, file.len(), total, body).decoded(lossy))
+}
+
+/// The lines each of `ranges` names, a heading by `text`, the whole file.
+fn resolve(ranges: &[&str], text: Option<&[u8]>) -> Vec<Result<LineRange, Error>> {
+    // Headings are found in the lossy text, as an outline reads them. A
+    // byte that is not UTF-8 is no line break, so its lines are the file's.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "by design: a section shows the lines asked for, binary or not"
+    )]
+    let text = text.map(String::from_utf8_lossy);
+    let lines = |range: &&str| match &text {
+        Some(text) => resolve_range(text, range),
+        None => line_range(range),
     };
-    Ok(Some((blocks, head)))
+    ranges.iter().map(lines).collect()
+}
+
+/// The block of `range`, which names `lines` of a file of `total` lines and
+/// `selected` their bytes. Lines past the last one are left out of it.
+fn block(range: &str, lines: LineRange, selected: &[u8], total: u32) -> Result<Block, Error> {
+    let Some(lines) = LineRange::new(lines.first(), lines.last().min(total)) else {
+        return Err(Error::InvalidSection {
+            section: range.to_string(),
+            reason: SectionFault::PastEnd { lines: total },
+        });
+    };
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "by design: a section shows the lines asked for, binary or not"
+    )]
+    let text = String::from_utf8_lossy(selected).into_owned();
+    Ok(Block { lines, text })
+}
+
+/// Whether `range` is a heading, and no line range.
+fn is_heading(range: &str) -> bool {
+    range.starts_with('#')
 }
 
 /// Resolve a single range string (line range like "45-89", line number like
 /// "45", or heading like "## Architecture") to its lines.
 fn resolve_range(content: &str, range: &str) -> Result<LineRange, Error> {
-    if range.starts_with('#') {
+    if is_heading(range) {
         resolve_heading(content, range).ok_or_else(|| Error::InvalidSection {
             section: range.to_string(),
             reason: SectionFault::NoHeading {
@@ -246,8 +239,8 @@ impl LineSelector {
 
     /// The selected bytes per range, and the line count of what was fed:
     /// the file's own count once the whole file was.
-    fn finish(self) -> (Vec<Vec<u8>>, usize) {
-        (self.selected, self.counter.lines() as usize)
+    fn finish(self) -> (Vec<Vec<u8>>, u32) {
+        (self.selected, self.counter.lines())
     }
 }
 
@@ -685,8 +678,8 @@ mod tests {
         assert_eq!(out, expected);
     }
 
-    /// Run a [`LineSelector`] over `reader` the way `collect_blocks` streams.
-    fn select(reader: impl Read, ranges: &[Result<LineRange, Error>]) -> (Vec<Vec<u8>>, usize) {
+    /// What a [`LineSelector`] of `ranges` takes from `reader`.
+    fn select(reader: impl Read, ranges: &[Result<LineRange, Error>]) -> (Vec<Vec<u8>>, u32) {
         let mut selector = LineSelector::new(ranges);
         let mut buf = vec![0u8; STREAM_CHUNK];
         read_chunks(reader, &mut buf, |chunk| selector.feed(chunk)).unwrap();
@@ -736,7 +729,7 @@ mod tests {
         let (split, split_total) = select(OneByte(text), &ranges);
         assert_eq!(whole, split);
         assert_eq!(whole_total, split_total);
-        assert_eq!(split_total, count_lines(text) as usize);
+        assert_eq!(split_total, count_lines(text));
         assert_eq!(split[0], b"two\n\nfour\n");
         assert_eq!(split[1], b"five");
         assert_eq!(split[2], b"one\n");
@@ -759,7 +752,7 @@ mod tests {
     #[test]
     fn many_ranges_select_what_slicing_selects() {
         let text = b"one\ntwo\r\n\nfour\nfive\nsix\nseven\neight\nnine\nten";
-        let total = count_lines(text) as usize;
+        let total = count_lines(text);
         let ranges = [
             (7, 9),
             (1, 3),
