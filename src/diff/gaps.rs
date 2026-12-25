@@ -4,7 +4,24 @@
 
 use tilth_core::LineRange;
 
-use super::{DiffLine, DiffLineKind, Gap, Hunk, ViewLine};
+use super::parse::{DiffLine, DiffLineKind, Hunk};
+
+/// One line of a change as a reader sees it.
+#[derive(Debug, Clone)]
+pub enum ViewLine {
+    Line(DiffLine),
+    Gap(Gap),
+}
+
+/// The lines left out at one place of a view.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Gap {
+    /// Where they are in the new file; `None` when they are all removed.
+    pub lines: Option<LineRange>,
+    pub unchanged: u32,
+    /// The changed ones, each a line of a smaller symbol.
+    pub changed: u32,
+}
 
 /// Up to this many unchanged lines are shown where they are missing: the
 /// line that counts them would take about the same room.

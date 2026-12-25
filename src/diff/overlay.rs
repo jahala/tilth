@@ -7,15 +7,15 @@ use tilth_core::{
     FileType, OutlineEntry, OutlineKind, Parsed, detect_file_type_with_content, outline_entries,
 };
 
-use super::gaps::{self, Region};
-use super::matching::{
-    Keyed, build_diff_symbols, edit_between, match_with_texts, same_text, similar_text,
+use super::change::{
+    ChangeType, Conflict, Edit, FileOverlay, LineCounts, MatchConfidence, OtherEnd, SymbolChange,
+    Versions,
 };
-use super::{
-    ChangeType, Conflict, DiffLineKind, DiffSymbol, Edit, FileDiff, FileOverlay, FileStatus, Hunk,
-    LineCounts, MatchConfidence, OtherEnd, Side, Sides, SymbolChange, Unread, Versions, ViewLine,
-    Warning,
-};
+use super::gaps::{self, Region, ViewLine};
+use super::matching::{Keyed, edit_between, match_with_texts, same_text, similar_text};
+use super::parse::{DiffLineKind, FileDiff, FileStatus, Hunk};
+use super::symbols::{DiffSymbol, build_diff_symbols};
+use super::{Side, Sides, Unread, Warning};
 use crate::git::{Git, GitError};
 
 // ---------------------------------------------------------------------------
@@ -528,7 +528,8 @@ fn find_enclosing_function(entries: &[OutlineEntry], line: u32) -> Option<String
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::diff::{DiffLine, Source, resolve_sides};
+    use crate::diff::parse::DiffLine;
+    use crate::diff::{Source, resolve_sides};
     use crate::git::tests::{git_stderr, repo};
 
     /// Each conflict of a file `name` that holds `content`: its line, its

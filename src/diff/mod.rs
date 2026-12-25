@@ -1,3 +1,4 @@
+pub(crate) mod change;
 mod error;
 mod fit;
 pub mod format;
@@ -5,6 +6,7 @@ mod gaps;
 pub mod matching;
 pub mod overlay;
 pub mod parse;
+pub(crate) mod symbols;
 mod untracked;
 
 use std::collections::HashSet;
@@ -13,7 +15,7 @@ use std::path::{Component, Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 use tilth_core::program::source::OpenFile;
 use tilth_core::program::{canonical, shown};
-use tilth_core::{LineRange, OutlineKind, Walk, WalkConfig};
+use tilth_core::{Walk, WalkConfig};
 
 use rayon::prelude::*;
 
@@ -21,8 +23,11 @@ use crate::error::{Error, path_error};
 use crate::git::{self, Git, GitError};
 use crate::scope::{ScopeError, is_denied};
 
+use self::change::{ChangeType, Edit, FileOverlay};
 pub use self::error::{DiffError, Unread};
+use self::gaps::ViewLine;
 use self::overlay::Unlinked;
+use self::parse::FileStatus;
 pub use crate::budget::DEFAULT_BUDGET;
 
 /// One question to [`diff`], as both doors ask it.
@@ -62,321 +67,6 @@ pub enum Source {
     Rev(String),
     Files(PathBuf, PathBuf),
     Patch(PathBuf),
-}
-
-#[derive(Debug)]
-pub struct FileDiff {
-    pub path: PathBuf,
-    /// The old side's path, when the patch names it apart from `path`: a
-    /// rename, or a file of a pair outside git.
-    pub old_path: Option<PathBuf>,
-    pub status: FileStatus,
-    pub mode: Option<ModeChange>,
-    pub hunks: Vec<Hunk>,
-    pub is_generated: bool,
-    pub is_binary: bool,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum FileStatus {
-    Added,
-    Modified,
-    Deleted,
-    Renamed,
-    Copied,
-    /// Git does not track the file yet, so a diff shows it as added.
-    Untracked,
-}
-
-/// A file's mode on both sides, when they differ: `0o100755` runs, and
-/// `0o100644` does not.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ModeChange {
-    pub old: u32,
-    pub new: u32,
-}
-
-#[derive(Debug)]
-pub struct Hunk {
-    pub old_start: u32,
-    pub old_count: u32,
-    pub new_start: u32,
-    pub new_count: u32,
-    pub lines: Vec<DiffLine>,
-}
-
-#[derive(Debug, Clone)]
-pub struct DiffLine {
-    pub kind: DiffLineKind,
-    /// The line's number in the old file for a removed line, in the new file
-    /// otherwise.
-    pub line: u32,
-    pub content: String,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DiffLineKind {
-    Context,
-    Added,
-    Removed,
-}
-
-/// One line of a change as a reader sees it.
-#[derive(Debug, Clone)]
-pub enum ViewLine {
-    Line(DiffLine),
-    Gap(Gap),
-}
-
-/// The lines left out at one place of a view.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Gap {
-    /// Where they are in the new file; `None` when they are all removed.
-    pub lines: Option<LineRange>,
-    pub unchanged: u32,
-    /// The changed ones, each a line of a smaller symbol.
-    pub changed: u32,
-}
-
-#[derive(Debug, Clone)]
-pub struct DiffSymbol {
-    pub identity: SymbolIdentity,
-    /// As [`OutlineEntry::binds`].
-    pub binds: Vec<String>,
-    pub span: LineRange,
-    pub signature: Option<String>,
-    /// The enclosing types and modules as shown, such as
-    /// `<Foo as fmt::Display>`. Empty at top level.
-    pub parent: String,
-    pub content_hash: u64,
-    pub structural_hash: u64,
-    /// Hash of the declaration header's tokens, so a header that is only
-    /// reformatted keeps its key.
-    pub signature_key: u64,
-    pub source_text: String,
-}
-
-#[derive(Debug, Clone, Hash, Eq, PartialEq)]
-pub struct SymbolIdentity {
-    pub kind: OutlineKind,
-    pub parent_path: String,
-    pub name: String,
-}
-
-/// What the old file, the new file or both have of one symbol.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Versions<T> {
-    Old(T),
-    New(T),
-    /// The old one, then the new one.
-    Both(T, T),
-}
-
-impl<T: Copy> Versions<T> {
-    pub(crate) fn before(self) -> Option<T> {
-        match self {
-            Self::Old(old) | Self::Both(old, _) => Some(old),
-            Self::New(_) => None,
-        }
-    }
-
-    pub(crate) fn after(self) -> Option<T> {
-        match self {
-            Self::New(new) | Self::Both(_, new) => Some(new),
-            Self::Old(_) => None,
-        }
-    }
-
-    fn map<U>(self, f: impl Fn(T) -> U) -> Versions<U> {
-        match self {
-            Self::Old(old) => Versions::Old(f(old)),
-            Self::New(new) => Versions::New(f(new)),
-            Self::Both(old, new) => Versions::Both(f(old), f(new)),
-        }
-    }
-}
-
-#[derive(Debug)]
-pub struct SymbolChange {
-    pub name: String,
-    /// As [`OutlineEntry::binds`].
-    pub binds: Vec<String>,
-    /// The enclosing types and modules, joined by `::`. Empty at top level.
-    pub parent: String,
-    pub kind: OutlineKind,
-    pub change: ChangeType,
-    pub match_confidence: MatchConfidence,
-    /// Where the symbol was in the old file and is in the new one, which are
-    /// two files for a move.
-    pub spans: Versions<LineRange>,
-    pub old_sig: Option<String>,
-    pub new_sig: Option<String>,
-    /// The patch lines inside this symbol and inside no smaller changed one,
-    /// and what lies between them.
-    pub lines: Vec<ViewLine>,
-}
-
-impl SymbolChange {
-    /// `Type::method` for a member, the bare name at top level. Two methods
-    /// of the same name in different types stay apart.
-    #[must_use]
-    pub fn qualified_name(&self) -> String {
-        qualified(&self.parent, &self.name)
-    }
-
-    /// Whether `name` names this symbol: its qualified name, spelled with
-    /// `::` or `.`, or its bare name.
-    #[must_use]
-    pub fn answers_to(&self, name: &str) -> bool {
-        self.is_named(name) || self.is_at(&name.replace('.', "::"))
-    }
-
-    /// Whether `name` is its bare name, or one of several it binds.
-    fn is_named(&self, name: &str) -> bool {
-        self.names().any(|own| own == name)
-    }
-
-    /// Whether `path` is its qualified name, by any name it binds.
-    fn is_at(&self, path: &str) -> bool {
-        self.names().any(|own| qualified(&self.parent, own) == path)
-    }
-
-    fn names(&self) -> impl Iterator<Item = &String> {
-        std::iter::once(&self.name).chain(&self.binds)
-    }
-
-    /// The span to show, in the file that shows the change: the new one, or
-    /// the old one for a symbol that is gone from there.
-    #[must_use]
-    pub fn span(&self) -> LineRange {
-        match self.spans {
-            Versions::Both(old, _) if self.change.moved_away() => old,
-            Versions::Old(shown) | Versions::New(shown) | Versions::Both(_, shown) => shown,
-        }
-    }
-}
-
-/// A symbol's name after its enclosing types and modules.
-fn qualified(parent: &str, name: &str) -> String {
-    if parent.is_empty() {
-        name.to_owned()
-    } else {
-        format!("{parent}::{name}")
-    }
-}
-
-/// What an edit of a symbol reaches: its callers, or its body alone.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Edit {
-    Signature,
-    Body,
-}
-
-#[derive(Debug, Clone)]
-pub enum ChangeType {
-    Added,
-    Deleted,
-    Edited(Edit),
-    Renamed {
-        old_name: String,
-        /// Its enclosing types and modules then, as in [`SymbolChange`].
-        old_parent: String,
-    },
-    /// The symbol is in another file now. Both files show the change.
-    Moved {
-        other: OtherEnd,
-        edit: Option<Edit>,
-    },
-    Unchanged,
-}
-
-/// The file at the other end of a move, from the one that shows it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum OtherEnd {
-    From(PathBuf),
-    To(PathBuf),
-}
-
-impl ChangeType {
-    /// What changed in the text of a symbol that is on both sides under its
-    /// name.
-    pub(crate) fn edit(&self) -> Option<Edit> {
-        match self {
-            Self::Edited(edit) => Some(*edit),
-            Self::Moved { edit, .. } => *edit,
-            _ => None,
-        }
-    }
-
-    /// Whether the file that shows this change lost the symbol to another.
-    pub(crate) fn moved_away(&self) -> bool {
-        matches!(
-            self,
-            Self::Moved {
-                other: OtherEnd::To(_),
-                ..
-            }
-        )
-    }
-}
-
-#[derive(Debug, Clone)]
-pub enum MatchConfidence {
-    Exact,
-    Structural,
-    Fuzzy(f32),
-    Ambiguous(u32),
-}
-
-#[derive(Debug)]
-pub struct FileOverlay {
-    pub path: PathBuf,
-    /// The old side's path, when it differs from `path`.
-    pub old_path: Option<PathBuf>,
-    pub status: FileStatus,
-    pub mode: Option<ModeChange>,
-    pub symbol_changes: Vec<SymbolChange>,
-    /// Patch lines outside every changed symbol: all of them for a file
-    /// with no outline. What lies between them stands there too.
-    pub other_lines: Vec<ViewLine>,
-    /// `None` for a binary file, and for an untracked one that was not read.
-    pub lines: Option<LineCounts>,
-    /// The merge conflicts in the working-tree file, read for an uncommitted
-    /// diff.
-    pub conflicts: Vec<Conflict>,
-    /// A lockfile or other generated file, summarized by its line counts.
-    pub is_generated: bool,
-    pub is_binary: bool,
-    /// Why the file has no symbols when a side of it could not be read.
-    pub read_error: Option<Unread>,
-}
-
-impl FileOverlay {
-    /// The path the old side has the file at.
-    pub(crate) fn path_before(&self) -> &Path {
-        self.old_path.as_deref().unwrap_or(&self.path)
-    }
-
-    pub(crate) fn changed_symbols(&self) -> impl Iterator<Item = &SymbolChange> {
-        self.symbol_changes
-            .iter()
-            .filter(|c| !matches!(c.change, ChangeType::Unchanged))
-    }
-}
-
-/// Added and removed lines in a file's patch.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct LineCounts {
-    pub added: usize,
-    pub removed: usize,
-}
-
-#[derive(Debug)]
-pub struct Conflict {
-    pub line: u32,
-    pub ours: String,
-    pub theirs: String,
-    pub enclosing_fn: Option<String>,
 }
 
 #[derive(Debug)]
@@ -1383,10 +1073,14 @@ fn log(
 )]
 mod tests {
     use super::*;
+    use crate::diff::change::LineCounts;
+    use crate::diff::gaps::Gap;
+    use crate::diff::parse::{DiffLine, DiffLineKind};
     use crate::git::tests::{git, repo};
     use std::fs;
     use std::path::Path;
     use std::time::SystemTime;
+    use tilth_core::LineRange;
 
     /// Every git call that takes a caller's revision ends option parsing
     /// before it, so a revision that reaches git without passing through

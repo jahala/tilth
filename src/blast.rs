@@ -12,8 +12,10 @@ use tilth_core::{
 
 use rayon::prelude::*;
 
-use crate::diff::matching::{build_diff_symbols, match_symbols};
-use crate::diff::{BLAST_STOP_AFTER, ChangeType, Edit};
+use crate::diff::BLAST_STOP_AFTER;
+use crate::diff::change::{ChangeType, Edit};
+use crate::diff::matching::match_symbols;
+use crate::diff::symbols::build_diff_symbols;
 use crate::format::{
     calls_by_name_note, elsewhere_note, names_phrase, noun, rel, skipped_files_note,
 };

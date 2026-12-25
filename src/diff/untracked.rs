@@ -8,10 +8,10 @@ use rayon::prelude::*;
 use tilth_core::program::source;
 use tilth_core::program::source::{MAX_FILE_SIZE, OpenFile};
 
+use super::change::FileOverlay;
 use super::overlay::{Unlinked, compute_overlay};
-use super::{
-    DiffLine, DiffLineKind, FileDiff, FileOverlay, FileStatus, Hunk, Sides, Unread, parse,
-};
+use super::parse::{self, DiffLine, DiffLineKind, FileDiff, FileStatus, Hunk};
+use super::{Sides, Unread};
 use crate::git::{Git, GitError};
 
 /// How many untracked files a diff reads and shows. The rest are counted,

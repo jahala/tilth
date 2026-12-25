@@ -1,0 +1,226 @@
+//! What a diff changed, as data: the files, the symbols in them and the lines
+//! of each.
+
+use std::path::{Path, PathBuf};
+
+use tilth_core::{LineRange, OutlineKind};
+
+use super::error::Unread;
+use super::gaps::ViewLine;
+use super::parse::{FileStatus, ModeChange};
+
+/// What the old file, the new file or both have of one symbol.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Versions<T> {
+    Old(T),
+    New(T),
+    /// The old one, then the new one.
+    Both(T, T),
+}
+
+impl<T: Copy> Versions<T> {
+    pub(crate) fn before(self) -> Option<T> {
+        match self {
+            Self::Old(old) | Self::Both(old, _) => Some(old),
+            Self::New(_) => None,
+        }
+    }
+
+    pub(crate) fn after(self) -> Option<T> {
+        match self {
+            Self::New(new) | Self::Both(_, new) => Some(new),
+            Self::Old(_) => None,
+        }
+    }
+
+    pub(super) fn map<U>(self, f: impl Fn(T) -> U) -> Versions<U> {
+        match self {
+            Self::Old(old) => Versions::Old(f(old)),
+            Self::New(new) => Versions::New(f(new)),
+            Self::Both(old, new) => Versions::Both(f(old), f(new)),
+        }
+    }
+}
+
+#[derive(Debug)]
+pub struct SymbolChange {
+    pub name: String,
+    /// As [`OutlineEntry::binds`].
+    pub binds: Vec<String>,
+    /// The enclosing types and modules, joined by `::`. Empty at top level.
+    pub parent: String,
+    pub kind: OutlineKind,
+    pub change: ChangeType,
+    pub match_confidence: MatchConfidence,
+    /// Where the symbol was in the old file and is in the new one, which are
+    /// two files for a move.
+    pub spans: Versions<LineRange>,
+    pub old_sig: Option<String>,
+    pub new_sig: Option<String>,
+    /// The patch lines inside this symbol and inside no smaller changed one,
+    /// and what lies between them.
+    pub lines: Vec<ViewLine>,
+}
+
+impl SymbolChange {
+    /// `Type::method` for a member, the bare name at top level. Two methods
+    /// of the same name in different types stay apart.
+    #[must_use]
+    pub fn qualified_name(&self) -> String {
+        qualified(&self.parent, &self.name)
+    }
+
+    /// Whether `name` names this symbol: its qualified name, spelled with
+    /// `::` or `.`, or its bare name.
+    #[must_use]
+    pub fn answers_to(&self, name: &str) -> bool {
+        self.is_named(name) || self.is_at(&name.replace('.', "::"))
+    }
+
+    /// Whether `name` is its bare name, or one of several it binds.
+    pub(super) fn is_named(&self, name: &str) -> bool {
+        self.names().any(|own| own == name)
+    }
+
+    /// Whether `path` is its qualified name, by any name it binds.
+    pub(super) fn is_at(&self, path: &str) -> bool {
+        self.names().any(|own| qualified(&self.parent, own) == path)
+    }
+
+    fn names(&self) -> impl Iterator<Item = &String> {
+        std::iter::once(&self.name).chain(&self.binds)
+    }
+
+    /// The span to show, in the file that shows the change: the new one, or
+    /// the old one for a symbol that is gone from there.
+    #[must_use]
+    pub fn span(&self) -> LineRange {
+        match self.spans {
+            Versions::Both(old, _) if self.change.moved_away() => old,
+            Versions::Old(shown) | Versions::New(shown) | Versions::Both(_, shown) => shown,
+        }
+    }
+}
+
+/// A symbol's name after its enclosing types and modules.
+pub(super) fn qualified(parent: &str, name: &str) -> String {
+    if parent.is_empty() {
+        name.to_owned()
+    } else {
+        format!("{parent}::{name}")
+    }
+}
+
+/// What an edit of a symbol reaches: its callers, or its body alone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Edit {
+    Signature,
+    Body,
+}
+
+#[derive(Debug, Clone)]
+pub enum ChangeType {
+    Added,
+    Deleted,
+    Edited(Edit),
+    Renamed {
+        old_name: String,
+        /// Its enclosing types and modules then, as in [`SymbolChange`].
+        old_parent: String,
+    },
+    /// The symbol is in another file now. Both files show the change.
+    Moved {
+        other: OtherEnd,
+        edit: Option<Edit>,
+    },
+    Unchanged,
+}
+
+/// The file at the other end of a move, from the one that shows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OtherEnd {
+    From(PathBuf),
+    To(PathBuf),
+}
+
+impl ChangeType {
+    /// What changed in the text of a symbol that is on both sides under its
+    /// name.
+    pub(crate) fn edit(&self) -> Option<Edit> {
+        match self {
+            Self::Edited(edit) => Some(*edit),
+            Self::Moved { edit, .. } => *edit,
+            _ => None,
+        }
+    }
+
+    /// Whether the file that shows this change lost the symbol to another.
+    pub(crate) fn moved_away(&self) -> bool {
+        matches!(
+            self,
+            Self::Moved {
+                other: OtherEnd::To(_),
+                ..
+            }
+        )
+    }
+}
+
+#[derive(Debug, Clone)]
+pub enum MatchConfidence {
+    Exact,
+    Structural,
+    Fuzzy(f32),
+    Ambiguous(u32),
+}
+
+#[derive(Debug)]
+pub struct FileOverlay {
+    pub path: PathBuf,
+    /// The old side's path, when it differs from `path`.
+    pub old_path: Option<PathBuf>,
+    pub status: FileStatus,
+    pub mode: Option<ModeChange>,
+    pub symbol_changes: Vec<SymbolChange>,
+    /// Patch lines outside every changed symbol: all of them for a file
+    /// with no outline. What lies between them stands there too.
+    pub other_lines: Vec<ViewLine>,
+    /// `None` for a binary file, and for an untracked one that was not read.
+    pub lines: Option<LineCounts>,
+    /// The merge conflicts in the working-tree file, read for an uncommitted
+    /// diff.
+    pub conflicts: Vec<Conflict>,
+    /// A lockfile or other generated file, summarized by its line counts.
+    pub is_generated: bool,
+    pub is_binary: bool,
+    /// Why the file has no symbols when a side of it could not be read.
+    pub read_error: Option<Unread>,
+}
+
+impl FileOverlay {
+    /// The path the old side has the file at.
+    pub(crate) fn path_before(&self) -> &Path {
+        self.old_path.as_deref().unwrap_or(&self.path)
+    }
+
+    pub(crate) fn changed_symbols(&self) -> impl Iterator<Item = &SymbolChange> {
+        self.symbol_changes
+            .iter()
+            .filter(|c| !matches!(c.change, ChangeType::Unchanged))
+    }
+}
+
+/// Added and removed lines in a file's patch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LineCounts {
+    pub added: usize,
+    pub removed: usize,
+}
+
+#[derive(Debug)]
+pub struct Conflict {
+    pub line: u32,
+    pub ours: String,
+    pub theirs: String,
+    pub enclosing_fn: Option<String>,
+}

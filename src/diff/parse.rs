@@ -2,8 +2,64 @@ use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 use std::str::Lines;
 
-use super::{DiffLine, DiffLineKind, FileDiff, FileStatus, Hunk, ModeChange};
 use tilth_core::program::detection::is_generated_by_name;
+
+#[derive(Debug)]
+pub struct FileDiff {
+    pub path: PathBuf,
+    /// The old side's path, when the patch names it apart from `path`: a
+    /// rename, or a file of a pair outside git.
+    pub old_path: Option<PathBuf>,
+    pub status: FileStatus,
+    pub mode: Option<ModeChange>,
+    pub hunks: Vec<Hunk>,
+    pub is_generated: bool,
+    pub is_binary: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FileStatus {
+    Added,
+    Modified,
+    Deleted,
+    Renamed,
+    Copied,
+    /// Git does not track the file yet, so a diff shows it as added.
+    Untracked,
+}
+
+/// A file's mode on both sides, when they differ: `0o100755` runs, and
+/// `0o100644` does not.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ModeChange {
+    pub old: u32,
+    pub new: u32,
+}
+
+#[derive(Debug)]
+pub struct Hunk {
+    pub old_start: u32,
+    pub old_count: u32,
+    pub new_start: u32,
+    pub new_count: u32,
+    pub lines: Vec<DiffLine>,
+}
+
+#[derive(Debug, Clone)]
+pub struct DiffLine {
+    pub kind: DiffLineKind,
+    /// The line's number in the old file for a removed line, in the new file
+    /// otherwise.
+    pub line: u32,
+    pub content: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DiffLineKind {
+    Context,
+    Added,
+    Removed,
+}
 
 /// A lockfile or other file a tool writes, by its name.
 pub(crate) fn is_generated(path: &Path) -> bool {

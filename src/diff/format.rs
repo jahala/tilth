@@ -8,11 +8,13 @@ use crate::types::{Skip, estimate_tokens};
 use tilth_core::LineRange;
 use tilth_core::program::shown;
 
-use super::fit::{Doc, Item, Part, Section};
-use super::{
-    Answer, ChangeType, CommitSummary, DiffLineKind, Edit, FileOverlay, FileStatus, Function, Gap,
-    MatchConfidence, Nothing, OtherEnd, SymbolChange, ViewLine, Warning, qualified,
+use super::change::{
+    ChangeType, Edit, FileOverlay, MatchConfidence, OtherEnd, SymbolChange, qualified,
 };
+use super::fit::{Doc, Item, Part, Section};
+use super::gaps::{Gap, ViewLine};
+use super::parse::{DiffLineKind, FileStatus};
+use super::{Answer, CommitSummary, Function, Nothing, Warning};
 
 // ---------------------------------------------------------------------------
 // Public API
@@ -697,10 +699,8 @@ fn format_age(secs: i64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::diff::{
-        ChangeType, Conflict, DiffLine, DiffLineKind, FileOverlay, LineCounts, MatchConfidence,
-        SymbolChange, Versions,
-    };
+    use crate::diff::change::{Conflict, LineCounts, Versions};
+    use crate::diff::parse::DiffLine;
     use std::path::PathBuf;
     use tilth_core::OutlineKind;
 
