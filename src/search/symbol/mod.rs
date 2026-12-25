@@ -17,30 +17,24 @@ use tilth_core::program::scope::split_qualified;
 use tilth_core::{FileType, LineRange, UnreadSide, Walk};
 
 use self::definitions::{FileDefs, Wanted, definitions_in};
-use super::file_metadata;
+use super::{file_metadata, match_cap};
 use crate::error::{Error, QueryFault};
 use crate::search::rank;
 use crate::types::{FileMatches, Hit, HitKind, OtherOwner, SearchResult, Skip, Skipped, UsagesAre};
-
-const MAX_MATCHES: usize = 10;
-
-/// Match-count cap when `--full` is set. Generous but bounded so a `tilth
-/// foo --full` on a huge repo can't blow up output.
-const FULL_MAX_MATCHES: usize = 100;
 
 /// Symbol search: find definitions via tree-sitter and usages via ripgrep in
 /// one walk. The walk always runs to the end, so the totals are exact and the
 /// result does not depend on thread timing.
 ///
-/// `full` raises the number of matches returned from `MAX_MATCHES` to
-/// `FULL_MAX_MATCHES`. It does not change the totals.
+/// `full` raises the number of matches returned (see [`match_cap`]). It does
+/// not change the totals.
 pub fn search(
     query: &str,
     walk: Walk<'_>,
     context: Option<&Path>,
     full: bool,
 ) -> Result<SearchResult, Error> {
-    let max_matches = if full { FULL_MAX_MATCHES } else { MAX_MATCHES };
+    let max_matches = match_cap(full);
     search_capped(query, walk, context, max_matches, max_matches)
 }
 

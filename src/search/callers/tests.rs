@@ -333,13 +333,13 @@ fn call_text_falls_back_to_the_callee_line_across_languages() {
     );
 }
 
-/// Regression test: when there are more than `MAX_MATCHES` (10) hop-1 call
+/// Regression test: when there are more than `MAX_MATCHES` hop-1 call
 /// sites but still <= `IMPACT_FANOUT_THRESHOLD` unique callers, the footer
 /// "N functions affected across 2 hops" must use the pre-truncation unique
 /// count, not the post-truncation count.
 ///
 /// Setup: 8 unique functions, each calling `target_fn` twice = 16 call
-/// sites. Truncation to `MAX_MATCHES=10` only keeps the first ~5 functions,
+/// sites. Truncation to `MAX_MATCHES` only keeps the first ~5 functions,
 /// dropping functions 6-8. The old code rebuilt the hop-1 set from
 /// `sorted_callers` AFTER truncation and undercounted. The fix uses
 /// `all_caller_names` (pre-truncation) which always holds 8.

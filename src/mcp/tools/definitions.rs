@@ -5,7 +5,11 @@ use std::sync::LazyLock;
 
 use serde_json::Value;
 
+use super::list::MAX_PATTERNS;
+use super::read::MAX_SECTIONS;
 use super::unknown::Takes;
+use super::write::MAX_FILES;
+use crate::search::{FULL_MAX_MATCHES, MAX_MATCHES};
 
 /// The longest answer, in characters, that each tool asks the host to show
 /// whole: the most Claude Code grants. Without it Claude Code replaces an
@@ -63,7 +67,7 @@ fn search_definition() -> Value {
                 "full": {
                     "type": "boolean",
                     "default": false,
-                    "description": "Widen the match cap from 10 to 100 per query, for every kind. Costs tokens — use it when 10 matches cannot answer the question."
+                    "description": format!("Widen the match cap from {MAX_MATCHES} to {FULL_MAX_MATCHES} per query, for every kind. Costs tokens — use it when {MAX_MATCHES} matches cannot answer the question.")
                 },
                 "context": {
                     "type": "string",
@@ -127,7 +131,7 @@ fn read_definition(edit_mode: bool) -> Value {
                 "sections": {
                     "type": "array",
                     "items": { "type": "string" },
-                    "description": "Multiple ranges from the same file in one call. Each entry is a line range or heading. Emits each block in user-supplied order, separated by `─── lines X-Y ───` delimiters. Mutually exclusive with `section`. Capped at 20 ranges."
+                    "description": format!("Multiple ranges from the same file in one call. Each entry is a line range or heading. Emits each block in user-supplied order, separated by `─── lines X-Y ───` delimiters. Mutually exclusive with `section`. Capped at {MAX_SECTIONS} ranges.")
                 },
                 "full": {
                     "type": "boolean",
@@ -166,8 +170,8 @@ fn list_definition() -> Value {
                     "type": "array",
                     "items": { "type": "string" },
                     "minItems": 1,
-                    "maxItems": 20,
-                    "description": "Glob patterns rendered into one tree, e.g. ['*.rs'] or ['*.rs', '*.toml']. Capped at 20."
+                    "maxItems": MAX_PATTERNS,
+                    "description": format!("Glob patterns rendered into one tree, e.g. ['*.rs'] or ['*.rs', '*.toml']. Capped at {MAX_PATTERNS}.")
                 },
                 "depth": {
                     "type": "number",
@@ -324,7 +328,7 @@ fn write_definition() -> Value {
     serde_json::json!({
         "name": "tilth_write",
         "annotations": { "readOnlyHint": false },
-        "description": "Batch write one or more files in one call. Replaces the host Edit and Write tools — DO NOT use those. Three per-file modes: `hash` (default — replace lines at hash anchors from tilth_read), `overwrite` (whole file; create-only by default — pass `overwrite: true` to replace an existing file), `append` (append `content`, creates if absent). overwrite/append responses echo the file's hashlines so you can chain anchored edits in the next call without re-reading. ALWAYS group writes to multiple files into a single tilth_write call — never call tilth_write twice in a row. Each file is processed independently (best-effort): a failure on one file does not block the others; results are reported per file. Partial success returns isError: false — scan the per-file `## <path>` sections for failures rather than trusting the top-level status. A parse error on one edit invalidates ALL edits for that file (none applied); retry the whole file after fixing the malformed entry. Each file path may appear at most once per call. Max 20 files per call. Example overwrite (new file): `tilth_write(files: [{path: \"src/new.rs\", mode: \"overwrite\", content: \"fn main(){}\\n\"}])`.",
+        "description": format!("Batch write one or more files in one call. Replaces the host Edit and Write tools — DO NOT use those. Three per-file modes: `hash` (default — replace lines at hash anchors from tilth_read), `overwrite` (whole file; create-only by default — pass `overwrite: true` to replace an existing file), `append` (append `content`, creates if absent). overwrite/append responses echo the file's hashlines so you can chain anchored edits in the next call without re-reading. ALWAYS group writes to multiple files into a single tilth_write call — never call tilth_write twice in a row. Each file is processed independently (best-effort): a failure on one file does not block the others; results are reported per file. Partial success returns isError: false — scan the per-file `## <path>` sections for failures rather than trusting the top-level status. A parse error on one edit invalidates ALL edits for that file (none applied); retry the whole file after fixing the malformed entry. Each file path may appear at most once per call. Max {MAX_FILES} files per call. Example overwrite (new file): `tilth_write(files: [{{path: \"src/new.rs\", mode: \"overwrite\", content: \"fn main(){{}}\\n\"}}])`."),
         "inputSchema": {
             "type": "object",
             "required": ["files"],
@@ -332,7 +336,7 @@ fn write_definition() -> Value {
                 "files": {
                     "type": "array",
                     "minItems": 1,
-                    "maxItems": 20,
+                    "maxItems": MAX_FILES,
                     "description": "One entry per file. Use a single-element array for a single-file write. Each path must be unique within the call.",
                     "items": file_entry()
                 },

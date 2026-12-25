@@ -14,19 +14,16 @@ use super::answer::{
 use crate::error::Error;
 use crate::search::locations::{self, Found};
 use crate::search::symbol::word_matcher;
-use crate::search::{Query, ShownBody, print};
+use crate::search::{Query, ShownBody, match_cap, print};
 use crate::types::{Capped, FileMatches, Skipped};
 use tilth_core::program::callers::{Callable, Lead, Sought, find_callers};
 use tilth_core::program::scope;
 use tilth_core::{BloomFilterCache, Caller, CallerMatch, LineRange, Walk};
 
-const MAX_MATCHES: usize = 10;
 /// Max unique caller functions to trace for 2nd hop. Above this = wide fan-out, skip.
 const IMPACT_FANOUT_THRESHOLD: usize = 10;
 /// Max 2nd-hop results to display.
 const IMPACT_MAX_RESULTS: usize = 15;
-/// Match-count cap when `--full` is set. Mirrors the symbol/content search caps.
-const FULL_MAX_MATCHES: usize = 100;
 
 /// One target's call sites over the whole walk.
 #[derive(Default)]
@@ -188,7 +185,7 @@ pub(super) fn answer<'a>(
         expand,
         ..
     } = *query;
-    let keep = if full { FULL_MAX_MATCHES } else { MAX_MATCHES };
+    let keep = match_cap(full);
     let names: HashSet<String> = targets.iter().map(|t| called_name(t).to_string()).collect();
     let (by_target, skipped) = collect_sites(&names, walk, bloom, context, keep)?;
     let mut shown = HashSet::new();

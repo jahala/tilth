@@ -11,6 +11,11 @@ use tilth_core::program::cache::OutlineCache;
 
 use super::args::Args;
 
+/// The most files one call reads, which bounds its I/O.
+const MAX_PATHS: usize = 20;
+/// The most ranges of a file one call reads.
+pub(super) const MAX_SECTIONS: usize = 20;
+
 /// What a `tilth_read` call asks for, read from its arguments.
 pub(super) struct Request<'a> {
     path: Option<&'a Path>,
@@ -72,11 +77,10 @@ impl<'a> Request<'a> {
             Mode::Auto => View::Auto { anchors: edit_mode },
         };
 
-        // Multi-file batch read (capped at 20 to bound I/O)
         if let Some(paths) = self.paths {
-            if paths.len() > 20 {
+            if paths.len() > MAX_PATHS {
                 return Err(format!(
-                    "batch read limited to 20 files (got {})",
+                    "batch read limited to {MAX_PATHS} files (got {})",
                     paths.len()
                 ));
             }
@@ -144,9 +148,9 @@ impl<'a> Request<'a> {
         }
 
         let show = if let Some(ranges) = self.sections {
-            if ranges.len() > 20 {
+            if ranges.len() > MAX_SECTIONS {
                 return Err(format!(
-                    "sections limited to 20 per call (got {})",
+                    "sections limited to {MAX_SECTIONS} per call (got {})",
                     ranges.len()
                 ));
             }
