@@ -22,7 +22,7 @@ crates/tilth-core/src/
     detection.rs       Generated file detection (lockfiles, .min.js).
     <lang>.rs          One spec per language: all that is true of it alone, its import rules included. go/, javascript/ (shared by TypeScript and TSX), python/, rust/ and scala/ keep the rules in an imports.rs of their own. c.rs, cpp.rs and go/mod.rs also hold test fixtures, shared with the binary's tests through the `test-fixtures` feature.
   search/
-    walk.rs            The shared directory walker: Walk (scope, file, glob, WalkConfig), WalkConfig (threads, gitignore, Cancel), SKIP_DIRS, .tilthignore, glob filter. A set Cancel stops every walk in the walker itself.
+    walk.rs            The shared directory walker: Walk (scope, file, glob, WalkConfig), WalkConfig (threads, gitignore, Cancel), SKIP_DIRS, .tilthignore, glob filter. ParallelWalk::collect() returns what the visitors found in each file, in path order. A set Cancel stops every walk in the walker itself.
     callers.rs         Structural call-site detection (tree-sitter + memchr pre-filter): find_callers_batch(), CallerMatch.
     callees.rs         The calls inside a definition, each tied to what it can mean by how it is written; a call on a value is tied by name and marked.
     callee_query.rs    Per-language tree-sitter call-expression queries, shared by callers.rs and callees.rs.

@@ -3,9 +3,9 @@
 //! caller and the second hop. `print::callers` writes it.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::answer::{
     CallSites, CallerBody, CallerPart, Callers, Capped, Fence, FenceLine, Impact, Reached, Site,
@@ -160,45 +160,30 @@ fn target_seen_in_scope(target: &str, walk: Walk<'_>) -> bool {
     let Ok(walker) = tilth_core::program::walk::walker(walk) else {
         return false;
     };
-    let needle = target.as_bytes();
-    let seen = AtomicBool::new(false);
-
-    walker.run(|| {
-        let seen = &seen;
+    let seen = walker.collect(|| {
         // One finder per walker thread, its buffers reused for every file.
-        let mut finder = tilth_core::program::source::StreamFinder::new(needle);
-        Box::new(move |entry| {
-            if seen.load(Ordering::Relaxed) {
-                return ignore::WalkState::Quit;
-            }
-            let Ok(entry) = entry else {
-                return ignore::WalkState::Continue;
-            };
-            if !entry.file_type().is_some_and(|ft| ft.is_file()) {
-                return ignore::WalkState::Continue;
-            }
+        let mut finder = tilth_core::program::source::StreamFinder::new(target.as_bytes());
+        move |path: &Path| {
             // Streamed through the finder's buffer, so a multi-gigabyte file
             // costs one chunk of memory, and the scan stops at the first
             // match. The open never blocks, so a pipe swapped in for the
             // file after the walk listed it reads as empty. A file that
-            // cannot be read counts as not naming the target, as before.
-            let Ok(Some(mut file)) = tilth_core::program::source::OpenFile::open(entry.path())
-            else {
-                return ignore::WalkState::Continue;
-            };
-            if file
-                .reader()
-                .and_then(|reader| finder.contains(reader))
-                .unwrap_or(false)
-            {
-                seen.store(true, Ordering::Relaxed);
-                return ignore::WalkState::Quit;
+            // cannot be read counts as not naming the target.
+            let is_seen = tilth_core::program::source::OpenFile::open(path)
+                .ok()
+                .flatten()
+                .is_some_and(|mut file| {
+                    let found = file.reader().and_then(|reader| finder.contains(reader));
+                    found.unwrap_or(false)
+                });
+            if is_seen {
+                ControlFlow::Break(Some(()))
+            } else {
+                ControlFlow::Continue(None)
             }
-            ignore::WalkState::Continue
-        })
+        }
     });
-
-    seen.load(Ordering::Relaxed)
+    !seen.is_empty()
 }
 
 /// The call sites of each of `targets`, ranked, `query.expand` of each with

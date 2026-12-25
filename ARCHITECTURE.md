@@ -374,7 +374,7 @@ the `Cancel` flag that stops the walk). A walk takes them in a
 `tilth_core::Walk`, with the directory it starts from and an optional
 glob, so library users set them the same way. The flag is checked in the
 shared walker alone: its entry filter refuses every entry once the flag
-is set, and `walker`'s `ParallelWalk::run` makes each visitor quit at its
+is set, and `walker`'s `ParallelWalk::collect` makes each visitor quit at its
 next entry, since a parallel walk hands its visitors files it queued
 before the filter could refuse them. The CLI's walks carry a flag nothing
 sets.
@@ -788,7 +788,15 @@ without the glob, for the sequential map, overview and scope-hint walks;
 is the glob-narrowed builder `walker` runs; a search's basename "File
 overview" fallback walks it in order, six levels deep, and the list
 bounds it to its `depth` and runs it in parallel through
-`ParallelWalk::new`. `clippy.toml` forbids
+`ParallelWalk::new`. A parallel walk has one way to give its results:
+`ParallelWalk::collect` builds a visitor per thread, gives it each file,
+and returns what the visitors found, each with its file, in path order. So
+no caller shares a lock between threads to gather the files' results, or
+can forget to sort them. A visitor that breaks ends the walk. What a
+caller walk adds up across files (the top N sites of each lead, the
+openings of a name) is still merged under a lock as they arrive: a call
+site holds its file's text, and only the kept ones may stay in memory.
+`clippy.toml` forbids
 `ignore::WalkBuilder::new` and `ignore::Walk::new` outside `walk.rs`, so
 every walk visits files by the same policy:
 
@@ -831,9 +839,8 @@ The biggest production-only file in the subsystem. Three layers stacked:
    and drops a usage that sits on a definition's line. The walk always
    runs to the end, so the totals are exact and the same query gives
    the same result on every run. Each file is counted in full, by
-   facet, and gives the line of each match; only the first matches in
-   display order are kept whole: each file's are merged into a running
-   top N as it arrives. The order (`rank::sort`) ends on path and line,
+   facet, and gives the line of each match; only its first N in display
+   order are kept whole. The order (`rank::sort`) ends on path and line,
    so it is total, and a match in the overall top N is in its own file's top
    N; the bound loses nothing. `FacetTotals` are summed from the per-file counts,
    and a file that holds the name but was not searched is listed in
