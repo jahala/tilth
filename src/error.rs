@@ -245,7 +245,7 @@ pub(crate) fn suggest_similar(path: &Path) -> Option<String> {
 /// Wraps `strsim::levenshtein`, which iterates `.chars()` so a single CJK
 /// or emoji glyph counts as one edit unit (not 3-4 bytes). Used by both
 /// filename suggestion (`suggest_similar`) and heading suggestion
-/// (`suggest_headings`).
+/// (`read::headings::closest`).
 pub(crate) fn edit_distance(a: &str, b: &str) -> usize {
     strsim::levenshtein(a, b)
 }

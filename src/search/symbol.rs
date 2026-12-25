@@ -7,7 +7,7 @@ use super::file_metadata;
 use tilth_core::program::definitions::{Definitions, Name, Reader, Thing};
 use tilth_core::program::lang::outline_language;
 use tilth_core::program::lines::{line_of, lines_between};
-use tilth_core::program::outline::{heading_text, parse_markdown};
+use tilth_core::program::markdown::Markdown;
 use tilth_core::program::scope::{
     base_type_name, definition_owner, names_definition, names_module, split_qualified,
 };
@@ -416,11 +416,10 @@ fn definitions_in(
     //   contains the query (`## parseCitations` in a doc) marks that
     //   section AS being about the symbol — that is the documentation
     //   analogue of a code definition. Quoted code blocks inside
-    //   docs are NOT treated as definitions; they're usages, because
-    //   the keyword heuristic would false-positive on every snippet
-    //   that quotes the real source. A heading ranks with the lowest
-    //   weight, and display ordering puts headings below every code
-    //   definition, regardless of weight.
+    //   docs are NOT treated as definitions; they're usages. A
+    //   heading ranks with the lowest weight, and display ordering
+    //   puts headings below every code definition, regardless of
+    //   weight.
     // * Structured data / tabular / log / other: no fallback.
     //   Mentions are config values, data, or noise — not definitions.
     //   (A future patch could treat top-level config keys matching
@@ -428,7 +427,7 @@ fn definitions_in(
     //   to skip for now.)
     let matches = match file_type {
         FileType::Code(_) => find_defs_heuristic_buf(path, query, content, file_lines, mtime),
-        FileType::Markdown => find_defs_markdown_buf(path, query, content, file_lines, mtime),
+        FileType::Markdown => headings_naming(query, path, content, file_lines, mtime),
         _ => Vec::new(),
     };
     FileDefs {
@@ -735,104 +734,32 @@ fn find_defs_heuristic_buf(
     defs
 }
 
-/// Markdown heading definition detector.
-///
-/// An ATX heading (`^#{1,6}\s+<text>`) in a `.md`/`.mdx`/`.rst` file is
-/// treated as a soft definition of the section about <query> when <query>
-/// appears in <text> as a whole identifier (flanked by non-word chars).
-/// Setext headings, indented code blocks, and lines inside fenced code
-/// blocks are filtered out by the tree-sitter-md parser before we see them.
-///
-/// The section (`HitKind::Heading::section`) covers the heading line through
-/// the last non-blank line before the next same-or-higher-level heading, and is
-/// computed from the enclosing `section` node's end position. Sub-headings
-/// nest as child sections of the parent and don't terminate the parent.
-///
-/// Whole-identifier match (not substring-anywhere) prevents false positives
-/// like query `func` matching heading `## refactoring guidelines`.
-fn find_defs_markdown_buf(
-    path: &Path,
+/// The headings of a Markdown text that hold `query` as a whole word, each a
+/// definition of what its section is about.
+fn headings_naming(
     query: &str,
+    path: &Path,
     content: &str,
     file_lines: u32,
     mtime: SystemTime,
 ) -> Vec<Hit> {
-    let Some(tree) = parse_markdown(content) else {
+    let Some(markdown) = Markdown::of(content) else {
         return Vec::new();
     };
     let lines: Vec<&str> = content.lines().collect();
-    let mut defs = Vec::new();
-    walk_md_sections(
-        tree.root_node(),
-        &lines,
-        query,
-        path,
-        file_lines,
-        mtime,
-        &mut defs,
-    );
-    defs
-}
-
-fn walk_md_sections(
-    node: tree_sitter::Node,
-    lines: &[&str],
-    query: &str,
-    path: &Path,
-    file_lines: u32,
-    mtime: SystemTime,
-    defs: &mut Vec<Hit>,
-) {
-    let mut cursor = node.walk();
-    for child in node.children(&mut cursor) {
-        match child.kind() {
-            "section" => {
-                emit_md_section_match(child, lines, query, path, file_lines, mtime, defs);
-                walk_md_sections(child, lines, query, path, file_lines, mtime, defs);
-            }
-            // The parser owns these — no headings hide inside.
-            "fenced_code_block" | "indented_code_block" | "html_block" => {}
-            _ => walk_md_sections(child, lines, query, path, file_lines, mtime, defs),
-        }
-    }
-}
-
-fn emit_md_section_match(
-    section: tree_sitter::Node,
-    lines: &[&str],
-    query: &str,
-    path: &Path,
-    file_lines: u32,
-    mtime: SystemTime,
-    defs: &mut Vec<Hit>,
-) {
-    let mut cursor = section.walk();
-    let Some(heading) = section
-        .children(&mut cursor)
-        .find(|c| c.kind() == "atx_heading")
-    else {
-        return;
-    };
-    let text = heading_text(heading, lines);
-    if !contains_identifier(&text, query) {
-        return;
-    }
-    let heading_line = line_of(heading);
-    let section = lines_between(heading.start_position(), section.end_position());
-    defs.push(Hit::new(
-        path,
-        heading_line,
-        lines.get(heading_line as usize - 1).unwrap_or(&""),
-        true,
-        file_lines,
-        mtime,
-        // The section lets the renderer expand to its body: the Markdown
-        // analogue of a code definition's body.
-        HitKind::Heading {
-            name: query.to_string(),
-            section: without_trailing_blanks(section, lines),
-        },
-    ));
+    let naming = markdown.headings.iter();
+    naming
+        .filter(|heading| contains_identifier(&heading.text, query))
+        .map(|heading| {
+            let line = heading.line();
+            let kind = HitKind::Heading {
+                name: query.to_string(),
+                section: without_trailing_blanks(heading.section, &lines),
+            };
+            let text = lines.get(line as usize - 1).unwrap_or(&"");
+            Hit::new(path, line, text, true, file_lines, mtime, kind)
+        })
+        .collect()
 }
 
 /// The lines of `section` up to its last one with text, or its first alone.
@@ -1167,9 +1094,9 @@ end
 
     fn md_find(content: &str, query: &str) -> Vec<Hit> {
         let lines = content.lines().count() as u32;
-        find_defs_markdown_buf(
-            std::path::Path::new("test.md"),
+        headings_naming(
             query,
+            std::path::Path::new("test.md"),
             content,
             lines,
             SystemTime::now(),

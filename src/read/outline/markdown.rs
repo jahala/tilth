@@ -1,89 +1,44 @@
-/// Markdown outline via tree-sitter-md. The block grammar emits `section`
-/// nodes that group each heading with its content (and any nested sections),
-/// so heading hierarchy + section spans drop out of the AST instead of
-/// requiring a hand-rolled fence-aware ATX scan. Fenced code blocks are
-/// `fenced_code_block` nodes and never produce false-positive headings.
-use tilth_core::program::lines::lines_between;
-use tilth_core::program::outline::{heading_level, heading_text, parse_markdown};
+//! The outline of a Markdown text: a row for each heading, with the lines of
+//! its section.
 
+use tilth_core::program::markdown::{Heading, Markdown};
+use tilth_core::program::types::truncate_str;
+
+/// The first `max_lines` headings of `content`, and how many fenced code
+/// blocks stand above the last row, or in all of it where no heading is cut.
 pub fn outline(content: &str, max_lines: usize) -> String {
-    let Some(tree) = parse_markdown(content) else {
+    let Some(Markdown {
+        headings,
+        code_blocks,
+    }) = Markdown::of(content)
+    else {
         return String::new();
     };
-    let lines: Vec<&str> = content.lines().collect();
+    let cut = headings.get(..max_lines);
+    let blocks = cut.map_or(code_blocks.len(), |listed| {
+        let last = listed.last().map_or(0, Heading::line);
+        code_blocks.partition_point(|&line| line < last)
+    });
 
-    let mut entries = Vec::new();
-    let mut code_block_count = 0u32;
-    walk(
-        tree.root_node(),
-        &lines,
-        max_lines,
-        &mut entries,
-        &mut code_block_count,
-    );
-
-    if code_block_count > 0 {
-        entries.push(format!("\n({code_block_count} code blocks)"));
+    let mut rows: Vec<String> = cut.unwrap_or(&headings).iter().map(row).collect();
+    if blocks > 0 {
+        rows.push(format!("\n({blocks} code blocks)"));
     }
-    entries.join("\n")
+    rows.join("\n")
 }
 
-fn walk(
-    node: tree_sitter::Node,
-    lines: &[&str],
-    max_lines: usize,
-    entries: &mut Vec<String>,
-    code_block_count: &mut u32,
-) {
-    let mut cursor = node.walk();
-    for child in node.children(&mut cursor) {
-        if entries.len() >= max_lines {
-            return;
-        }
-        match child.kind() {
-            "section" => {
-                emit_section_heading(child, lines, entries);
-                walk(child, lines, max_lines, entries, code_block_count);
-            }
-            "fenced_code_block" => {
-                *code_block_count += 1;
-            }
-            _ => walk(child, lines, max_lines, entries, code_block_count),
-        }
+/// `[12-30]   ## Usage`, indented by its level.
+fn row(heading: &Heading) -> String {
+    let level = usize::from(heading.level);
+    let indent = "  ".repeat(level - 1);
+    let hashes = "#".repeat(level);
+    let (first, last) = (heading.section.first(), heading.section.last());
+    let text = &heading.text;
+    if text.len() > 80 {
+        let text = truncate_str(text, 77);
+        return format!("[{first}-{last}] {indent}{hashes} {text}...");
     }
-}
-
-/// If `section` opens with an `atx_heading` or `setext_heading`, append an
-/// entry of the form `[start-end] {indent}{hashes} {text}` to `entries`.
-fn emit_section_heading(section: tree_sitter::Node, lines: &[&str], entries: &mut Vec<String>) {
-    let mut cursor = section.walk();
-    for inner in section.children(&mut cursor) {
-        // Only ATX headings nest as proper sections in the block grammar;
-        // setext headings sit as siblings inside one big document section,
-        // so section-span computation doesn't apply. Preserve the old
-        // hand-rolled scanner's behavior of silently ignoring setext.
-        if inner.kind() != "atx_heading" {
-            continue;
-        }
-        let Some(level) = heading_level(inner) else {
-            return;
-        };
-        let range = lines_between(inner.start_position(), section.end_position());
-        let text = heading_text(inner, lines);
-        let indent = "  ".repeat((level as usize).saturating_sub(1));
-        let hashes = "#".repeat(level as usize);
-        let display = if text.len() > 80 {
-            format!("{}...", tilth_core::program::types::truncate_str(&text, 77))
-        } else {
-            text
-        };
-        entries.push(format!(
-            "[{}-{}] {indent}{hashes} {display}",
-            range.first(),
-            range.last()
-        ));
-        return;
-    }
+    format!("[{first}-{last}] {indent}{hashes} {text}")
 }
 
 #[cfg(test)]
@@ -123,6 +78,13 @@ mod tests {
     }
 
     #[test]
+    fn a_cut_outline_counts_the_code_blocks_above_its_last_heading() {
+        let input = "```\n```\n# A\n```\n```\n# B\n```\n```\n";
+        assert_eq!(outline(input, 1), "[3-5] # A\n\n(1 code blocks)");
+        assert_eq!(outline(input, 3), "[3-5] # A\n[6-8] # B\n\n(3 code blocks)");
+    }
+
+    #[test]
     fn nested_heading_ranges() {
         let input = "# A\ntext\n## B\ntext\n## C\ntext\n# D\ntext\n";
         let result = outline(input, 100);
@@ -156,10 +118,6 @@ mod tests {
         assert_eq!(result, "");
     }
 
-    /// AST handles fenced code blocks at the parser level — a `# foo` Python
-    /// comment inside a fenced block is part of the `fenced_code_block` node,
-    /// not an `atx_heading`. The hand-rolled scanner needed a manual fence
-    /// pre-pass to avoid treating it as a heading; the AST gets this for free.
     #[test]
     fn hash_inside_fenced_code_does_not_become_heading() {
         let input = "# Real\n\n```python\n# fake heading\nprint('x')\n```\n\n## Also Real\n";
@@ -171,10 +129,6 @@ mod tests {
         assert!(heading_lines[1].contains("## Also Real"));
     }
 
-    /// Setext headings (`Top\n====`) are not handled — the block grammar puts
-    /// every setext heading as a sibling inside one document-spanning section
-    /// rather than nesting them, so section-span computation doesn't apply.
-    /// The old hand-rolled scanner only matched ATX too; we preserve that.
     #[test]
     fn setext_headings_silently_ignored() {
         let input = "Top\n===\n\ncontent\n";

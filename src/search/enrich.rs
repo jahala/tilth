@@ -11,7 +11,7 @@ use tilth_core::program::cache::OutlineCache;
 use tilth_core::program::callees;
 use tilth_core::program::callees::{Callees, ResolvedCallee, ResolvedCalleeNode};
 use tilth_core::program::lang::refine_lang;
-use tilth_core::program::lines::lines_of;
+use tilth_core::program::markdown::Markdown;
 use tilth_core::program::scope::{
     Holder, definition_holder_at, enclosing_definition_at, split_qualified,
 };
@@ -543,7 +543,7 @@ fn scope(hit: &Hit, cache: &OutlineCache) -> Option<Scope> {
                 label: format!("{} {}", s.kind, s.path),
             })
         }
-        FileType::Markdown => markdown_enclosing_scope(&hit.path, hit.line),
+        FileType::Markdown => section_around(&hit.path, hit.line),
         _ => None,
     }
 }
@@ -562,69 +562,29 @@ fn owner(hit: &Hit, cache: &OutlineCache) -> Option<String> {
     }
 }
 
-/// The deepest ATX-heading section that encloses `match_line`, its heading's
-/// text prefixed with `§`. A `# foo` line inside a fenced or
-/// indented code block is NOT a heading — the tree-sitter-md block grammar
-/// owns that distinction, so we don't need our own fence pre-pass.
-fn markdown_enclosing_scope(path: &Path, match_line: u32) -> Option<Scope> {
-    if match_line == 0 || !within_parse_limit(path) {
+/// The innermost section around `line` of the Markdown file at `path`, by its
+/// heading. A heading in a quote or a list item opens none here.
+fn section_around(path: &Path, line: u32) -> Option<Scope> {
+    if !within_parse_limit(path) {
         return None;
     }
     let content = tilth_core::program::source::read_source(path)
         .ok()
         .flatten()?;
-    let tree = tilth_core::program::outline::parse_markdown(&content)?;
-    let lines: Vec<&str> = content.lines().collect();
-    let mut best: Option<(tree_sitter::Node, u32)> = None;
-    walk_md_for_enclosing(tree.root_node(), match_line, &mut best);
-    let (heading, start) = best?;
-    let text = tilth_core::program::outline::heading_text(heading, &lines);
-    if text.is_empty() {
+    let mut headings = Markdown::of(&content)?.headings.into_iter();
+    let heading = headings.rfind(|h| !h.nested && h.section.holds(line))?;
+    if heading.text.is_empty() {
         return None;
     }
-    let display: String = if text.chars().count() > 60 {
-        let mut s: String = text.chars().take(57).collect();
-        s.push_str("...");
-        s
-    } else {
-        text
-    };
-    Some(Scope {
-        start,
-        label: format!("§{display}"),
-    })
-}
-
-fn walk_md_for_enclosing<'a>(
-    node: tree_sitter::Node<'a>,
-    match_line: u32,
-    best: &mut Option<(tree_sitter::Node<'a>, u32)>,
-) {
-    let mut cursor = node.walk();
-    for child in node.children(&mut cursor) {
-        if child.kind() != "section" {
-            continue;
-        }
-        let section = lines_of(child);
-        if !section.holds(match_line) {
-            continue;
-        }
-        let start = section.first();
-        // Section contains match_line. Record its heading if it has one,
-        // then recurse to find a deeper section.
-        let mut sec_cursor = child.walk();
-        if let Some(heading) = child
-            .children(&mut sec_cursor)
-            .find(|c| c.kind() == "atx_heading")
-        {
-            // Update best to the *deepest* (largest start_line) match.
-            match best {
-                Some((_, prev_start)) if *prev_start >= start => {}
-                _ => *best = Some((heading, start)),
-            }
-        }
-        walk_md_for_enclosing(child, match_line, best);
+    let mut label = format!("§{}", heading.text);
+    if heading.text.chars().count() > 60 {
+        label = label.chars().take(1 + 57).collect();
+        label.push_str("...");
     }
+    Some(Scope {
+        start: heading.line(),
+        label,
+    })
 }
 
 #[cfg(test)]
@@ -840,7 +800,7 @@ mod tests {
         let p = tmp.path().join("a.md");
         let long = "x".repeat(80);
         std::fs::write(&p, format!("## {long}\n\nbody\n")).unwrap();
-        let label = markdown_enclosing_scope(&p, 3).unwrap().label;
+        let label = section_around(&p, 3).unwrap().label;
         // 60-char window means 57 chars + "..." (display starts after the "§").
         assert!(label.starts_with("§"));
         assert!(label.ends_with("..."));
@@ -852,13 +812,21 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let p = tmp.path().join("a.md");
         std::fs::write(&p, "preamble line one\npreamble line two\n").unwrap();
-        assert!(markdown_enclosing_scope(&p, 2).is_none());
+        assert!(section_around(&p, 2).is_none());
+    }
+
+    #[test]
+    fn a_heading_in_a_quote_or_a_list_item_is_no_scope() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = tmp.path().join("a.md");
+        std::fs::write(&p, "## Top\n\n> ## Quoted\n> text\n\n- ## Listed\n  text\n").unwrap();
+        for line in [4, 7] {
+            assert_eq!(section_around(&p, line).unwrap().label, "§Top");
+        }
     }
 
     /// `#`-prefixed lines inside fenced code blocks are NOT headings, so they
     /// must not become the enclosing scope label of usages on adjacent lines.
-    /// Pre-fix this returned `§...` derived from a Python comment inside the
-    /// fence; post-fix the AST owns the distinction.
     #[test]
     fn markdown_scope_skips_hashes_inside_fenced_code() {
         let tmp = tempfile::tempdir().unwrap();
@@ -869,14 +837,12 @@ mod tests {
         )
         .unwrap();
         // Line 7 (`x = 1`) is inside the fence; the only real heading is `## Outer`.
-        let label = markdown_enclosing_scope(&p, 7).unwrap().label;
+        let label = section_around(&p, 7).unwrap().label;
         assert_eq!(label, "§Outer");
     }
 
     /// `CommonMark` §4.6.1 caps ATX headings at 6 leading `#`s. 7+ hashes is
     /// raw text, not a heading, and must not surface as the enclosing scope.
-    /// Pre-AST migration the regex matched `#######` and produced a bogus
-    /// `§# Fake Heading 7` label.
     #[test]
     fn markdown_scope_rejects_seven_hash_atx_heading() {
         let tmp = tempfile::tempdir().unwrap();
@@ -888,19 +854,12 @@ mod tests {
         .unwrap();
         // Line 5 is the 7-hash line; line 7 is the line after.
         // Both should resolve to the only real heading, "Real Heading".
-        assert_eq!(
-            markdown_enclosing_scope(&p, 5).unwrap().label,
-            "§Real Heading"
-        );
-        assert_eq!(
-            markdown_enclosing_scope(&p, 7).unwrap().label,
-            "§Real Heading"
-        );
+        assert_eq!(section_around(&p, 5).unwrap().label, "§Real Heading");
+        assert_eq!(section_around(&p, 7).unwrap().label, "§Real Heading");
     }
 
     /// `CommonMark` §4.6.1 requires whitespace after the leading `#`s. `##NoSpace`
-    /// is paragraph text, not a heading. Pre-AST migration the regex accepted
-    /// it and produced `§NoSpace`.
+    /// is paragraph text, not a heading.
     #[test]
     fn markdown_scope_rejects_no_space_atx_heading() {
         let tmp = tempfile::tempdir().unwrap();
@@ -908,14 +867,8 @@ mod tests {
         std::fs::write(&p, "## Real Heading\n\n##NoSpace\n\ntrailing line\n").unwrap();
         // Line 3 is the no-space candidate; both line 3 and line 5 must
         // resolve to the only real heading.
-        assert_eq!(
-            markdown_enclosing_scope(&p, 3).unwrap().label,
-            "§Real Heading"
-        );
-        assert_eq!(
-            markdown_enclosing_scope(&p, 5).unwrap().label,
-            "§Real Heading"
-        );
+        assert_eq!(section_around(&p, 3).unwrap().label, "§Real Heading");
+        assert_eq!(section_around(&p, 5).unwrap().label, "§Real Heading");
     }
 
     #[test]

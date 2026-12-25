@@ -21,6 +21,7 @@ mod index;
 mod lang;
 mod lines;
 mod manifests;
+mod markdown;
 mod outline;
 mod parsed;
 mod parser;

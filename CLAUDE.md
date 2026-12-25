@@ -41,7 +41,8 @@ crates/tilth-core/src/
     resolve.rs         From references to the files and packages they name: resolve_related_files(), resolve_units(), Unit.
   manifests.rs         Manifests: the go.mod and Cargo manifests import resolution reads, each once per value, what a Cargo package depends on from outside the project, and the members a Cargo or npm workspace lists.
   test_structure.rs    describe/it/test structure of a test file as data: test_entries().
-  outline.rs           Outline entries, built from what lang/definitions.rs says a node defines: walk_top_level(), outline_entries(), and Outline (entries, imports, test entries) of a file. Also the Markdown helpers.
+  outline.rs           Outline entries, built from what lang/definitions.rs says a node defines: walk_top_level(), outline_entries(), and Outline (entries, imports, test entries) of a file.
+  markdown.rs          Markdown: the headings of a text, each with its level, text and section's lines, and where its fenced code blocks open. The one reader of Markdown's grammar: a setext heading (`Title` over `===`) is not listed.
   parsed.rs            Parsed: a text with its language and its tree-sitter tree. Parsed::new is the one door to a parse of code.
   parser.rs            The one parser every parse goes through (tree(), tree_as_written()): a text and a grammar, of no language it knows. It gives no tree past a bound of work (#584) or of 1,000 levels, which every recursive walk fits its stack at (#607). A text with merge conflicts is parsed without their markers where its grammar cannot read it as it stands; tree_as_written() keeps them, for the parse check after an edit. unread_sides() gives the tree and lines of the side of each conflict that tree() left out. clippy.toml forbids tree_sitter::Parser::new elsewhere.
   conflict.rs          Merge conflicts in a text: find(), the one place their markers are recognised, the ranges a parse reads without them, and the side it left out.

@@ -43,10 +43,11 @@ pub mod lines {
 pub mod manifests {
     pub use crate::manifests::{cargo_members, go_module_path, npm_members};
 }
+pub mod markdown {
+    pub use crate::markdown::{Heading, Markdown, heading_text};
+}
 pub mod outline {
-    pub use crate::outline::{
-        header_end, heading_level, heading_text, parse_markdown, walk_top_level,
-    };
+    pub use crate::outline::{header_end, walk_top_level};
 }
 pub mod parser {
     pub use crate::parser::{tree, tree_as_written};

@@ -203,7 +203,7 @@ fn a_deeply_nested_file_does_not_end_the_server() {
 #[cfg(not(debug_assertions))]
 #[test]
 fn the_deepest_tree_a_file_gets_fits_every_walk() {
-    use tilth_core::program::outline;
+    use tilth_core::program::markdown::Markdown;
     use tilth_core::{FileType, detect_file_type};
 
     assert_answers(|nest| {
@@ -211,7 +211,7 @@ fn the_deepest_tree_a_file_gets_fits_every_walk() {
             let text = nest.text(levels);
             match detect_file_type(Path::new(nest.name)) {
                 FileType::Code(lang) => tilth_core::Parsed::new(text, lang).is_some(),
-                _ => outline::parse_markdown(&text).is_some(),
+                _ => Markdown::of(&text).is_some(),
             }
         };
         // The Markdown grammar stops nesting long before the bound.

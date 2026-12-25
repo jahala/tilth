@@ -5,11 +5,12 @@ use std::ops::ControlFlow;
 use std::path::Path;
 
 use super::answer::{Block, Body, FileAnswer, answered, empty};
-use super::headings::{resolve_heading, suggest_headings};
+use super::headings::{closest, section_of};
 use super::open::{open_file, without_lines};
 use super::stream::{LineCounter, stream};
 use crate::error::{Error, SectionFault, path_error};
 use tilth_core::LineRange;
+use tilth_core::program::markdown::Markdown;
 
 /// One line range or heading of `path`: a directory lists, and an empty
 /// file shows as empty, before the range is looked at.
@@ -47,7 +48,10 @@ pub(super) fn answer_ranges(
     } else {
         None
     };
-    let resolved = resolve(ranges, text.as_deref().unwrap_or_default());
+    let resolved: Vec<_> = text.as_ref().map_or_else(
+        || ranges.iter().map(|range| line_range(range)).collect(),
+        |text| resolve(ranges, text),
+    );
     let mut selector = LineSelector::new(&resolved);
     let lossy = match &text {
         Some(text) => stream(text, io::empty(), |chunk| selector.feed(chunk)),
@@ -68,8 +72,8 @@ pub(super) fn answer_ranges(
     Ok(answered(path, file.len(), total, body).decoded(lossy))
 }
 
-/// The lines each of `ranges` names. `text` is the whole file, which only a
-/// heading needs.
+/// The lines each of `ranges`, line ranges or headings, names in `text`, the
+/// whole file.
 fn resolve(ranges: &[&str], text: &[u8]) -> Vec<Result<LineRange, Error>> {
     // Headings are found in the lossy text, as an outline reads them. A
     // byte that is not UTF-8 is no line break, so its lines are the file's.
@@ -78,10 +82,19 @@ fn resolve(ranges: &[&str], text: &[u8]) -> Vec<Result<LineRange, Error>> {
         reason = "by design: a section shows the lines asked for, binary or not"
     )]
     let text = String::from_utf8_lossy(text);
-    ranges
-        .iter()
-        .map(|range| resolve_range(&text, range))
-        .collect()
+    let headings = Markdown::of(&text).map_or_else(Vec::new, |markdown| markdown.headings);
+    let lines = |&range: &&str| {
+        if !is_heading(range) {
+            return line_range(range);
+        }
+        section_of(&headings, range).ok_or_else(|| Error::InvalidSection {
+            section: range.to_string(),
+            reason: SectionFault::NoHeading {
+                closest: closest(&headings, &text, range, 5),
+            },
+        })
+    };
+    ranges.iter().map(lines).collect()
 }
 
 /// The block of `range`, which names `lines` of a file of `total` lines and
@@ -104,21 +117,6 @@ fn block(range: &str, lines: LineRange, selected: &[u8], total: u32) -> Result<B
 /// Whether `range` is a heading, and no line range.
 fn is_heading(range: &str) -> bool {
     range.starts_with('#')
-}
-
-/// Resolve a single range string (line range like "45-89", line number like
-/// "45", or heading like "## Architecture") to its lines.
-fn resolve_range(content: &str, range: &str) -> Result<LineRange, Error> {
-    if is_heading(range) {
-        resolve_heading(content, range).ok_or_else(|| Error::InvalidSection {
-            section: range.to_string(),
-            reason: SectionFault::NoHeading {
-                closest: suggest_headings(content, range, 5),
-            },
-        })
-    } else {
-        line_range(range)
-    }
 }
 
 /// A line range or line number, or the error that names the accepted forms.

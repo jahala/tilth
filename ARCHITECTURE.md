@@ -77,9 +77,10 @@ crates/tilth-core/src/
 │                    Parsed::new is the one door to a parse of code
 ├── outline.rs       Outline: what a file declares, imports and tests.
 │                    node_to_entry builds an entry from what
-│                    lang/definitions.rs says a node defines;
-│                    parse_markdown / heading_level / heading_text
-│                    helpers shared by markdown outline + search defs
+│                    lang/definitions.rs says a node defines
+├── markdown.rs      Markdown: the headings of a text, each with its
+│                    level, text and the lines of its section, and where
+│                    its fenced code blocks open
 ├── conflict.rs      Merge conflicts in a text: the one place their
 │                    markers are recognised, and the ranges a parse
 │                    reads without them
@@ -310,7 +311,7 @@ src/
 │   └── outline/
 │       ├── mod.rs       Dispatch by FileType
 │       ├── code.rs      Tree-sitter outline for code, tests included
-│       ├── markdown.rs  Tree-sitter-md outline: walks `section` nodes
+│       ├── markdown.rs  A Markdown text's headings as rows
 │       ├── data.rs      A DataOutline as rows, cut level by level
 │       ├── tabular.rs   CSV/TSV head/tail + column count
 │       └── fallback.rs  Last-resort head/tail
@@ -980,12 +981,9 @@ The biggest production-only file in the subsystem. Three layers stacked:
      them has an owner.
    - `find_defs_heuristic_buf` is a regex-free fallback for languages
      without grammars (Dockerfile, Make).
-   - `find_defs_markdown_buf` handles ATX headings as
-     `HitKind::Heading` hits by walking `section` nodes from the
-     tree-sitter-md block grammar (no manual fence pre-pass needed —
-     the grammar owns the fenced/indented-code-block distinction).
-     The section span comes from the section node's end position;
-     trailing blank lines are trimmed.
+   - `headings_naming` gives a `HitKind::Heading` for each heading of a
+     Markdown file that holds the query as a whole word, with the lines
+     of its section up to the last that is not blank.
 3. **Usage matching** — `matches_in_file` runs a whole-word matcher
    (`word_matcher`) over the same decoded text as the definition pass,
    so a substring is not a hit. Two definitions of one file at the same
@@ -995,13 +993,11 @@ The biggest production-only file in the subsystem. Three layers stacked:
    in `rank.rs` puts code defs of any weight above doc-heading defs, so
    the display cap never drops one for a heading.
 
-Both markdown paths (`read/outline/markdown.rs` for outlines and
-`find_defs_markdown_buf` for search defs) share the same parser and
-heading helpers via `outline.rs::{parse_markdown, heading_level,
-heading_text}`. Each walks `section` nodes from the same tree, so the
-fence-state tracking that used to live in two places now lives at the
-parser level — adding a markdown edge case (lazy continuations, info
-strings, …) means teaching the helpers, not chasing copies.
+`tilth_core`'s `Markdown::of` is the one reader of Markdown's grammar.
+Outlines, section reads, the headings a missed one is close to, heading
+hits and the section a usage is labelled with are each a look through its
+list. A `#` in a code block is no heading, and a setext heading (`Title`
+over `===`) is not listed: the grammar opens no section at it.
 
 ### Content / regex search (`content.rs`, regex paths)
 
@@ -1535,10 +1531,8 @@ The whole order (`full_cap` is `Some(cap)` for a full read and bounds it at
 4. **`Show::Section` or `Show::Sections`** → `answer_ranges`.
    Each range is a line range (`"45-89"`), one line number (`"45"`,
    read as `"45-45"`) or a heading address
-   (`"## Architecture"`, resolved by `resolve_heading`'s walk over
-   tree-sitter-md `section` nodes — the same parser the search-side
-   `find_defs_markdown_buf` uses, so fenced and indented code blocks
-   never surface as headings). The `[section]` header names the lines
+   (`"## Architecture"`, the first of the text's headings with that level
+   and text). The `[section]` header names the lines
    shown and the file's length (`lines 40-89 of 940`, or `3 sections of
    940 lines`), with the token estimate of the lines shown. A
    single-section read has no delimiter; multiple ranges share one
@@ -1628,9 +1622,8 @@ The `outline/` submodule dispatches on `FileType` through
 - `code.rs` — `Rows`: a `tilth_core::Outline`'s entries as rows up to
   a cap, formatted as `[start-end] symbol_name signature`. The suites and
   tests that calls name are rows too, each under the entry that holds it.
-- `markdown.rs` — ATX headings outline via tree-sitter-md `section`
-  walk (no manual fence pre-pass; the grammar handles fenced and
-  indented code blocks).
+- `markdown.rs`: a row for each heading of a Markdown text, and a count
+  of its fenced code blocks, from `tilth_core`'s `Markdown`.
 - `data.rs`: `Rows`, the keys, list items and documents of a JSON, YAML or
   TOML file with their lines, from `tilth_core::DataOutline`. A budget keeps
   them level by level, plain values after the lists and mappings beside
@@ -1955,9 +1948,9 @@ of equals, and stops at one that leaves none. The parser is given the
 ranges to read (`set_included_ranges`) of the text as it stands, so every
 node keeps its line and offset, and a body that spans a conflict prints
 with its markers. `Parsed::lines` empties the lines left out, so a
-signature holds none. Markdown's grammar reads any text and gives no sign
-of an error, but `=======` under a line makes that line a heading, so
-`parse_markdown` always leaves the markers out.
+signature holds none. Markdown's grammar reads a marker as text and gives
+no sign that it was misled, so `Markdown::of` always leaves the markers
+and the base out, and lists the headings of both sides.
 
 When both sides cannot be read together, a definition on the side left
 out is not found, and its name shows as a usage, so the answer names that
