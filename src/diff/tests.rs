@@ -756,7 +756,8 @@ fn search_keeps_each_file_with_its_own_label() {
 }
 
 /// A rename says what the symbol was called, with its type where that is
-/// what changed, and what else changed in it.
+/// what changed, and what else changed in it. An import is called by its text,
+/// so nothing else of it can change.
 #[test]
 fn a_renamed_symbol_names_what_it_was() {
     let renamed = TOTAL.replace("total", "sum_of");
@@ -775,6 +776,12 @@ fn a_renamed_symbol_names_what_it_was() {
             &of("B").replace("-> u32", "-> u64"),
             "a.rs: [→] B::total — fn total(items: &[u32]) -> u32 → \
              fn total(items: &[u32]) -> u64 L4 (from A::total)",
+        ),
+        (
+            "use std::path::{Component, Path, PathBuf};\n",
+            &"use std::path::{Component, PathBuf};\n".to_owned(),
+            "a.rs: [→] use std::path::{Component, PathBuf}; L1 \
+             (from use std::path::{Component, Path, PathBuf};)",
         ),
     ] {
         let rows = rows(&[("a.rs", before)], &[("a.rs", after)]);

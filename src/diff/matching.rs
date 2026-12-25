@@ -214,7 +214,9 @@ impl<'a> Matching<'a> {
             if self.old_taken[old] || self.new_taken[new] {
                 continue;
             }
-            let change = renamed(before, Some(edit_between(before, after)));
+            let has_more = !is_import_or_export(after.identity.kind);
+            let edit = has_more.then(|| edit_between(before, after));
+            let change = renamed(before, edit);
             self.take(Versions::Both(old, new), change, MatchConfidence::Fuzzy);
         }
     }
@@ -296,6 +298,11 @@ pub(super) fn similar_text<'a, K: Copy>(
     }
     similar.sort_by(|a, b| b.2.partial_cmp(&a.2).unwrap_or(std::cmp::Ordering::Equal));
     similar
+}
+
+/// Whether a symbol of `kind` is called by its own text and declares nothing.
+pub(super) fn is_import_or_export(kind: OutlineKind) -> bool {
+    matches!(kind, OutlineKind::Import | OutlineKind::Export)
 }
 
 /// What changed between two texts that differ.

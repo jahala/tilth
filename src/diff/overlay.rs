@@ -6,12 +6,12 @@ use std::path::Path;
 
 use rayon::prelude::*;
 use tilth_core::program::lang::outline_language;
-use tilth_core::{FileType, OutlineKind, detect_file_type_with_content};
+use tilth_core::{FileType, detect_file_type_with_content};
 
 use super::change::{FileOverlay, LineCounts, SymbolChange};
 use super::error::Unread;
 use super::gaps::{self, Region, ViewLine};
-use super::matching::match_with_texts;
+use super::matching::{is_import_or_export, match_with_texts};
 use super::parse::{DiffLineKind, FileDiff, FileStatus, Hunk, parse_unified_diff};
 use super::sides::{Side, Sides, file_under, read_side};
 use super::symbols::{DiffSymbol, build_diff_symbols};
@@ -105,10 +105,6 @@ pub(super) fn compute_overlay(file_diff: &FileDiff, sides: &Sides, repo: &Path) 
 fn has_symbols(path: &Path) -> bool {
     let file_type = detect_file_type_with_content(path, "");
     matches!(file_type, FileType::Code(lang) if outline_language(lang).is_some())
-}
-
-fn is_import_or_export(kind: OutlineKind) -> bool {
-    matches!(kind, OutlineKind::Import | OutlineKind::Export)
 }
 
 /// One file's overlay before moves are matched across files, which takes the
@@ -261,6 +257,7 @@ mod tests {
     use std::fs;
     use std::path::PathBuf;
 
+    use tilth_core::OutlineKind;
     use tilth_core::program::shown;
 
     use super::*;
