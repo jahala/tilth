@@ -42,8 +42,9 @@ use taken::{User, Uses};
 pub struct DepsResult {
     /// The file analysed.
     pub target: PathBuf,
-    /// What it uses of the project, sorted by path: the units its imports
-    /// name, and the files that define what it calls.
+    /// What it uses of the project, sorted by path: the units that its
+    /// imports name, those that a path in its code leads to without one, and
+    /// the files of its package whose names it uses.
     pub uses_local: Vec<LocalDep>,
     /// The modules it imports that lead to no file of the project, sorted,
     /// without those of its language's standard library where tilth knows
@@ -372,20 +373,16 @@ fn uses(path: &Path, parsed: &Parsed, manifests: &Manifests) -> (Vec<LocalDep>, 
     let user = User::new(path, parsed);
     // What the imports name, whether or not a name is used from it: a file,
     // or the package a Go import names.
-    let Uses {
-        mut local,
-        elsewhere,
-    } = user.uses(manifests);
-    // A path in the code can lead to an imported file by another way.
-    for taken in user
-        .paths()
-        .flat_map(|written| written.takes(path, lang, manifests))
-    {
-        if let Some(known) = local.iter_mut().find(|known| known.unit == taken.unit) {
-            known.bindings.extend(taken.bindings);
+    let mut used = user.uses(manifests);
+    for written in user.paths() {
+        for taken in written.takes(path, lang, manifests) {
+            used.add(taken);
         }
     }
-    let imported = local.into_iter().map(|taken| {
+    let Uses { local, elsewhere } = used;
+    // A path can lead back to the file it stands in.
+    let local = local.into_iter().filter(|taken| taken.unit.path() != path);
+    let imported = local.map(|taken| {
         let names = user.takes(&taken);
         (taken.unit, names)
     });

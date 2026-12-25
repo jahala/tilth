@@ -2313,6 +2313,35 @@ pub(super) fn units_used_by(root: &Path, rel: &str) -> Vec<(String, Vec<String>)
         .collect()
 }
 
+/// A path written out where it is used needs no `use`. One that leads back to
+/// the file itself, or says who may see an item, uses no other file.
+#[test]
+fn a_path_written_out_in_the_code_leads_to_a_local_file() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = canonical::path(tmp.path()).unwrap();
+    write(&root, "src/lib.rs", "mod shop;\nmod tax;\nmod user;\n");
+    write(
+        &root,
+        "src/tax.rs",
+        "pub struct Form;\npub fn file_it() {}\n",
+    );
+    write(&root, "src/shop.rs", "pub mod till;\n");
+    write(&root, "src/shop/till.rs", "pub fn open() {}\n");
+    write(
+        &root,
+        "src/user.rs",
+        "pub(in crate::shop) struct Own;\npub fn go(_f: &crate::tax::Form) {\n    crate::tax::file_it();\n    vec![super::shop::till::open()];\n    crate::user::go_on();\n}\npub fn go_on() {}\n",
+    );
+    let names = |names: &[&str]| names.iter().map(ToString::to_string).collect::<Vec<_>>();
+    assert_eq!(
+        units_used_by(&root, "src/user.rs"),
+        [
+            ("src/shop/till.rs".to_string(), names(&["open"])),
+            ("src/tax.rs".to_string(), names(&["Form", "file_it"])),
+        ]
+    );
+}
+
 /// #314: a Go import names a package, a directory, and the reader opens
 /// it as one. Resolved to each file of the package, `cmd/main.go` used
 /// four files of `store/`, two of them with no name beside them, and

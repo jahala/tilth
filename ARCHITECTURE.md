@@ -962,8 +962,9 @@ machinery:
   definition of the file for its owner. Drives the `-- siblings --` footer,
   which leaves out what `-- calls --` shows.
 - **Deps** (`search/deps/` in `tilth-core`, `src/deps/` in the binary) — `analyze_deps` (`tilth-core`)
-  is what `tilth_deps` runs. Returns a `DepsResult` with `Uses` (local
-  + external, or "not looked up" where a language's imports name
+  is what `tilth_deps` runs. Returns a `DepsResult` with `Uses` (local:
+  what the imports name, and what a path in the code that needs none leads
+  to, as `crate::tax::rate()` does; and external, or "not looked up" where a language's imports name
   packages: `DepsResult::looks_up_imports`) and every dependent in `Used by`. A dependent calls one
   of the file's names, uses one of its types, or imports the file. The
   names of a C or C++ header include those of the functions it only

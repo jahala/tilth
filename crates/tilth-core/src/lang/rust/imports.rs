@@ -7,7 +7,7 @@ use tree_sitter::Node;
 
 use crate::lang::import_rules::{
     Around, Binding, Import, ImportRules, ModDecl, Origin, Outside, Passes, ReExports, Reference,
-    Resolver, Statements, Target, compact, join_path, last_name, module_by_directory,
+    Resolver, Statements, Target, ancestors, compact, join_path, last_name, module_by_directory,
     source_by_shape, spelled_exactly, text, unquote,
 };
 use crate::lang::treesitter::has_child;
@@ -79,6 +79,10 @@ fn read(node: Node, src: &str, out: &mut Vec<Reference>) {
             return;
         }
         "crate" | "self" | "super" => {
+            // `pub(in crate::till)` uses nothing of the module.
+            if ancestors(node).any(|around| around.kind() == "visibility_modifier") {
+                return;
+            }
             let path = &src[node.start_byte()..];
             let end = path.find(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | ':')));
             let path = path[..end.unwrap_or(path.len())].trim_end_matches(':');
