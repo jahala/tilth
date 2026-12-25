@@ -24,9 +24,10 @@ A Cargo workspace of two crates. `crates/tilth-core` is the parsing substrate as
 | Elsewhere | |
 |---|---|
 | `prompts/` | The MCP server's instructions. `AGENTS.md` is generated from them. |
+| `guide/` | What a user looks up: the command line, and the agents tilth installs into. The README says what tilth is and links here; detail goes in a guide. |
 | `npm/` | The npm wrapper: its postinstall downloads the binary, `run.js` starts it. |
 | `garden.json` | What tilth is to the tools that install it beside others. `tests/mcp/garden.rs` holds it to the code; the release archives carry it and `skills/SKILL.md`. |
-| `scripts/fixtures/` | `setup_repos.py` clones four real repositories at pinned commits, for the README's examples and the checks below. |
+| `scripts/fixtures/` | `setup_repos.py` clones four real repositories at pinned commits, for the examples in the README and the checks below. |
 
 Every module opens with a `//!` heading that says what it is for, and that is the one place it is said. To see them all:
 

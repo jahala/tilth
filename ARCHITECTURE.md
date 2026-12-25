@@ -191,7 +191,7 @@ the words for stderr (its `Display`) and the code (`Failure::exit`).
 
 A code has one meaning, whichever command gives it. `Exit` in `src/exit.rs`
 holds the codes and those meanings, and the end of `tilth --help` prints
-them; a test compares the README's table with it. Each error type says which
+them; a test compares the table in `guide/cli.md` with it. Each error type says which
 code a failure of it is, in an `exit` method whose `match` has no catch-all
 arm: a new variant does not compile until it has one. clap words its own
 refusals, and `main` ends them with `Exit::Refused`.
@@ -2339,7 +2339,7 @@ user-facing.
   that `tilth overview` prints for its working directory.
 - **`install/`** — `tilth install <host>` adds tilth's MCP server to a
   host's config file. `hosts.rs` is the table of the hosts; a test holds
-  the README's list to it. The file is its owner's, so `config.rs` edits
+  the list in `guide/agents.md` to it. The file is its owner's, so `config.rs` edits
   the text in place, with a parser that keeps comments, key order and
   layout for JSON (`jsonc-parser`) and TOML (`toml_edit`): it sets the
   command and arguments of tilth's entry, and an environment or a time
@@ -2382,7 +2382,7 @@ Concrete "if you wanted to change X, edit Y":
   schema. The current `apply_edits` is small enough that adding a
   variant rather than abstracting is the right move.
 - **Add an MCP host** for `tilth install`. A row in `install::hosts::HOSTS`,
-  and its line in the README; a `config::Format` variant only if the host
+  and its line in `guide/agents.md`; a `config::Format` variant only if the host
   writes a server in a shape no other does.
 
 ## Open architectural threads

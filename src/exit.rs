@@ -18,7 +18,7 @@ pub enum Exit {
 impl Exit {
     pub const ALL: [Self; 4] = [Self::Failed, Self::Missing, Self::Refused, Self::Denied];
 
-    /// What the code tells a script, as `--help` and the README print it.
+    /// What the code tells a script, as `--help` and the guide print it.
     #[must_use]
     pub const fn meaning(self) -> &'static str {
         match self {
