@@ -59,8 +59,8 @@ pub struct Callees {
     /// of its own file first, then those of the files it imports, in the order
     /// of the imports, and those found by name last.
     pub resolved: Vec<ResolvedCallee>,
-    /// How many of the called names only members have that the calls more
-    /// often do not mean than do.
+    /// How many of the called names are left out, as only members have them
+    /// that such a call seldom means.
     pub by_name_only: usize,
     /// The called names that nothing in reach defines, sorted.
     pub unresolved: Vec<String>,
