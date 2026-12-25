@@ -344,6 +344,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     entries: ENTRIES,
     imports: IMPORTS,
     names: NameRule {
+        signs: &[],
         letters: &[],
         marks: &['?', '!'],
     },

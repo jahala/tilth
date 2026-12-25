@@ -72,13 +72,17 @@ mod tests {
                 Lang::Bash => &['-'],
                 _ => &[],
             };
+            let signs: &[char] = match lang {
+                Lang::JavaScript | Lang::TypeScript | Lang::Tsx => &['#'],
+                _ => &[],
+            };
             let marks: &[char] = match lang {
                 Lang::Ruby | Lang::Elixir => &['?', '!'],
                 _ => &[],
             };
             assert_eq!(
-                (names.letters, names.marks),
-                (letters, marks),
+                (names.signs, names.letters, names.marks),
+                (signs, letters, marks),
                 "{lang:?} name rule mismatch"
             );
         }

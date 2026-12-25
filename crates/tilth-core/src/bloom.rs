@@ -215,12 +215,12 @@ impl<'a> Iterator for Names<'a> {
             return Some(bare);
         }
         let (src, rule) = (self.src, self.rule);
-        let start = self.pos + src[self.pos..].find(|c| rule.starts(c))?;
-        let end = src[start..]
-            .char_indices()
-            .skip(1)
-            .find(|&(_, c)| !rule.continues(c))
-            .map_or(src.len(), |(at, _)| start + at);
+        let letter = self.pos + src[self.pos..].find(|c| rule.starts(c))?;
+        let sign = src[self.pos..letter].chars().next_back();
+        let start = letter - sign.filter(|&c| rule.signs(c)).map_or(0, char::len_utf8);
+        let end = src[letter..]
+            .find(|c| !rule.continues(c))
+            .map_or(src.len(), |at| letter + at);
         self.pos = end;
         if let Some(mark) = src[end..].chars().next().filter(|&c| rule.ends(c)) {
             self.pending = Some(&src[start..end]);
@@ -615,6 +615,7 @@ mod tests {
             (Lang::Python, "return größe()\n", "größe"),
             (Lang::Rust, "let n = größe();\n", "größe"),
             (Lang::JavaScript, "return $http();\n", "$http"),
+            (Lang::JavaScript, "return this.#count();\n", "#count"),
             (Lang::Java, "run$();\n", "run$"),
             (Lang::Bash, "main() {\n  my-helper\n}\n", "my-helper"),
         ] {
@@ -633,6 +634,13 @@ mod tests {
     fn a_name_with_a_trailing_mark_is_also_held_without_it() {
         let idents: Vec<&str> = extract_identifiers("x = count!=0\n", Some(Lang::Ruby)).collect();
         assert_eq!(idents, ["x", "count!", "count"]);
+    }
+
+    /// A sign with no name after it is not held.
+    #[test]
+    fn a_sign_alone_is_no_name() {
+        let idents: Vec<&str> = extract_identifiers("# #1 ##x\n", Some(Lang::JavaScript)).collect();
+        assert_eq!(idents, ["#x"]);
     }
 
     /// The marks and extra characters are one language's: `$` is a sigil in

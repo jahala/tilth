@@ -186,6 +186,11 @@ mod tests {
                 &["step", "a"],
             ),
             (
+                Lang::JavaScript,
+                "class S {\n  #a = 1;\n  #b = 2;\n  run(other) {\n    this.#step(this.#a, other.#b);\n  }\n  #step() {}\n}\n",
+                &["#step", "#a"],
+            ),
+            (
                 Lang::Java,
                 "class S {\n  private int a;\n  int b;\n  void run(S other) {\n    this.step(this.a, other.b);\n  }\n  void step() {}\n}\n",
                 &["step", "a"],
@@ -234,7 +239,7 @@ mod tests {
             .iter()
             .filter(|lang| spec(**lang).siblings.is_some())
         {
-            let is_shared = matches!(lang, Lang::JavaScript | Lang::Tsx);
+            let is_shared = *lang == Lang::Tsx;
             let is_tried = cases.iter().any(|(tried, ..)| tried == lang);
             assert!(is_tried || is_shared, "no case for {lang:?}");
         }

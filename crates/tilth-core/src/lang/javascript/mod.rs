@@ -18,7 +18,7 @@ macro_rules! callee_query {
     ($($more:literal),*) => {
         concat!(
             "(call_expression function: (identifier) @callee)\n",
-            "(call_expression function: (member_expression property: (property_identifier) @callee))\n",
+            "(call_expression function: (member_expression property: [(property_identifier) (private_property_identifier)] @callee))\n",
             "(new_expression constructor: (identifier) @callee)\n",
             "(new_expression constructor: (member_expression property: (property_identifier) @callee))\n",
             $($more),*
@@ -39,12 +39,14 @@ pub(crate) const JSX_CALLEE_QUERY: &str = callee_query!(
 
 /// Sibling (`this.x`) rules shared by JavaScript, TypeScript, and TSX.
 pub(crate) const SIBLINGS: SiblingRules = SiblingRules {
-    query: "(member_expression object: (this) property: (property_identifier) @ref)\n",
+    query: "(member_expression object: (this) property: [(property_identifier) (private_property_identifier)] @ref)\n",
     own: OwnObject::InQuery,
 };
 
-/// Name rule shared by JavaScript, TypeScript, and TSX: `$` is a letter.
+/// Name rule shared by JavaScript, TypeScript, and TSX: `$` is a letter, and
+/// the name of a private member starts with `#`.
 pub(crate) const NAMES: NameRule = NameRule {
+    signs: &['#'],
     letters: &['$'],
     marks: &[],
 };
