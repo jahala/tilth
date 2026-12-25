@@ -6,8 +6,8 @@ use std::path::{Path, PathBuf};
 use tree_sitter::Node;
 
 use crate::lang::import_rules::{
-    Binding, CommonJsExport, Import, ImportRules, Origin, Outside, ReExports, Reference, Resolver,
-    Statements, Takes, Target, module_by_directory, source_by_shape, text, unquote,
+    Around, Binding, CommonJsExport, Import, ImportRules, Origin, Outside, Passes, ReExports,
+    Reference, Resolver, Statements, Target, module_by_directory, source_by_shape, text, unquote,
 };
 use crate::manifests::Manifests;
 
@@ -44,14 +44,29 @@ pub(crate) const IMPORTS: ImportRules = ImportRules {
         }),
     }),
     module_name,
+    around: Some(Around {
+        holds: |file| {
+            file.parent()
+                .filter(|_| is_index(file))
+                .map(Path::to_path_buf)
+        },
+        words: &["'.'", "\".\"", "..'", "..\"", "./'", "./\""],
+    }),
     package: None,
     names_type: None,
     program_wide: None,
     reexports: Some(ReExports {
-        is_barrel: is_index,
-        takes,
+        passes_imports: |_| false,
+        // `Object.assign(exports, require("m"))`, TypeScript's
+        // `export = require("m")`.
+        may_pass_all: |_, text| {
+            let words = ["export *", "exports", "export ="];
+            words.iter().any(|word| text.contains(word))
+        },
+        exported,
     }),
     private_names: None,
+    prototypes: None,
 };
 
 fn is_external(source: &str) -> bool {
@@ -66,7 +81,12 @@ fn read(node: Node, src: &str, out: &mut Vec<Reference>) {
         // in the file.
         "export_statement" => {
             if let Some(source) = node.child_by_field_name("source") {
-                out.push(Import::new(node, source, unquote(source, src), Vec::new()).into());
+                out.push(Reference::Import {
+                    import: Import::new(node, source, unquote(source, src), Vec::new()),
+                    within: Vec::new(),
+                    modules: Vec::new(),
+                    passes: Passes::Names(re_exported(node, src)),
+                });
             }
         }
         "import_statement" => {
@@ -92,7 +112,7 @@ fn read(node: Node, src: &str, out: &mut Vec<Reference>) {
                     import: Import::new(statement, source, unquote(source, src), bindings),
                     within: Vec::new(),
                     modules: Vec::new(),
-                    exports: commonjs_export(node, src),
+                    passes: commonjs_export(node, src).map_or(Passes::Nothing, Passes::CommonJs),
                 });
             }
         }
@@ -299,24 +319,7 @@ fn es_import_bindings(statement: Node, src: &str) -> Vec<Binding> {
                     );
                 }
                 ("import_clause", "named_imports") => {
-                    let mut specifiers = part.walk();
-                    for specifier in part.named_children(&mut specifiers) {
-                        let Some(name) = specifier
-                            .child_by_field_name("name")
-                            .filter(|_| specifier.kind() == "import_specifier")
-                        else {
-                            continue;
-                        };
-                        // `import { "a-b" as c }` names its member by a string.
-                        let member = if name.kind() == "string" {
-                            unquote(name, src)
-                        } else {
-                            text(name, src).to_string()
-                        };
-                        let alias = specifier.child_by_field_name("alias");
-                        let local = alias.map_or(member.as_str(), |alias| text(alias, src));
-                        bindings.push(Binding::member(local, &member));
-                    }
+                    bindings.extend(specified(part, src));
                 }
                 ("import_require_clause", "identifier") => {
                     bindings.push(Binding::source(text(part, src)));
@@ -326,6 +329,47 @@ fn es_import_bindings(statement: Node, src: &str) -> Vec<Binding> {
         }
     }
     bindings
+}
+
+/// The members of `{ a, b as c }` in an `import` or an `export`, each by the
+/// name it is given.
+fn specified(list: Node, src: &str) -> Vec<Binding> {
+    let mut cursor = list.walk();
+    let specifiers = list.named_children(&mut cursor);
+    let bindings = specifiers.filter_map(|specifier| {
+        let member = name_at(specifier.child_by_field_name("name")?, src);
+        let alias = specifier.child_by_field_name("alias");
+        let name = alias.map_or_else(|| member.clone(), |alias| name_at(alias, src));
+        Some(Binding::member(&name, &member))
+    });
+    bindings.collect()
+}
+
+/// The name at `node`, which can be a string: `import { "a-b" as c }`.
+fn name_at(node: Node, src: &str) -> String {
+    if node.kind() == "string" {
+        unquote(node, src)
+    } else {
+        text(node, src).to_owned()
+    }
+}
+
+/// What an `export` statement names in braces or by its `*`.
+fn re_exported(statement: Node, src: &str) -> Vec<Binding> {
+    let mut cursor = statement.walk();
+    let parts = statement.children(&mut cursor);
+    let named = parts.flat_map(|part| match part.kind() {
+        "export_clause" => specified(part, src),
+        "namespace_export" => {
+            let name = part.named_child(0);
+            name.map(|name| Binding::source(&name_at(name, src)))
+                .into_iter()
+                .collect()
+        }
+        "*" => vec![Binding::Glob],
+        _ => Vec::new(),
+    });
+    named.collect()
 }
 
 /// The names a `require("m")` call's value is declared under.
@@ -470,18 +514,71 @@ fn module_stem(file: &Path) -> Option<&str> {
     Some(stem.strip_suffix(".d").unwrap_or(stem))
 }
 
-/// `export … from "m"` passes on what it names, and `export *` and
-/// `import * as ns` take every name. `export` is a word: `exports.x = …` and
-/// `exporter = …` do not open with it.
-fn takes(statement: &str) -> Takes {
-    let statement = statement.trim_start();
-    let exported = statement.strip_prefix("export");
-    Takes {
-        every_name: exported
-            .or_else(|| statement.strip_prefix("import"))
-            .is_some_and(|rest| rest.trim_start().starts_with('*')),
-        exported: exported.is_some_and(|rest| !rest.starts_with(|c| super::NAMES.continues(c))),
+/// What a file exports by `export { a, b as c }`, `export default a`,
+/// `export = a` and an assignment to `module.exports` or to a property of the
+/// exports, by names or by an object that holds them.
+fn exported(root: Node, src: &str) -> Vec<Binding> {
+    let mut cursor = root.walk();
+    let statements = root.named_children(&mut cursor);
+    let exported = statements.flat_map(|statement| match statement.kind() {
+        "export_statement" if statement.child_by_field_name("source").is_none() => {
+            let assigned = || statement.child(1).filter(|sign| sign.kind() == "=");
+            let value = statement
+                .child_by_field_name("value")
+                .or_else(|| assigned()?.next_named_sibling());
+            let held = value.map_or_else(Vec::new, |value| held_by_exports(value, src));
+            [re_exported(statement, src), held].concat()
+        }
+        "expression_statement" => set_on_exports(statement, src),
+        _ => Vec::new(),
+    });
+    exported.collect()
+}
+
+/// What `statement` sets as the exports of its file, or as one of them:
+/// `exports = module.exports = a`, `exports.b = a`.
+fn set_on_exports(statement: Node, src: &str) -> Vec<Binding> {
+    fn set(node: Node) -> Option<(Node, Node)> {
+        let (left, right) = (
+            node.child_by_field_name("left")?,
+            node.child_by_field_name("right")?,
+        );
+        (node.kind() == "assignment_expression").then_some((left, right))
     }
+    let first = statement.named_child(0).and_then(set);
+    let sets = std::iter::successors(first, |&(_, value)| set(value));
+    let exported = sets.flat_map(|(left, value)| {
+        if is_module_exports(left, src) {
+            return held_by_exports(value, src);
+        }
+        let name = left
+            .child_by_field_name("property")
+            .or_else(|| left.child_by_field_name("index"))
+            .filter(|_| is_exports_property(left, src) && value.kind() == "identifier");
+        let export = name.map(|name| Binding::member(&name_at(name, src), text(value, src)));
+        export.into_iter().collect()
+    });
+    exported.collect()
+}
+
+/// What a file exports by exporting `value` as a whole: the name it is, or
+/// those an object holds.
+fn held_by_exports(value: Node, src: &str) -> Vec<Binding> {
+    if value.kind() == "identifier" {
+        return vec![Binding::member("default", text(value, src))];
+    }
+    let mut cursor = value.walk();
+    let held = value.named_children(&mut cursor).filter_map(|one| {
+        if one.kind() == "shorthand_property_identifier" {
+            return Some(Binding::member(text(one, src), text(one, src)));
+        }
+        let key = one.child_by_field_name("key")?;
+        let value = one.child_by_field_name("value")?;
+        (value.kind() == "identifier")
+            .then(|| Binding::member(&name_at(key, src), text(value, src)))
+    });
+    let is_object = value.kind() == "object";
+    held.filter(|_| is_object).collect()
 }
 
 #[cfg(test)]
@@ -699,9 +796,13 @@ mod tests {
         references(&parse(content, lang))
             .into_iter()
             .filter_map(|reference| match reference {
-                Reference::Import {
-                    import, exports, ..
-                } => Some((import.source, exports)),
+                Reference::Import { import, passes, .. } => {
+                    let export = match passes {
+                        Passes::CommonJs(export) => Some(export),
+                        _ => None,
+                    };
+                    Some((import.source, export))
+                }
                 Reference::Mod(_) => None,
             })
             .collect()
@@ -875,25 +976,61 @@ mod tests {
     }
 
     #[test]
-    fn a_statement_takes_and_passes_on_names_by_its_first_words() {
-        for (statement, every_name, exported) in [
-            ("import * as ns from \"m\"", true, false),
-            ("import { a } from \"m\"", false, false),
-            ("import a from \"m\"", false, false),
-            ("export * from \"m\"", true, true),
-            ("export * as ns from \"m\"", true, true),
-            ("export { a } from \"m\"", false, true),
-            ("export{ a } from \"m\"", false, true),
-            ("  export * from \"m\"", true, true),
-            ("exports.a = require(\"m\")", false, false),
-            ("const a = require(\"m\")", false, false),
+    fn a_statement_passes_on_the_names_it_exports() {
+        for (statement, expected) in [
+            ("import * as ns from \"m\"", vec![]),
+            ("import { a } from \"m\"", vec![]),
+            ("import a from \"m\"", vec![]),
+            ("export * from \"m\"", vec![Binding::Glob]),
+            ("export * as ns from \"m\"", vec![whole("ns")]),
+            ("export { a } from \"m\"", vec![member("a", "a")]),
+            (
+                "export{ a as b, default as c } from \"m\"",
+                vec![member("b", "a"), member("c", "default")],
+            ),
+            ("  export * from \"m\"", vec![Binding::Glob]),
+            ("const a = require(\"m\")", vec![]),
         ] {
-            let takes = takes(statement);
-            assert_eq!(
-                (takes.every_name, takes.exported),
-                (every_name, exported),
-                "{statement}"
-            );
+            for lang in [Lang::JavaScript, Lang::TypeScript] {
+                let references = references(&parse(statement, lang));
+                let passed = match references[0].passes() {
+                    Passes::Names(names) => names.clone(),
+                    _ => Vec::new(),
+                };
+                assert_eq!(passed, expected, "{lang:?} {statement}");
+            }
         }
+    }
+
+    #[test]
+    fn a_file_exports_names_by_statements_that_name_no_module() {
+        for (content, expected) in [
+            (
+                "export { a, b as c };\n",
+                vec![member("a", "a"), member("c", "b")],
+            ),
+            ("export default a;\n", vec![member("default", "a")]),
+            (
+                "export default { a, b: c, d: 1 };\n",
+                vec![member("a", "a"), member("b", "c")],
+            ),
+            ("export { a } from \"m\";\nexport const b = a;\n", vec![]),
+            ("module.exports = a;\n", vec![member("default", "a")]),
+            (
+                "exports = module.exports = { a, 'b-c': d };\n",
+                vec![member("a", "a"), member("b-c", "d")],
+            ),
+            (
+                "exports.a = b;\nmodule.exports['c'] = d;\nother.a = b;\nexports.e = 1;\n",
+                vec![member("a", "b"), member("c", "d")],
+            ),
+            ("function f() { module.exports = a; }\n", vec![]),
+        ] {
+            let parsed = parse(content, Lang::JavaScript);
+            assert_eq!(exported(parsed.root(), content), expected, "{content}");
+        }
+        let assigned = "export = a;\n";
+        let parsed = parse(assigned, Lang::TypeScript);
+        assert_eq!(exported(parsed.root(), assigned), [member("default", "a")]);
     }
 }

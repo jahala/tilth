@@ -15,8 +15,8 @@ crates/tilth-core/src/
     table.rs           spec(), the one dispatch from a Lang to its LangSpec.
     spec.rs            LangSpec, one per language, and the types of its fields (grammar, what its nodes define, callee query and which of its captures are calls, what the form of a call says, the languages it calls into, sibling rules, import rules, stdlib rule, name rule, what opens a line comment, test rules, outline entries and words).
     definitions.rs     What a language's nodes define: Definitions, a table per language whose rows give a node kind its Thing (label, weight, outline kind and whether it holds members follow from it, the same in every language), and read(), the one answer symbol search, scope.rs and outline.rs share. All three know the same definitions: a Difference in a row is an answer that does not follow from its thing, and one that keeps a definition from a reader states a fact of the language.
-    import_rules.rs    ImportRules, how a language's files name other modules and which files those are: the statement query and reader, is_external, source_in, the resolver, a file's module name, the packages around a node and their files, where a type's name can stand, re-exports, private names, and which imports leave the project (Outside). Also the data a reader gives (Import, Binding, ModDecl, Reference) and the node helpers the readers share.
-    entries.rs         signature_of() and doc_comment(): what most languages' outline entries say of a node. header_end(): where a definition's header stops and its code starts, from the tree.
+    import_rules.rs    ImportRules, how a language's files name other modules and which files those are: the statement query and reader, is_external, source_in, the resolver, a file's module name, the packages around a node and their files, where a type's name can stand, what a statement passes on (Passes) and a file re-exports, how an import names the module around its file (Around), a header's prototypes, private names, and which imports leave the project (Outside). Also the data a reader gives (Import, Binding, ModDecl, Reference) and the node helpers the readers share.
+    entries.rs         header(), header_end() and doc_comment(): what most languages' outline entries say of a node, and where its header stops and its code starts, from the tree.
     test_calls.rs      called_tests(): the describe/it/test calls most languages' test files are made of, as each grammar writes a call.
     treesitter.rs      Shared AST rules: extract_definition_name(), bound_parts() (the names in a pattern), one_line() (a node's text without its comments), the kinds that wrap or pass through to definitions. compiled_query(): the one compiled-Query cache.
     detection.rs       Generated file detection (lockfiles, .min.js).
@@ -30,8 +30,11 @@ crates/tilth-core/src/
     scope.rs           Enclosing-scope lookup: nearest definition at a line as a SymbolPath (owner and name apart), and Caller, the one a call sits in.
     deps/
       mod.rs           File-level dependency analysis: analyze_deps() → DepsResult.
+      importers.rs     The files that import the target, itself or through what others pass on of it: importers_of(), with_reexport_importers(), PassesOn. FileImports is what one file imports, read once for an analysis.
       names.rs         What the names in one file mean: whether one is a type of the target, by its language's rule for a plain, a written-out and an imported name. Exports (what the target defines) reads a file into a Reading.
       taken.rs         The names the target takes from each file it uses: those its imports bind, and those it reaches through them.
+      definers.rs      Definers: how many other files define each of the target's names, which orders the dependents only a name ties. Counted in the walk for callers.
+      bound.rs         Names: what a file's imports bind, and whether its own code gives a name another meaning at a place. The one rule leads and deps ask.
     leads.rs           The call sites of a name, each with where the imports of its file lead it: find_callers(), Lead. Leads::lead_away() says when that is to none of the definitions looked for, and Sought which calls can mean none of them by their language and form.
     bloom_walk.rs      Shared file-prefilter for relational queries (callers/callees/deps): size gate + bloom-filter pre-check before a full parse.
   index/
@@ -41,7 +44,7 @@ crates/tilth-core/src/
     resolve.rs         From references to the files and packages they name: resolve_related_files(), resolve_units(), Unit.
   manifests.rs         Manifests: the go.mod and Cargo manifests import resolution reads, each once per value, what a Cargo package depends on from outside the project, and the members a Cargo or npm workspace lists.
   test_structure.rs    describe/it/test structure of a test file as data: test_entries().
-  outline.rs           Outline entries, built from what lang/definitions.rs says a node defines: walk_top_level(), outline_entries(), and Outline (entries, imports, test entries) of a file. Also the Markdown helpers.
+  outline.rs           Outline entries, built from what lang/definitions.rs says a node defines: walk_top_level(), whose Declared holds an entry with its node, its names' places and its header's end; outline_entries(), the entries alone; and Outline (entries, imports, test entries) of a file. Also the Markdown helpers.
   parsed.rs            Parsed: a text with its language and its tree-sitter tree. Parsed::new is the one door to a parse of code.
   parser.rs            The one parser every parse goes through (tree(), tree_as_written()): a text and a grammar, of no language it knows. It gives no tree past a bound of work (#584) or of 1,000 levels, which every recursive walk fits its stack at (#607). A text with merge conflicts is parsed without their markers where its grammar cannot read it as it stands; tree_as_written() keeps them, for the parse check after an edit. unread_sides() gives the tree and lines of the side of each conflict that tree() left out. clippy.toml forbids tree_sitter::Parser::new elsewhere.
   conflict.rs          Merge conflicts in a text: find(), the one place their markers are recognised, the ranges a parse reads without them, and the side it left out.
@@ -100,7 +103,7 @@ src/
     answer.rs          The answer as data: Answer (Nothing, Overview, File, Function, Log).
     change.rs          What changed, as data: FileOverlay (a file) and SymbolChange (a symbol in it), with the Versions, ChangeType and Edit that say how.
     error.rs           DiffError: why a diff has no answer, with GitError and Error whole in it. Unread: why one file of an answer shows no symbols.
-    sides.rs           Source and the two versions it compares (Sides), the patch git makes of them, and what each holds of a file. The one place that knows what a range means.
+    sides.rs           Source and the two versions it compares (Sides), the patch git makes of them, and what each holds of a file (Texts: one git reads many). The one place that knows what a range means.
     parse.rs           Unified diff parser: git diff output → Vec<FileDiff>, with the types a patch is told in.
     symbols.rs         The symbols of one side of a file (DiffSymbol): name, whole declaration header, and the hashes that say when two are the same.
     matching.rs        Which symbol became which (Matching): by identity, then by the same text, then by a similar one. The one home of when two bodies are the same or alike.
@@ -119,10 +122,18 @@ src/
     fit.rs             Cuts an answer to its budget: the longest prefix of its steps (Step) that fits. One row of each section, then the body's lines from both ends, then the other rows in turn.
     print.rs           print(): writes an Answer as far as the fit keeps it, with the counts of the rest, and reads nothing; a test in it fails if it names a read.
   read/
-    mod.rs             The request both doors build (Request: One with a Show, or a Batch; View; Related), answer(): reads each file once into a FileAnswer (head, body), and read(), which is answer() then print(). The smart view's decision tree (full vs outline by token count) and line ranges.
-    print.rs           Writes an Answer to its budget: what each file prints (Printed) and how a budget cuts it, a batch's fair share, and the "Related:" hint. Reads nothing; a test in it fails if it, or fit.rs, names a read, another if either takes from the read module anything but the answer's types and pure rules.
+    mod.rs             The request both doors build (Request: One with a Show, or a Batch; View), answer(): reads each file once, by the file below that knows how, and read(), which is answer() then print().
+    answer.rs          The answer as data: FileAnswer (Head, Body) and what a Body holds, Batch, and Related, how the hint names a file.
+    print.rs           Writes an Answer to its budget: what each file prints (Printed) and how a budget cuts it, a batch's fair share, and the "Related:" hint. Reads nothing; a test in it fails if it, or fit.rs, names a read, another if either takes from the read module anything but answer.rs, fit.rs, size.rs and outline/.
     fit.rs             Cuts what a read prints of one file to its budget. Text: the lines asked for (full, stripped, signature, ranges), the longest prefix that fits, and a last line that names those left out as the section or sections that read them. rows(): the same for an outline's or a listing's rows.
+    file.rs            One file whole or as its outline, in up to three steps (Asked): by its header, by its first and last lines, by its text.
     views.rs           The signature and stripped views of a code file, read into their answers; its text where a view would show nothing.
+    sections.rs        The lines a read names: what a range or a heading means, and LineSelector, which takes the lines out of a file as it streams.
+    headings.rs        Which lines of a Markdown text a heading names, and the headings closest to one that names none.
+    open.rs            What stands at a path: open_file(), a directory's entries, and what has no lines to show.
+    related.rs         The local files a file imports, for the "Related:" hint.
+    size.rs            Whether a file shows whole or as its outline: TOKEN_THRESHOLD, and when an outline saves enough.
+    stream.rs          stream(): the one pass over a file's bytes in pieces, with its UTF-8 check; and LineCounter, the one rule for a line count.
     ends.rs            A text's first and last lines and line count, fed in pieces: the log, CSV and fallback views stream through it.
     outline/
       mod.rs           FileOutline (a code file's cached Outline, a data file's Rows, or text) and generate() — dispatches to the right outline backend by file type, appends the truncation note when a cap is hit. shown(): the outline fit.
@@ -163,7 +174,7 @@ src/
   timeout.rs           Per-request wall-clock timeout for sync tool calls — worker thread + bounded channel; on expiry sets the call's Cancel so its walks stop, and tracks abandoned threads until they end.
   util.rs              atomic_write_bytes() — shared by write/ and install/.
   diag.rs              The one stderr sink: emit(). clippy.toml forbids std::io::stderr elsewhere.
-  git.rs               The one git runner: Git (pinned config, caller revisions after --end-of-options, optional time limit) and GitError. clippy.toml forbids Command::new elsewhere but the pager in main.rs.
+  git.rs               The one git runner: Git (pinned config, caller revisions after --end-of-options, optional time limit), texts() (many files by one git) and GitError. clippy.toml forbids Command::new elsewhere but the pager in main.rs.
   types.rs             Binary-only types (ViewMode, Capped, Hit, HitKind, SearchResult, FacetKind, FacetTotals) and estimate_tokens().
 npm/                   npm wrapper — postinstall downloads binary, run.js proxies to it.
 garden.json            What tilth is to the tools that install it beside others: how to install it, its CLI, skill and MCP faces, and what a session pays up front. tests/garden.rs holds it to the code; the release archives carry it and skills/SKILL.md.
@@ -172,7 +183,7 @@ prompts/               MCP server instruction source (mcp-base.md + mcp-edit.md)
 AGENTS.md              User-facing copy of the MCP instructions. Generated from prompts/*.md via scripts/regen-agents-md.sh — do not edit directly.
 ```
 
-A module uses only the modules below it, in `src/`, in its `diff/`, in `crates/tilth-core/src/`, and in the library's `lang/` and `search/`. `tests/structure/layers.rs` holds each order as data and fails on a use that does not go down it, and on a module it does not name; `ARCHITECTURE.md` explains it.
+A module uses only the modules below it, in `src/`, in its `diff/` and `read/`, in `crates/tilth-core/src/`, and in the library's `lang/` and `search/`. `tests/structure/layers.rs` holds each order as data and fails on a use that does not go down it, and on a module it does not name; `ARCHITECTURE.md` explains it.
 
 A range of lines is a `LineRange`, never a pair. A line is a `u32` from 1 and a tree's row a `usize` from 0; `tests/structure/lines.rs` fails on a row turned into a line in the production code of either crate outside `crates/tilth-core/src/lines.rs`. Nothing yet fails on a pair.
 

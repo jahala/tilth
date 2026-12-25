@@ -1,4 +1,6 @@
 # Diff: src/shapes.rs — [~:sig] area (L8-10)
   area (signature changed)
+  BEFORE: pub fn area(w: u32, h: u32) -> u32
+  ... and 5 more
 
-... truncated: 6 lines left out (budget: 60). Read L8-10 of src/shapes.rs with tilth_read, or pass a larger budget.
+... truncated: 5 lines left out (budget: 60). Pass a larger budget.

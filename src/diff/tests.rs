@@ -420,6 +420,30 @@ fn test_search_filter() {
     );
 }
 
+/// A file found by its path keeps every change in it.
+#[test]
+fn a_search_finds_a_file_by_its_path() {
+    let till = format!("{TOTAL}fn shut() {{}}\n");
+    let dir = repo_with(&[("src/till.rs", &till), ("src/shop.rs", "fn sell() {}\n")]);
+    git(dir.path(), &["mv", "src/till.rs", "src/desk.rs"]);
+    let desk = till.replace("sum = 0", "sum = 1").replace("{}", "{ 1 }");
+    write_files(
+        dir.path(),
+        &[("src/desk.rs", &desk), ("src/shop.rs", "fn sell() { 1 }\n")],
+    );
+    git(dir.path(), &["add", "src/desk.rs", "src/shop.rs"]);
+    git(dir.path(), &["commit", "-qm", "edit"]);
+    for term in ["SRC/desk", "till.rs"] {
+        let source = last_commit();
+        let out = run_diff_in(dir.path(), source, None, Some(term), false, None).unwrap();
+        assert!(out.contains("## src/desk.rs"), "{term}: {out}");
+        assert!(!out.contains("shop.rs"), "{term}: {out}");
+        for symbol in ["total", "shut"] {
+            assert!(out.contains(symbol), "{term}: {out}");
+        }
+    }
+}
+
 #[test]
 fn test_search_no_matches() {
     let dir = setup_test_repo();
@@ -581,7 +605,7 @@ fn overview_counts_of_one_are_singular() {
 }
 
 #[test]
-fn ask_reads_one_source_a_patch_then_a_log_then_a_pair_then_source() {
+fn ask_reads_source_only_where_nothing_else_names_what_to_diff() {
     let rev = |r: &str| Source::Rev(r.to_string());
     assert_eq!(
         from_of(ask(None, None, None, None, None)),
@@ -608,31 +632,33 @@ fn ask_reads_one_source_a_patch_then_a_log_then_a_pair_then_source() {
     assert!(matches!(half, Err(DiffError::HalfAPair)), "{half:?}");
     let patch = Source::Patch(PathBuf::from("x.patch"));
     assert_eq!(
-        from_of(ask(
-            Some("staged"),
-            None,
-            None,
-            Some("x.patch"),
-            Some("HEAD")
-        )),
+        from_of(ask(Some("staged"), None, None, Some("x.patch"), None)),
         patch
     );
 
-    // A log wins over a pair, even one that lacks a side, and keeps no
-    // `search`, `blast` or `expand` (#585).
-    match ask(
-        Some("staged"),
-        Some("a.rs"),
-        None,
-        None,
-        Some("HEAD~5..HEAD"),
-    )
-    .unwrap()
-    {
+    // A log keeps no `search`, `blast` or `expand` (#585).
+    match ask(Some("staged"), None, None, None, Some("HEAD~5..HEAD")).unwrap() {
         Ask::Log {
             range, scope: None, ..
         } => assert_eq!(range, "HEAD~5..HEAD"),
         other => panic!("expected a log, got {other:?}"),
+    }
+}
+
+#[test]
+fn ask_refuses_two_sources_and_names_both() {
+    let (pair, patch, log) = (Some("a.rs"), Some("x.patch"), Some("HEAD"));
+    for (asked, given) in [
+        (ask(None, pair, pair, None, log), "log and the pair a and b"),
+        (ask(None, None, pair, None, log), "log and the pair a and b"),
+        (
+            ask(None, pair, pair, patch, None),
+            "patch and the pair a and b",
+        ),
+        (ask(None, None, None, patch, log), "patch and log"),
+    ] {
+        let words = format!("{given} cannot be combined: each names what to diff");
+        assert_eq!(asked.unwrap_err().to_string(), words);
     }
 }
 
@@ -730,7 +756,8 @@ fn search_keeps_each_file_with_its_own_label() {
 }
 
 /// A rename says what the symbol was called, with its type where that is
-/// what changed, and that its text changed too.
+/// what changed, and what else changed in it. An import is called by its text,
+/// so nothing else of it can change.
 #[test]
 fn a_renamed_symbol_names_what_it_was() {
     let renamed = TOTAL.replace("total", "sum_of");
@@ -741,9 +768,21 @@ fn a_renamed_symbol_names_what_it_was() {
         (
             TOTAL,
             &longer,
-            "a.rs: [→] sum_of L1 (from total; text, 7→8 lines)",
+            "a.rs: [→] sum_of L1 (from total; body, 7→8 lines)",
         ),
         (&of("A"), &of("B"), "a.rs: [→] B::total L4 (from A::total)"),
+        (
+            &of("A"),
+            &of("B").replace("-> u32", "-> u64"),
+            "a.rs: [→] B::total — fn total(items: &[u32]) -> u32 → \
+             fn total(items: &[u32]) -> u64 L4 (from A::total)",
+        ),
+        (
+            "use std::path::{Component, Path, PathBuf};\n",
+            &"use std::path::{Component, PathBuf};\n".to_owned(),
+            "a.rs: [→] use std::path::{Component, PathBuf}; L1 \
+             (from use std::path::{Component, Path, PathBuf};)",
+        ),
     ] {
         let rows = rows(&[("a.rs", before)], &[("a.rs", after)]);
         assert!(rows.iter().any(|r| r == row), "no {row:?} in {rows:#?}");
@@ -1033,6 +1072,48 @@ fn a_pair_and_a_patch_show_a_text_file_s_line_counts() {
     ] {
         let out = diff_at(p, source, None).unwrap();
         assert!(out.contains("\n## y.toml (+2/−1)\n"), "{out}");
+    }
+}
+
+/// Only the file whose symbols are missing says so.
+#[test]
+fn a_code_file_in_a_patch_says_why_it_lists_no_symbols() {
+    let dir = tempfile::tempdir().unwrap();
+    let in_patch = |name: &str| format!("--- a/{name}\n+++ b/{name}\n@@ -1 +1 @@\n-a\n+b\n");
+    let patch = ["a.rs", "notes.md", "Dockerfile"].map(in_patch).concat();
+    write_files(dir.path(), &[("change.patch", &patch)]);
+    let source = || Source::Patch(PathBuf::from("change.patch"));
+    let why = "symbols unavailable: a patch does not hold the whole file";
+    let overview = diff_at(dir.path(), source(), None).unwrap();
+    let files = overview.lines().filter(|line| line.starts_with("## "));
+    assert_eq!(
+        files.collect::<Vec<_>>(),
+        [
+            format!("## a.rs (+1/\u{2212}1, {why})"),
+            "## notes.md (+1/\u{2212}1)".to_owned(),
+            "## Dockerfile (+1/\u{2212}1)".to_owned(),
+        ]
+    );
+    let function = diff_at(dir.path(), source(), Some("a.rs:f")).unwrap();
+    assert!(function.contains(why), "{function}");
+}
+
+/// `HEAD` compares with the working tree too, where the conflict is.
+#[test]
+fn a_diff_from_a_revision_shows_the_conflicts_it_ends_in() {
+    let dir = repo_with(&[("a.rs", "fn a() {\n    1\n}\n")]);
+    let conflicted = "fn a() {\n<<<<<<< ours\n    2\n=======\n    3\n>>>>>>> theirs\n}\n";
+    write_files(dir.path(), &[("a.rs", conflicted)]);
+    let head = Source::Rev("HEAD".to_owned());
+    for (source, has_conflict) in [
+        (Source::Uncommitted, true),
+        (head, true),
+        (Source::Staged, false),
+    ] {
+        git(dir.path(), &["add", "a.rs"]);
+        let out = diff_at(dir.path(), source, None).unwrap();
+        let shown = out.contains("# Conflicts: 1 in a.rs");
+        assert_eq!(shown, has_conflict, "{out}");
     }
 }
 

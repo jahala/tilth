@@ -1,6 +1,6 @@
 //! Writes a deps [`Answer`] to its budget, and reads nothing.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::fmt::{Display, Write as _};
 use std::path::Path;
 
@@ -92,8 +92,8 @@ fn count(steps: &[Step], step: Step) -> usize {
 /// `fallback` and the closing token count included.
 ///
 /// Each "Used by" section lists the dependents an import or the target's
-/// package confirms first, then those found by name only, and a row says
-/// how it is tied to the target. `full` lists every dependent;
+/// package confirms first, then those found by name only, the rarest name
+/// first, and a row says how it is tied to the target. `full` lists every dependent;
 /// otherwise the first `MAX_DEPENDENTS` confirmed ones and the first
 /// `MAX_BY_NAME` found by name are listed and the rest counted. Where the
 /// target is not `importable`, every dependent found by name is listed:
@@ -122,8 +122,8 @@ struct Page<'a> {
     /// The scope warning, the header and the by-name note, and when nothing
     /// depends on the target, the note on the files skipped.
     head: String,
-    dependents: Vec<Row>,
-    tests: Vec<Row>,
+    dependents: Vec<Row<'a>>,
+    tests: Vec<Row<'a>>,
     /// The other notes on what was not searched.
     notes: String,
     /// The most names a local import's line lists.
@@ -287,16 +287,21 @@ impl<'a> Page<'a> {
     fn unlisted_dependents(&self, left: &[Step]) -> String {
         let dependents = self.dependents.len() - count(left, Step::Dependent);
         let tests = self.tests.len() - count(left, Step::Test);
-        let rows = || {
-            self.dependents[..dependents]
-                .iter()
-                .chain(&self.tests[..tests])
-        };
+        let rows = self.dependents[..dependents]
+            .iter()
+            .chain(&self.tests[..tests]);
+        let listed: HashSet<&Path> = rows.filter_map(|row| row.first_of).collect();
         let lines = LINKS.into_iter().filter_map(|link| {
-            let total = self.result.used_by.iter().filter(|d| d.link() == link);
-            let listed = rows().filter(|row| row.first_of == Some(link));
-            and_more(total.count(), listed.count())
-                .map(|more| format!("... {more} {}", unlisted(link)))
+            let used_by = self.result.used_by.iter();
+            let rest: Vec<&Dependent> = used_by
+                .filter(|d| d.link() == link && !listed.contains(&*d.path))
+                .collect();
+            let more = and_more(rest.len(), 0)?;
+            let why = match link {
+                Link::Imports | Link::SamePackage => String::new(),
+                Link::ByName => how_rare(&rest),
+            };
+            Some(format!("... {more} {}{why}", unlisted(link)))
         });
         lines.collect::<Vec<_>>().join("\n")
     }
@@ -323,8 +328,29 @@ impl<'a> Page<'a> {
     }
 }
 
+/// What the names say of `rest`, dependents by name only with no row: how many
+/// of them use one that no other file defines, or, where each uses shared
+/// names, how many other files define the rarest.
+fn how_rare(rest: &[&Dependent]) -> String {
+    let mut counts: Vec<usize> = rest.iter().map(|d| d.other_definers).collect();
+    counts.sort_unstable();
+    let own = counts.partition_point(|&others| others == 0);
+    match counts[..] {
+        [_, ..] if own == counts.len() => ", each by a name no other file defines".to_owned(),
+        _ if own > 0 => format!(", {own} by a name no other file defines"),
+        [fewest, .., most] if fewest < most => {
+            format!(", each by a name that {fewest} to {most} other files define too")
+        }
+        [others, ..] => {
+            let define = noun(others, "other file defines", "other files define");
+            format!(", each by a name that {others} {define} too")
+        }
+        [] => String::new(),
+    }
+}
+
 /// The note that names what the call-site search left out, or nothing when
-/// it searched every name. Importers are found whatever the cap.
+/// it searched every name. An importer is searched for every name.
 fn unsearched_note(result: &DepsResult) -> String {
     /// Left-out names spelled out before the rest are counted.
     const NAMED: usize = 10;
@@ -346,9 +372,14 @@ fn unsearched_note(result: &DepsResult) -> String {
     } else {
         "first the ones other files import by name"
     };
+    let callers = if result.importable {
+        "Callers by name"
+    } else {
+        "Callers"
+    };
     format!(
-        "> Callers searched for {MAX_EXPORTED_SYMBOLS} of {} names: {order}, then the longest. \
-         Not searched: {named}.",
+        "> {callers} searched for {MAX_EXPORTED_SYMBOLS} of {} names: {order}, \
+         then the longest. Not searched: {named}.",
         result.exported_count
     )
 }
@@ -378,18 +409,18 @@ fn section(heading: &str, items: impl IntoIterator<Item = impl AsRef<str>>) -> S
 }
 
 /// One line of a "Used by" section.
-struct Row {
+struct Row<'a> {
     text: String,
-    /// How the row's dependent is tied to the target, on its first row.
-    first_of: Option<Link>,
+    /// The path of the row's dependent, on its first row.
+    first_of: Option<&'a Path>,
 }
 
 /// The rows of `deps`, in their order. Of one file the first `cap` callers
 /// have a row, and the others one for each kind of `Link` that ties them.
-fn rows<'a>(deps: impl Iterator<Item = &'a Dependent>, scope: &Path, cap: usize) -> Vec<Row> {
+fn rows<'a>(deps: impl Iterator<Item = &'a Dependent>, scope: &Path, cap: usize) -> Vec<Row<'a>> {
     let mut out = Vec::new();
     for dep in deps {
-        let mut first_of = Some(dep.link());
+        let mut first_of = Some(&*dep.path);
         let mut push = |text| {
             out.push(Row {
                 text,
@@ -560,6 +591,7 @@ mod tests {
                 import_lines: vec![1],
                 via: None,
                 same_package: false,
+                other_definers: 0,
             })
             .collect();
         DepsResult {
@@ -585,6 +617,7 @@ mod tests {
             import_lines: vec![3],
             via: via.map(|v| PathBuf::from(format!("/r/{v}"))),
             same_package: false,
+            other_definers: 0,
         };
         let result = DepsResult {
             target: PathBuf::from("/r/lib.py"),
@@ -609,7 +642,7 @@ mod tests {
             "{out}"
         );
         assert!(
-            out.contains("> Callers searched for 25 of 27 names: first the ones other files import by name, then the longest. Not searched: get_dependant, x_y."),
+            out.contains("> Callers by name searched for 25 of 27 names: first the ones other files import by name, then the longest. Not searched: get_dependant, x_y."),
             "{out}"
         );
         assert!(!out.contains("barrel file detected"), "{out}");
@@ -617,6 +650,7 @@ mod tests {
             target: PathBuf::from("/r/Lib.java"),
             exported_count: 26,
             unsearched: vec!["x_y".to_string()],
+            importable: false,
             ..twenty_dependents()
         };
         let out = print(&answered(left_out, false), None, u64::MAX);
@@ -942,6 +976,36 @@ mod tests {
         assert!(!full.contains("more by name only"), "{full}");
     }
 
+    /// A bare count of the rest did not say whether to ask for them.
+    #[test]
+    fn the_count_of_the_rest_by_name_says_how_rare_their_names_are() {
+        let rest = |others: [usize; 8]| {
+            let mut result = mostly_by_name();
+            for (dependent, others) in result.used_by.iter_mut().zip(others) {
+                dependent.other_definers = others;
+            }
+            let out = print(&answered(result, false), None, u64::MAX);
+            let line = out.lines().find(|line| line.starts_with("... and "));
+            line.unwrap().to_owned()
+        };
+        assert_eq!(
+            rest([0, 0, 0, 0, 0, 0, 0, 44]),
+            "... and 3 more by name only, 2 by a name no other file defines"
+        );
+        assert_eq!(
+            rest([0; 8]),
+            "... and 3 more by name only, each by a name no other file defines"
+        );
+        assert_eq!(
+            rest([0, 0, 0, 0, 0, 1, 1, 1]),
+            "... and 3 more by name only, each by a name that 1 other file defines too"
+        );
+        assert_eq!(
+            rest([0, 0, 2, 2, 7, 12, 44, 44]),
+            "... and 3 more by name only, each by a name that 12 to 44 other files define too"
+        );
+    }
+
     /// The note explains the header's count of dependents found by name
     /// only: an importer's calls marked by name add no count, and no note.
     #[test]
@@ -1212,6 +1276,7 @@ mod tests {
                     import_lines: Vec::new(),
                     via: None,
                     same_package: false,
+                    other_definers: i % 4,
                 };
                 tie(&mut dependent, links[i / 2 % 3]);
                 dependent
@@ -1281,7 +1346,8 @@ mod tests {
         let tied = answer.result.used_by.iter().filter(|d| d.link() == link);
         let counted = out.lines().find_map(|line| {
             let (count, how) = line.strip_prefix("... and ")?.split_once(" more ")?;
-            (how == unlisted(link)).then(|| count.parse().unwrap())
+            let is_of_link = how.split(", ").next() == Some(unlisted(link));
+            is_of_link.then(|| count.parse().unwrap())
         });
         (tied.filter(is_listed).count(), counted.unwrap_or(0))
     }
@@ -1295,7 +1361,7 @@ mod tests {
         for budget in BUDGETS {
             let out = fitted(budget);
             assert!(
-                out.contains("\n> Callers searched for 25 of 37 names"),
+                out.contains("\n> Callers by name searched for 25 of 37 names"),
                 "{out}"
             );
             assert!(out.contains("was not searched: big.ts"), "{out}");

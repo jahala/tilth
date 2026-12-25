@@ -559,6 +559,15 @@ mod tests {
             edit("fn gone() {}", "fn gone() {}\n\nfn fresh() {}"),
             names(&[])
         );
+        // The methods of a type are called through it, so its rename may
+        // break their callers, whatever else changed in them.
+        assert_eq!(
+            edit(
+                "impl S {\n    fn get(&self) -> u8 {\n        self.a\n",
+                "impl T {\n    fn get(&self) -> u8 {\n        self.b\n"
+            ),
+            names(&[("get", 10)])
+        );
         // A signature spread over lines, changed on its last; two changes
         // to one signature list it once; no change, and a file without a
         // function, list nothing.

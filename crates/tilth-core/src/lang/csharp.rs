@@ -149,16 +149,19 @@ const IMPORTS: ImportRules = ImportRules {
     source_in: source_by_shape,
     resolver: None,
     module_name: module_by_stem,
+    around: None,
     package: Some(Package {
         around: namespaces,
         members: Members::Namespace,
         root: Some("global::"),
         continues: is_partial,
+        is_before_globs: true,
     }),
     names_type: Some(names_type),
     program_wide: Some("global"),
     reexports: None,
     private_names: None,
+    prototypes: None,
 };
 
 /// The namespaces around `node`, each of which gives it its names:

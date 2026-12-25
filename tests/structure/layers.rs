@@ -1,10 +1,10 @@
 //! Modules use only the modules below them.
 //!
 //! `PROGRAM` is the order of the program's modules, `LIBRARY` that of
-//! `tilth-core`'s, and `DIFF`, `LANG` and `SEARCH` those of a folder each. The
-//! test reads the production code of every module each crate declares and
-//! fails on a path that does not go down an order, and on a module the order
-//! does not name. `main.rs` is a crate of its own above the program's
+//! `tilth-core`'s, and `DIFF`, `READ`, `LANG` and `SEARCH` those of a folder
+//! each. The test reads the production code of every module each crate declares
+//! and fails on a path that does not go down an order, and on a module the
+//! order does not name. `main.rs` is a crate of its own above the program's
 //! library, so the compiler holds it there.
 
 use crate::source::{File, Named, Token, files, leaves, production};
@@ -61,6 +61,25 @@ const DIFF: Order = &[
     &["untracked", "moves"],
     // A whole diff for each commit.
     &["log"],
+    &[ROOT],
+];
+
+/// What a read holds, then how it prints, then how it is read, so the printing
+/// cannot depend on the reading.
+const READ: Order = &[
+    // Rules about bytes, a size and a budget, which use nothing of the read.
+    &["stream", "size", "fit"],
+    &["ends"],
+    &["outline"],
+    &["answer"],
+    &["print"],
+    // What stands at a path, where a heading is in a text, and what a file
+    // imports.
+    &["open", "headings", "related"],
+    // A file whole or as its outline, and lines of it.
+    &["file", "sections"],
+    // They show what `file` does where they have no view of their own.
+    &["views"],
     &[ROOT],
 ];
 
@@ -135,7 +154,10 @@ type Folder = (&'static [&'static str], Order);
 
 /// Each crate, by its root file, and its folders with an order.
 const CRATES: &[(&str, &[Folder])] = &[
-    ("src/lib.rs", &[(&[], PROGRAM), (&["diff"], DIFF)]),
+    (
+        "src/lib.rs",
+        &[(&[], PROGRAM), (&["diff"], DIFF), (&["read"], READ)],
+    ),
     (
         "crates/tilth-core/src/lib.rs",
         &[(&[], LIBRARY), (&["lang"], LANG), (&["search"], SEARCH)],
