@@ -8,8 +8,8 @@ use tilth_core::program::lang::outline_language;
 use tilth_core::program::scope::decorated_definition_line;
 use tilth_core::program::shown;
 use tilth_core::{
-    FileType, Lang, LineRange, OutlineEntry, OutlineKind, Parsed, UnreadSide, Walk,
-    detect_file_type, outline_entries,
+    FileType, Lang, LineRange, OutlineEntry, Parsed, UnreadSide, Walk, detect_file_type,
+    outline_entries,
 };
 
 use super::answer::ResolvedTarget;
@@ -246,7 +246,6 @@ fn enrich_from_outline(
             name,
             path,
             lines: LineRange::one(start_line).joined(LineRange::one(range.last())),
-            kind: OutlineKind::Function,
             signature: None,
             doc: None,
             other_def_count,
@@ -277,7 +276,6 @@ fn target_from_entry(
         name: name.to_owned(),
         path,
         lines: entry.lines(),
-        kind: entry.kind,
         signature: entry.signature.clone(),
         doc: entry.doc.clone(),
         other_def_count,

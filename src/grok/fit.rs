@@ -129,8 +129,8 @@ pub(super) mod tests {
     use crate::types::{Capped, Skipped, estimate_tokens};
     use tilth_core::program::callees::ResolvedCallee;
     use tilth_core::{
-        BloomFilterCache, Caller, CallerMatch, LineRange, OutlineKind, SymbolPath, Walk,
-        WalkConfig, find_callers_batch,
+        BloomFilterCache, Caller, CallerMatch, LineRange, SymbolPath, Walk, WalkConfig,
+        find_callers_batch,
     };
 
     /// `rows`, and `left_out` more the caps left out.
@@ -154,7 +154,6 @@ pub(super) mod tests {
                 name: "f".into(),
                 path: PathBuf::from("/r/a.rs"),
                 lines: LineRange::new(1, 90).unwrap(),
-                kind: OutlineKind::Function,
                 signature: None,
                 doc: None,
                 other_def_count: 0,

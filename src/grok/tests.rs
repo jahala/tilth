@@ -391,7 +391,6 @@ fn target_in_file(name: &str, start: u32, end: u32, path: &str) -> ResolvedTarge
         name: name.to_string(),
         path: PathBuf::from(path),
         lines: LineRange::new(start, end).unwrap(),
-        kind: OutlineKind::Function,
         signature: None,
         doc: None,
         other_def_count: 0,
@@ -544,7 +543,6 @@ fn test_calls_target() {
     .unwrap();
 
     assert_eq!(result.target.name, "target_fn");
-    assert_eq!(result.target.kind, OutlineKind::Function);
 
     let callee_names: Vec<&str> = result
         .callees_internal
@@ -1544,7 +1542,7 @@ fn grok_resolves_a_field_to_its_own_lines() {
 }
 
 /// Go package-level `type` and grouped `const` declarations resolve by
-/// name, each to its own spec's line, kind and siblings.
+/// name, each to its own spec's line and siblings.
 #[test]
 fn grok_resolves_go_type_and_grouped_const() {
     let tmp = tempfile::tempdir().unwrap();
@@ -1555,10 +1553,7 @@ fn grok_resolves_go_type_and_grouped_const() {
     );
 
     let bloom = BloomFilterCache::default();
-    for (name, kind, line) in [
-        ("Server", OutlineKind::Struct, 9),
-        ("StatusActive", OutlineKind::Constant, 4),
-    ] {
+    for (name, line) in [("Server", 9), ("StatusActive", 4)] {
         let result = gather(
             name,
             Walk::new(tmp.path(), WalkConfig::default()),
@@ -1568,7 +1563,6 @@ fn grok_resolves_go_type_and_grouped_const() {
         )
         .unwrap_or_else(|e| panic!("grok {name} failed: {e}"));
         assert_eq!(result.target.name, name);
-        assert_eq!(result.target.kind, kind, "{name} kind");
         assert_eq!(result.target.lines, LineRange::one(line), "{name} range");
         let sibling_names: Vec<&str> = result
             .siblings
