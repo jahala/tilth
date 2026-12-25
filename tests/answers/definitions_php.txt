@@ -19,12 +19,12 @@ work();                                     -                           function
 
 // property_declaration
 class Purse {                               Purse 100                   class Purse                     Class Purse
-private $coins, $notes;                     coins 70, notes 70          property Purse.coins            Property coins
+private $coins, $notes;                     coins 70, notes 70          property Purse.coins            Property coins, notes
 }                                           -                           class Purse                     -
 
 // const_declaration
 class Limits {                              Limits 100                  class Limits                    Class Limits
-const LEFT = 1, RIGHT = 2;                  LEFT 80, RIGHT 80           const Limits.LEFT               Constant LEFT
+const LEFT = 1, RIGHT = 2;                  LEFT 80, RIGHT 80           const Limits.LEFT               Constant LEFT, RIGHT
 }                                           -                           class Limits                    -
 
 // const_declaration
@@ -64,3 +64,10 @@ use Report;                                 -                           class Co
 
 // namespace_use_declaration
 use Books\Shelf;                            -                           -                               Import use Books\Shelf;
+
+// namespace_definition
+namespace Books\Till {                      -                           module Books\Till               Module Books\Till
+class Drawer {                              Drawer 100                  class Books\Till.Drawer         Class Drawer
+function open() {}                          open 100                    function Drawer.open            Function open
+}                                           -                           class Books\Till.Drawer         -
+}                                           -                           module Books\Till               -

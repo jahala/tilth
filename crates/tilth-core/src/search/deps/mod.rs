@@ -313,8 +313,8 @@ fn declared_only(entries: &[OutlineEntry]) -> HashSet<&str> {
         .iter()
         .chain(entries.iter().flat_map(|e| &e.children));
     let (declared, bodied): (Vec<_>, Vec<_>) = with_members.partition(|entry| entry.bodiless);
-    let bodied: HashSet<&str> = bodied.iter().map(|entry| entry.name.as_str()).collect();
-    let declared = declared.iter().map(|entry| entry.name.as_str());
+    let bodied: HashSet<&str> = bodied.iter().flat_map(|entry| entry.names()).collect();
+    let declared = declared.iter().flat_map(|entry| entry.names());
     declared.filter(|name| !bodied.contains(name)).collect()
 }
 
@@ -354,7 +354,7 @@ impl<'a> Target<'a> {
             lang,
             private_names: private_names.unwrap_or_default(),
             build_package: manifest_root(path, lang.as_slice()),
-            top_level: top_level.map(|e| e.name.as_str()).collect(),
+            top_level: top_level.flat_map(OutlineEntry::names).collect(),
             exports,
         }
     }
@@ -1121,11 +1121,11 @@ fn import_rules_of(path: &Path) -> Option<&'static ImportRules> {
 
 /// Collect symbol names from an outline entry and its children.
 fn collect_symbol_names(entry: &OutlineEntry, out: &mut Vec<String>) {
-    out.push(entry.name.clone());
+    out.extend(entry.names().map(str::to_owned));
     for child in &entry.children {
         // Include public methods of classes/structs/impls
         if !matches!(child.kind, OutlineKind::Import | OutlineKind::Export) {
-            out.push(child.name.clone());
+            out.extend(child.names().map(str::to_owned));
         }
     }
 }
@@ -1332,6 +1332,32 @@ mod tests {
         );
         assert_eq!(dependents_of(&root, "src/engine.rs").len(), 1);
         assert_eq!(crate::parsed::parses::of(engine), 2);
+    }
+
+    /// Each name a declaration binds is one other files use it by.
+    #[test]
+    fn a_file_depends_on_each_name_of_a_declaration() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = canonical::path(tmp.path()).unwrap();
+        let target = "export const width = 1, height = () => 2;\nexport const { depth } = pair;\n";
+        write(&root, "size.ts", target);
+        write(
+            &root,
+            "a.ts",
+            "import { height, depth } from './size';\nheight();\ndepth();\n",
+        );
+        let bloom = crate::index::bloom::BloomFilterCache::new();
+        let config = WalkConfig::default();
+        let result = analyze_deps(&root.join("size.ts"), &root, &bloom, config).unwrap();
+        assert_eq!(result.exported_count, 3);
+        assert_eq!(
+            dependents_of(&root, "size.ts"),
+            [(
+                "a.ts".to_string(),
+                vec!["depth".to_string(), "height".to_string()],
+                None
+            )]
+        );
     }
 
     /// A name exported under an alias is used under the alias. Searching

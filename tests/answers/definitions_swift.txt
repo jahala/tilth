@@ -92,7 +92,34 @@ work()                                      -                           function
 typealias Money = Int                       Money 100                   type Money                      TypeAlias Money
 
 // property_declaration
-let (left, right) = pair                    -                           property (left, right)          Property (left, right)
+let (left, right) = pair                    left 70, right 70           property left                   Property (left, right)
 
 // import_declaration
 import Shop                                 -                           -                               Import import Shop
+
+// associatedtype_declaration
+protocol Shelf {                            Shelf 100                   protocol Shelf                  Interface Shelf
+associatedtype Item: Equatable              -                           protocol Shelf                  -
+}                                           -                           protocol Shelf                  -
+
+// subscript_declaration
+struct Drawer {                             Drawer 100                  struct Drawer                   Struct Drawer
+subscript(at: Int) -> Int {                 -                           struct Drawer                   -
+work()                                      -                           struct Drawer                   -
+}                                           -                           struct Drawer                   -
+}                                           -                           struct Drawer                   -
+
+// subscript_declaration
+protocol Indexed {                          Indexed 100                 protocol Indexed                Interface Indexed
+subscript(at: Int) -> Int { get }           -                           protocol Indexed                -
+}                                           -                           protocol Indexed                -
+
+// enum_entry
+enum Payment {                              Payment 100                 enum Payment                    Enum Payment
+case cash, card(number: Int)                -                           enum Payment                    -
+case none = 1                               -                           enum Payment                    -
+}                                           -                           enum Payment                    -
+
+// property_declaration
+let width = 1, height = 2                   height 70, width 70         property width                  Property width, height
+let (inner, (deep, _)) = pair               deep 70, inner 70           property inner                  Property (inner, (deep, _))

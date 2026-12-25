@@ -225,7 +225,7 @@ fn resolve_by_path_line(
             unread,
         });
     };
-    let mut target = target_from_entry(entry, path.to_path_buf(), 0);
+    let mut target = target_from_entry(entry, &entry.name, path.to_path_buf(), 0);
     target.unread_sides.extend(unread);
     Ok((target, content, parsed))
 }
@@ -320,7 +320,7 @@ fn enrich_from_outline(
     let entry = find_named_at(&entries, start_line, &name)
         .or_else(|| find_by_start_line(&entries, start_line));
     let target = match entry {
-        Some(e) => target_from_entry(e, path, other_def_count),
+        Some(e) => target_from_entry(e, &name, path, other_def_count),
         None => ResolvedTarget {
             name,
             path,
@@ -336,13 +336,18 @@ fn enrich_from_outline(
     Ok((target, content, parsed))
 }
 
+/// The target that `entry` is, by `name` where that is one of several names
+/// the entry binds, and else by the first of them.
 fn target_from_entry(
     entry: &OutlineEntry,
+    name: &str,
     path: PathBuf,
     other_def_count: usize,
 ) -> ResolvedTarget {
+    let mut binds = entry.binds.iter();
+    let name = binds.find(|bound| *bound == name).or(entry.binds.first());
     ResolvedTarget {
-        name: entry.name.clone(),
+        name: name.unwrap_or(&entry.name).clone(),
         path,
         start_line: entry.start_line,
         end_line: entry.end_line,
@@ -377,7 +382,7 @@ fn find_named_at<'a>(
 ) -> Option<&'a OutlineEntry> {
     entries.iter().find_map(|e| {
         find_named_at(&e.children, line, name)
-            .or_else(|| (e.start_line == line && e.name == name).then_some(e))
+            .or_else(|| (e.start_line == line && e.defines(name)).then_some(e))
     })
 }
 
@@ -899,7 +904,7 @@ fn collect_siblings(
     let parent = entries.iter().find(|e| {
         e.children
             .iter()
-            .any(|c| c.start_line == target.start_line && c.name == target.name)
+            .any(|c| c.start_line == target.start_line && c.defines(&target.name))
     });
 
     let candidates = parent.map_or(entries, |p| p.children.as_slice());
@@ -907,7 +912,7 @@ fn collect_siblings(
     let mut siblings: Vec<&OutlineEntry> = candidates
         .iter()
         .filter(|e| !matches!(e.kind, OutlineKind::Import | OutlineKind::Export))
-        .filter(|e| !(e.start_line == target.start_line && e.name == target.name))
+        .filter(|e| !(e.start_line == target.start_line && e.defines(&target.name)))
         .collect();
     siblings.sort_by_key(|e| (e.kind != OutlineKind::Function, &e.name));
 
@@ -1065,6 +1070,28 @@ mod tests {
             write_fixture(tmp.path(), constructor_in, constructor);
             let target = grok_target(tmp.path(), "Bank").unwrap();
             assert_eq!(target.kind, OutlineKind::Class, "{class_in}");
+        }
+    }
+
+    /// A name declared beside others, or in a pattern, is the target, and the
+    /// declaration it shares with them is no sibling of it.
+    #[test]
+    fn grok_answers_with_the_name_asked_for_among_several() {
+        let tmp = tempfile::tempdir().unwrap();
+        let source = "let a = 1, b = 2;\nconst {\n  left,\n  at: right,\n} = pair;\n";
+        write_fixture(tmp.path(), "a.js", source);
+        for (asked, name, line, sibling) in [
+            ("b", "b", 1, "{ left, at: right }"),
+            ("right", "right", 2, "a, b"),
+            ("a.js:2", "left", 2, "a, b"),
+        ] {
+            let target = grok_target(tmp.path(), asked).unwrap();
+            assert_eq!((target.name.as_str(), target.start_line), (name, line));
+            let parsed = Parsed::new(source.to_string(), Lang::JavaScript).unwrap();
+            let entries = outline_entries(&parsed);
+            let siblings = collect_siblings(&entries, &target, &spec(Lang::JavaScript).words);
+            let names: Vec<&str> = siblings.iter().map(|s| s.name.as_str()).collect();
+            assert_eq!(names, [sibling], "{asked}");
         }
     }
 

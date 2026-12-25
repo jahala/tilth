@@ -5,7 +5,7 @@ use std::sync::Mutex;
 use std::time::SystemTime;
 
 use super::file_metadata;
-use tilth_core::program::definitions::{Definition, Definitions, Reader, Thing};
+use tilth_core::program::definitions::{Definitions, Name, Reader, Thing};
 use tilth_core::program::lang::outline_language;
 use tilth_core::program::outline::{heading_text, parse_markdown};
 use tilth_core::program::parser;
@@ -14,9 +14,8 @@ use tilth_core::program::scope::{
 };
 use tilth_core::program::table::spec;
 use tilth_core::program::treesitter::{
-    NodeTextMode, PASS_THROUGH_KINDS, WRAPPER_KINDS, declared_name, decorators_start,
-    extract_definition_name, extract_impl_trait, extract_impl_type, extract_implemented_interfaces,
-    is_body_of, is_or_body_of, node_text_simple, rebinds,
+    PASS_THROUGH_KINDS, WRAPPER_KINDS, decorators_start, extract_impl_trait, extract_impl_type,
+    extract_implemented_interfaces, is_body_of, is_or_body_of, rebinds,
 };
 use tilth_core::{FileType, Lang, Walk, detect_file_type_with_content};
 
@@ -592,19 +591,22 @@ impl DefinitionWalk<'_> {
     fn add_definition(&mut self, node: tree_sitter::Node, wrapper_start: Option<usize>) {
         let lines = self.lines;
         let defines = &spec(self.lang).defines;
-        let binds = |n: tree_sitter::Node| {
-            let definition = defines.read(n, lines, Reader::Search);
-            definition.map(|definition| definition.name)
-        };
-        let is_type = |n: tree_sitter::Node| defines.is_type(n, lines);
-
         let query = self.wanted.name;
-        let Some(definition) = defines_name(node, lines, query, defines) else {
+        let Some(definition) = defines.read(node, lines, Reader::Search) else {
             return;
         };
+        let mut names = definition.names();
+        let Some(name) = names.find(|name| last_segment(&name.text) == query) else {
+            return;
+        };
+        let binds = |n: tree_sitter::Node| {
+            let definition = defines.read(n, lines, Reader::Search);
+            definition.is_some_and(|definition| definition.defines(&name.text))
+        };
+        let is_type = |n: tree_sitter::Node| defines.is_type(n, lines);
         if definition.is_local(lines)
-            || rebinds(node, &definition.name, lines, binds, is_type)
-            || !self.owned_as_wanted(node, &definition.name)
+            || rebinds(node, &name.text, lines, binds, is_type)
+            || !self.owned_as_wanted(node, name)
         {
             return;
         }
@@ -613,7 +615,7 @@ impl DefinitionWalk<'_> {
             range: Some(range(node, wrapper_start)),
             weight: definition.weight(),
         };
-        self.found.matches.push(self.hit(name_row(node), kind));
+        self.found.matches.push(self.hit(name.row, kind));
         self.found.constructors += usize::from(definition.thing() == Thing::Constructor);
     }
 
@@ -636,9 +638,16 @@ impl DefinitionWalk<'_> {
                 if !interfaces.iter().any(|interface| interface == query) {
                     return;
                 }
-                let class = extract_definition_name(node, self.lines);
-                let class = class.as_deref().unwrap_or("<anonymous>");
-                (name_row(node), format!("{class} implements {query}"))
+                let defines = &spec(self.lang).defines;
+                let class = defines.read(node, self.lines, Reader::Search);
+                let class = class.as_ref().and_then(|class| class.names().next());
+                class.map_or_else(
+                    || {
+                        let row = node.start_position().row;
+                        (row, format!("<anonymous> implements {query}"))
+                    },
+                    |class| (class.row, format!("{} implements {query}", class.text)),
+                )
             }
             _ => return,
         };
@@ -663,21 +672,21 @@ impl DefinitionWalk<'_> {
         )
     }
 
-    /// Whether definition `node`, which defines `defined`, is the one a
+    /// Whether definition `node`, which gives the name `defined`, is the one a
     /// qualified query names: by its owner (see [`names_definition`]), or, for a
     /// definition no type holds, by the module its file is (see
     /// [`names_module`]). A bare query takes any owner. A definition another
     /// owner holds is recorded in `found.others`, so a search that matches none
     /// can say where the name is.
-    fn owned_as_wanted(&mut self, node: tree_sitter::Node, defined: &str) -> bool {
+    fn owned_as_wanted(&mut self, node: tree_sitter::Node, defined: &Name) -> bool {
         let Some(want) = self.wanted.owner else {
             return true;
         };
         let owner = definition_owner(node, self.lines, self.lang);
-        if names_definition(self.wanted.query, defined, owner.as_deref()) {
+        if names_definition(self.wanted.query, &defined.text, owner.as_deref()) {
             return true;
         }
-        if owner.is_none() && !defined.contains(['.', ':']) {
+        if owner.is_none() && !defined.text.contains(['.', ':']) {
             let mut root = node;
             while let Some(parent) = root.parent() {
                 root = parent;
@@ -688,7 +697,7 @@ impl DefinitionWalk<'_> {
         }
         self.found.others.push(OtherOwner {
             path: self.path.to_path_buf(),
-            line: name_row(node) as u32 + 1,
+            line: defined.row as u32 + 1,
             owner,
         });
         false
@@ -728,62 +737,6 @@ fn adds_nesting(
         || is_or_body_of(node, Some(parent), PASS_THROUGH_KINDS)
         || defines.is_type(parent, lines);
     !free
-}
-
-/// The row of a definition's name: below its first row when decorators or
-/// annotations open the node (`@Injectable()` above `class Service`). A
-/// definition with no name field is found on its first row.
-fn name_row(node: tree_sitter::Node) -> usize {
-    ["name", "identifier", "declarator"]
-        .iter()
-        .find_map(|field| node.child_by_field_name(field))
-        .map_or_else(|| node.start_position().row, |n| n.start_position().row)
-}
-
-/// The definition of `query` that `node` makes, if any. Most definitions bind
-/// one name, which their table reads. A Go `const` or `var` spec can bind
-/// several (`var a, b int`), each a named child under the `name` field, so
-/// the later names are checked too. A node the table gives no name binds
-/// nothing: a C `struct point` without a body names a type, it defines none.
-fn defines_name<'t>(
-    node: tree_sitter::Node<'t>,
-    lines: &[&str],
-    query: &str,
-    defines: &'t Definitions,
-) -> Option<Definition<'t>> {
-    let mut definition = defines.read(node, lines, Reader::Search)?;
-    if last_segment(&definition.name) == query {
-        return Some(definition);
-    }
-    // Every name a declaration binds: each `name` of Go's `var x, y` or
-    // struct field `A, B string`, each `declarator` of a C, C++ or Java
-    // field `int a, b;`, and each declarator of `const a = 1, b = 2` (JS,
-    // TS), `const A = 1, B = 2;` (PHP) or `private $a, $b;` (PHP). One pass
-    // over the children reads them all. The names are of one kind: Swift
-    // keeps the type in `func open() -> Till` under `name` too.
-    let mut name_kind = None;
-    let mut cursor = node.walk();
-    let mut more = cursor.goto_first_child();
-    while more {
-        let child = cursor.node();
-        let name = match cursor.field_name() {
-            Some("name") => Some(child)
-                .filter(tree_sitter::Node::is_named)
-                .filter(|name| *name_kind.get_or_insert_with(|| name.kind()) == name.kind()),
-            Some("declarator") => Some(declared_name(child)),
-            _ => match child.kind() {
-                "variable_declarator" => child.child_by_field_name("name"),
-                "const_element" | "property_element" => child.named_child(0).map(declared_name),
-                _ => None,
-            },
-        };
-        if name.is_some_and(|n| node_text_simple(n, lines, NodeTextMode::Full) == query) {
-            definition.name = query.to_string();
-            return Some(definition);
-        }
-        more = cursor.goto_next_sibling();
-    }
-    None
 }
 
 /// The last segment of a name a definition carries: `User` for Ruby's
@@ -3170,7 +3123,8 @@ p = None
             py,
             &[
                 ("MAX", &[1]),
-                ("a", &[]),
+                ("a", &[3]),
+                ("b", &[3]),
                 ("x", &[4]),
                 ("y", &[5]),
                 ("z", &[5]),

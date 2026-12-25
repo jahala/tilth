@@ -33,6 +33,22 @@ def turned() =
 1
 }
 
+// val_declaration
+trait Page {
+val width: Int
+val left, right: Int
+}
+
+// var_declaration
+trait Sheet {
+var height: Int
+}
+
+// val_definition
+val first, Second = 1
+val Some(inner) = pair
+val whole @ (part: Int, None) = pair
+
 // import_declaration
 import shop.Till
 

@@ -1,7 +1,9 @@
 //! TypeScript language spec. Shares callee/sibling queries with JS/TSX.
 
 use crate::lang::definitions::{Definitions, Row, Thing};
-use crate::lang::javascript::{CALLEE_QUERY, MEMBER_FUNCTION, SIBLINGS, exported, function_value};
+use crate::lang::javascript::{
+    CALLEE_QUERY, EXPORT, MEMBER_FUNCTION, SIBLINGS, declaration, function_value,
+};
 use crate::lang::spec::{CallForms, EntryRules, LangSpec, StdlibRule, StripFamily};
 
 /// What a TypeScript or a TSX node defines. A property of a type written in a
@@ -21,11 +23,11 @@ pub(crate) const DEFINES: Definitions = Definitions::by_kind(&[
     Row::new("type_alias_declaration", Thing::Type),
     Row::new("internal_module", Thing::Module),
     Row::new("module", Thing::Module),
-    Row::new("lexical_declaration", Thing::Variable),
-    Row::new("variable_declaration", Thing::Variable),
+    declaration("lexical_declaration"),
+    declaration("variable_declaration"),
     Row::new("property_signature", Thing::Property),
     Row::new("public_field_definition", Thing::Field),
-    Row::new("export_statement", Thing::Export).named(exported),
+    EXPORT,
     MEMBER_FUNCTION,
     function_value("arrow_function"),
     function_value("function_expression"),

@@ -11,7 +11,7 @@ use crate::lang::java::dotted_import;
 use crate::lang::spec::{
     CallForms, EntryRules, LangSpec, NameRule, OutlineWords, StdlibRule, StripFamily, TestRules,
 };
-use crate::lang::treesitter::{extract_definition_name, has_child, is_bodiless};
+use crate::lang::treesitter::{bound_parts, extract_definition_name, has_child, is_bodiless};
 
 const CALLEE_QUERY: &str = concat!(
     "(call_expression (identifier) @callee)\n",
@@ -27,11 +27,30 @@ const DEFINES: Definitions = Definitions::by_kind(&[
     Row::new("object_declaration", Thing::Object),
     // A companion without a name is the class's own.
     Row::new("companion_object", Thing::Object).named(extract_definition_name),
-    Row::new("property_declaration", Thing::Property),
+    Row::new("property_declaration", Thing::Property).binding(declared, |part, name| {
+        part.kind() == "identifier" && name != "_"
+    }),
     // Each property holds one, and the property defines the name. A syntax
     // error after `val x` can leave the `x` alone at the root.
     Row::new("variable_declaration", Thing::Variable).differs(Difference::ONLY_IN_OUTLINE),
 ]);
+
+/// What a property declares: a name, or the names a `val (left, right)` takes
+/// its value apart into.
+fn declared(property: Node) -> Vec<Node> {
+    let mut cursor = property.walk();
+    property
+        .named_children(&mut cursor)
+        .filter_map(|child| match child.kind() {
+            "variable_declaration" => {
+                let mut parts = bound_parts(child).into_iter();
+                parts.find(|part| part.kind() == "identifier")
+            }
+            "multi_variable_declaration" => Some(child),
+            _ => None,
+        })
+        .collect()
+}
 
 /// Whether class `node` is an `enum class`: a class with a modifier.
 fn is_enum(node: Node) -> bool {

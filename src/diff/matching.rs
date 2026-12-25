@@ -113,6 +113,7 @@ fn change_of(
     let alone = (old.is_none() || new.is_none()).then_some(named);
     let change = SymbolChange {
         name: named.identity.name.clone(),
+        binds: named.binds.clone(),
         parent: named.parent.clone(),
         kind: named.identity.kind,
         change,
@@ -412,6 +413,7 @@ fn build_symbols_recursive(
 
         out.push(DiffSymbol {
             identity,
+            binds: entry.binds.clone(),
             span: (entry.start_line, entry.end_line),
             signature: entry.signature.clone(),
             parent: parent.display.clone(),
@@ -1183,6 +1185,7 @@ mod tests {
                 parent_path: String::new(),
                 name: name.to_string(),
             },
+            binds: Vec::new(),
             span: (1, 1),
             signature: sig.map(str::to_owned),
             parent: String::new(),

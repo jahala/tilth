@@ -86,7 +86,7 @@ const DEFINES: Definitions = Definitions::keyed(
         // ranks as one.
         Row::new("defmodule", Thing::Module)
             .named(module_name)
-            .differs(&[Difference::Weight(100), Difference::ListsAsType]),
+            .differs(&[Difference::Weight(100)]),
         Row::new("defprotocol", Thing::Protocol)
             .named(module_name)
             .differs(MODULE),

@@ -125,6 +125,7 @@ pub(crate) struct Defined {
 }
 
 /// Where a file defines a name.
+#[derive(Clone)]
 pub(crate) struct Place {
     /// Which of the files it is.
     pub(crate) file: usize,
@@ -145,7 +146,7 @@ pub(crate) struct Place {
 
 /// What a name is reached through where it is defined, by the last name of
 /// each.
-#[derive(PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub(crate) enum Held {
     /// Nothing, but for the module that holds it.
     Alone(Option<String>),
@@ -542,8 +543,8 @@ impl Defined {
                     let mut in_derived = in_derived;
                     match defines.read(child, &lines, Reader::Search) {
                         Some(definition) if definition.thing() == Thing::Module => {
-                            defined.modules.extend(parts(&definition.name));
-                            module = Some(definition.name.into());
+                            defined.modules.extend(parts(definition.name()));
+                            module = Some(definition.name().into());
                         }
                         definition => {
                             if let Some(definition) = definition {
@@ -577,11 +578,10 @@ impl Defined {
                                     extends,
                                     has_base: in_derived,
                                 };
-                                defined
-                                    .names
-                                    .entry(definition.name)
-                                    .or_default()
-                                    .push(place);
+                                for name in definition.names() {
+                                    let places = defined.names.entry(name.text.clone());
+                                    places.or_default().push(place.clone());
+                                }
                             }
                             // One without a name, as C's can be, has fields.
                             let is_type = defines.is_type(child, &lines);

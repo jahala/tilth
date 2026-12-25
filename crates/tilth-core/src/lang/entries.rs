@@ -4,7 +4,9 @@
 
 use tree_sitter::{Node, Point};
 
-use crate::lang::treesitter::{DECORATOR_KINDS, PASS_THROUGH_KINDS, WRAPPER_KINDS};
+use crate::lang::treesitter::{
+    DECORATOR_KINDS, PASS_THROUGH_KINDS, WRAPPER_KINDS, join_rows, last_row, rows,
+};
 use crate::types::OutlineKind;
 
 /// The signature of the entry of `kind` that `node` is. Only functions and
@@ -196,57 +198,6 @@ pub(crate) fn elide_middle(text: String) -> String {
     )
 }
 
-/// The text from `start` to `end`, line by line.
-pub(crate) fn rows<'a>(
-    start: Point,
-    end: Point,
-    lines: &'a [&'a str],
-) -> impl Iterator<Item = &'a str> {
-    let rows = lines.iter().enumerate().take(end.row + 1).skip(start.row);
-    rows.map(move |(row, line)| {
-        let from = if row == start.row { start.column } else { 0 };
-        let to = if row == end.row {
-            end.column
-        } else {
-            line.len()
-        };
-        line.get(from..to.min(line.len())).unwrap_or("")
-    })
-}
-
-/// Joins `rows` to `text` on one line: no space inside brackets or before a
-/// comma, and the trailing comma a formatter puts before a closing bracket
-/// dropped, so a signature reads the same however it is wrapped. A `\` that
-/// ends a row continues its line.
-fn join_rows<'a>(text: &mut String, rows: impl Iterator<Item = &'a str>) {
-    for row in rows {
-        let row = row.trim_end().trim_end_matches('\\').trim();
-        if row.is_empty() {
-            continue;
-        }
-        let closes = row.starts_with([')', ']', '>', '}']);
-        if closes && text.ends_with(',') {
-            text.pop();
-        }
-        let is_tight = closes || row.starts_with(',') || text.ends_with(['(', '[', '<', '{']);
-        if !text.is_empty() && !is_tight {
-            text.push(' ');
-        }
-        text.push_str(row);
-    }
-}
-
-/// The last row `node` holds text on. A Rust line comment and a C `#define`
-/// end after their newline, at column 0 of the next row.
-pub(crate) fn last_row(node: Node) -> usize {
-    let end = node.end_position();
-    if end.column == 0 && end.row > node.start_position().row {
-        end.row - 1
-    } else {
-        end.row
-    }
-}
-
 /// The doc comment above `node`: the comment right before it, and the
 /// comments directly above that one, line after line. Line comments (`//`,
 /// `///`, `#`) are one node per line, so a doc written in them is several
@@ -426,7 +377,7 @@ mod signature_tests {
     fn signature_of(src: &str, lang: Lang, name: &str) -> Option<String> {
         fn find(entries: &[crate::types::OutlineEntry], name: &str) -> Option<String> {
             entries.iter().find_map(|e| {
-                if e.name == name {
+                if e.defines(name) {
                     e.signature.clone()
                 } else {
                     find(&e.children, name)

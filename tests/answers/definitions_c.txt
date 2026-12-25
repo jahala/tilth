@@ -47,3 +47,12 @@ struct nested { int inner; };               nested 100                  struct n
 enum {                                      -                           -                               Enum unnamed enum
 RIGHT                                       -                           -                               -
 };                                          -                           -                               -
+
+// declaration
+static struct bill {                        bill 100                    -                               -
+int total;                                  total 70                    struct bill                     -
+} bills[1];                                 -                           struct bill                     -
+enum { UP } way;                            -                           -                               -
+
+// type_definition
+typedef int coin, *coins_of;                coin 100, coins_of 100      type coin                       TypeAlias coin, coins_of

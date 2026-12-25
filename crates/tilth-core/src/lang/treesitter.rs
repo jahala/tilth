@@ -162,7 +162,7 @@ pub fn is_body_of(node: tree_sitter::Node, parent: tree_sitter::Node) -> bool {
 /// a `name` field, and so does the `subscript` of a Bash `arr[0]=x`, which
 /// binds `arr`.
 #[must_use]
-pub fn declared_name(mut node: tree_sitter::Node) -> tree_sitter::Node {
+pub(crate) fn declared_name(mut node: tree_sitter::Node) -> tree_sitter::Node {
     loop {
         let kind = node.kind();
         let inner = if matches!(
@@ -190,23 +190,68 @@ pub fn declared_name(mut node: tree_sitter::Node) -> tree_sitter::Node {
     }
 }
 
-/// The text of a declared-name node. A C++ conversion operator
-/// (`operator bool() const`) carries its parameter list as a declarator of its
-/// own; its name is the text before that declarator.
-fn name_text(node: tree_sitter::Node, lines: &[&str]) -> String {
-    if node.kind() == "operator_cast"
-        && let Some(params) = node.child_by_field_name("declarator")
-    {
-        let start = node.start_position();
-        let end = params.start_position();
-        if start.row == end.row
-            && start.row < lines.len()
-            && let Some(text) = lines[start.row].get(start.column..end.column)
-        {
-            return text.trim_end().to_string();
+/// The text of a declared-name node, on one line where a C++ template's
+/// arguments wrap. A C++ conversion operator (`operator bool() const`) carries
+/// its parameter list as a declarator of its own; its name is the text before
+/// that declarator.
+pub(crate) fn name_text(node: tree_sitter::Node, lines: &[&str]) -> String {
+    let parameters = (node.kind() == "operator_cast")
+        .then(|| node.child_by_field_name("declarator"))
+        .flatten();
+    let end = parameters.map_or_else(|| node.end_position(), |p| p.start_position());
+    let mut text = String::new();
+    join_rows(&mut text, rows(node.start_position(), end, lines));
+    text
+}
+
+/// The names `node` declares, one in each of its declarators: `a` and `b` in
+/// C's and Java's `int a, b[2];`.
+pub(crate) fn declarators(node: tree_sitter::Node) -> Vec<tree_sitter::Node> {
+    let mut cursor = node.walk();
+    let declarators = node.children_by_field_name("declarator", &mut cursor);
+    declarators.map(declared_name).collect()
+}
+
+/// The nodes that bind names in `target`, a name or a pattern: `target`
+/// itself, or the parts the pattern takes its value apart into, in source
+/// order. What a grammar puts beside them in a pattern, such as a type, is
+/// among them.
+pub(crate) fn bound_parts(target: tree_sitter::Node) -> Vec<tree_sitter::Node> {
+    let mut parts = Vec::new();
+    let mut pending = vec![target];
+    while let Some(node) = pending.pop() {
+        match node.kind() {
+            // JavaScript's `{ key: value }` and `{ name = 1 }`.
+            "pair_pattern" => pending.extend(node.child_by_field_name("value")),
+            "object_assignment_pattern" | "assignment_pattern" => {
+                pending.extend(node.child_by_field_name("left"));
+            }
+            kind if is_pattern(kind) => {
+                let mut cursor = node.walk();
+                let children: Vec<_> = node.named_children(&mut cursor).collect();
+                pending.extend(children.into_iter().rev().filter(|c| !c.is_extra()));
+            }
+            _ => parts.push(node),
         }
     }
-    node_text_simple(node, lines, NodeTextMode::Full)
+    parts
+}
+
+/// Whether a node of `kind` takes a value apart, in any grammar.
+fn is_pattern(kind: &str) -> bool {
+    match kind {
+        // Python's, Ruby's, Scala's and Kotlin's.
+        "pattern_list"
+        | "left_assignment_list"
+        | "destructured_left_assignment"
+        | "rest_assignment"
+        | "identifiers"
+        | "multi_variable_declaration"
+        | "variable_declaration" => true,
+        // The `a` of JavaScript's `{ a }`.
+        "shorthand_property_identifier_pattern" => false,
+        _ => kind.ends_with("pattern"),
+    }
 }
 
 /// Whether a C or C++ declaration declares a function: its declarator is a
@@ -233,23 +278,27 @@ pub(crate) fn declares_function(node: tree_sitter::Node) -> bool {
     false
 }
 
-/// The name assignment `node` binds when its target is a `target` node:
-/// Python's `identifier`, Ruby's `constant`. `None` for any other target
-/// (an attribute, a subscript, a tuple to unpack).
-#[must_use]
-pub(crate) fn assigned_name(
-    node: tree_sitter::Node,
-    lines: &[&str],
-    target: &str,
-) -> Option<String> {
-    node.child_by_field_name("left")
-        .filter(|left| left.kind() == target)
-        .map(|left| node_text_simple(left, lines, NodeTextMode::Full))
+/// What a Python or Ruby assignment sets, in source order: `y` and `z` in
+/// `y = z = 5`, whose value is an assignment of its own.
+pub(crate) fn assigned(node: tree_sitter::Node) -> Vec<tree_sitter::Node> {
+    let assignments = std::iter::successors(Some(node), |assignment| {
+        assignment
+            .child_by_field_name("right")
+            .filter(|value| value.kind() == "assignment")
+    });
+    let targets = assignments.filter_map(|assignment| assignment.child_by_field_name("left"));
+    targets.collect()
+}
+
+/// Whether assignment `node` is the first of its statement, which sets what
+/// the others in it do (see [`assigned`]).
+pub(crate) fn opens_assignment(node: tree_sitter::Node) -> bool {
+    node.parent().is_none_or(|p| p.kind() != "assignment")
 }
 
 /// Whether assignment `node`, which binds `name`, rebinds it: an earlier
 /// statement of the same scope bound it already, by an assignment, a `def`
-/// or a `class` (`binds` gives the name a node binds), or a Python import
+/// or a `class` (`binds` says whether a node binds it), or a Python import
 /// (`import ujson` before `ujson = None`). Python and Ruby
 /// declare a name by assigning it, so its first binding in a scope is its
 /// definition and a later one is a use. The scope is the nearest enclosing
@@ -261,7 +310,7 @@ pub fn rebinds(
     node: tree_sitter::Node,
     name: &str,
     lines: &[&str],
-    binds: impl Fn(tree_sitter::Node) -> Option<String>,
+    binds: impl Fn(tree_sitter::Node) -> bool,
     is_type: impl Fn(tree_sitter::Node) -> bool,
 ) -> bool {
     if node.kind() != "assignment" {
@@ -286,7 +335,7 @@ pub fn rebinds(
         if n.start_byte() >= node.start_byte() {
             return false;
         }
-        if binds(n).is_some_and(|bound| bound == name) || imports(n, lines, name) {
+        if binds(n) || imports(n, lines, name) {
             return true;
         }
         if opens_scope(n) || !cursor.goto_first_child() {
@@ -321,12 +370,11 @@ fn imports(node: tree_sitter::Node, lines: &[&str], name: &str) -> bool {
 
 /// Extract the name defined by a tree-sitter definition node.
 ///
-/// Walks standard field names (`name`, `identifier`, `declarator`), follows
-/// declarator chains to the declared identifier, and handles export
-/// statements and JS/TS/C# variable declarations. A C/C++ type specifier
+/// Walks standard field names (`name`, `identifier`, `declarator`) and follows
+/// declarator chains to the declared identifier. A C/C++ type specifier
 /// without a body defines nothing, so it has no name.
 #[must_use]
-pub fn extract_definition_name(node: tree_sitter::Node, lines: &[&str]) -> Option<String> {
+pub(crate) fn extract_definition_name(node: tree_sitter::Node, lines: &[&str]) -> Option<String> {
     if is_type_reference(node) {
         return None;
     }
@@ -336,52 +384,6 @@ pub fn extract_definition_name(node: tree_sitter::Node, lines: &[&str]) -> Optio
     for field in &["name", "identifier", "declarator", "property"] {
         if let Some(child) = node.child_by_field_name(field) {
             let text = name_text(declared_name(child), lines);
-            if !text.is_empty() {
-                return Some(text);
-            }
-        }
-    }
-
-    // JS/TS `lexical_declaration` and C# `variable_declaration` store the
-    // identifier inside a `variable_declarator` child (field "declarations" /
-    // unnamed children), not as a direct named field on the declaration node.
-    // Walk children to find the first `variable_declarator` and pull its `name`.
-    if node.kind() == "lexical_declaration" || node.kind() == "variable_declaration" {
-        let mut cursor = node.walk();
-        for child in node.children(&mut cursor) {
-            if child.kind() == "variable_declarator"
-                && let Some(name_node) = child.child_by_field_name("name")
-            {
-                let text = node_text_simple(name_node, lines, NodeTextMode::Full);
-                if !text.is_empty() {
-                    return Some(text);
-                }
-            }
-        }
-    }
-
-    // A Scala `val x = 1` binds a pattern; only a plain identifier names one
-    // symbol (`val (a, b) = ...` binds a tuple).
-    if let Some(pattern) = node.child_by_field_name("pattern")
-        && pattern.kind() == "identifier"
-    {
-        return Some(node_text_simple(pattern, lines, NodeTextMode::Full));
-    }
-
-    // A Kotlin `property_declaration` and a PHP `const_declaration` or
-    // `property_declaration` name their symbol in a child: a
-    // `variable_declaration`, a `const_element` or a `property_element`,
-    // whose first named child is the name (a PHP `$count`, without its `$`).
-    if node.kind() == "property_declaration" || node.kind() == "const_declaration" {
-        let mut cursor = node.walk();
-        let holder = node.children(&mut cursor).find(|c| {
-            matches!(
-                c.kind(),
-                "variable_declaration" | "const_element" | "property_element"
-            )
-        });
-        if let Some(name_node) = holder.and_then(|h| h.named_child(0)) {
-            let text = node_text_simple(declared_name(name_node), lines, NodeTextMode::Full);
             if !text.is_empty() {
                 return Some(text);
             }
@@ -405,7 +407,7 @@ pub(crate) fn has_child(node: tree_sitter::Node, kind: &str) -> bool {
 
 /// Controls how [`node_text_simple`] renders a node that spans multiple lines.
 #[derive(Clone, Copy)]
-pub enum NodeTextMode {
+pub(crate) enum NodeTextMode {
     /// Return the node's start line untruncated.
     Full,
     /// Truncate the node's start line to roughly 80 characters.
@@ -426,6 +428,57 @@ pub(crate) fn first_line<'a>(node: tree_sitter::Node, lines: &[&'a str]) -> &'a 
     }
 }
 
+/// The text from `start` to `end`, line by line.
+pub(crate) fn rows<'a>(
+    start: tree_sitter::Point,
+    end: tree_sitter::Point,
+    lines: &'a [&'a str],
+) -> impl Iterator<Item = &'a str> {
+    let rows = lines.iter().enumerate().take(end.row + 1).skip(start.row);
+    rows.map(move |(row, line)| {
+        let from = if row == start.row { start.column } else { 0 };
+        let to = if row == end.row {
+            end.column
+        } else {
+            line.len()
+        };
+        line.get(from..to.min(line.len())).unwrap_or("")
+    })
+}
+
+/// Joins `rows` to `text` on one line: no space inside brackets or before a
+/// comma, and the trailing comma a formatter puts before a closing bracket
+/// dropped, so a signature reads the same however it is wrapped. A `\` that
+/// ends a row continues its line.
+pub(crate) fn join_rows<'a>(text: &mut String, rows: impl Iterator<Item = &'a str>) {
+    for row in rows {
+        let row = row.trim_end().trim_end_matches('\\').trim();
+        if row.is_empty() {
+            continue;
+        }
+        let closes = row.starts_with([')', ']', '>', '}']);
+        if closes && text.ends_with(',') {
+            text.pop();
+        }
+        let is_tight = closes || row.starts_with(',') || text.ends_with(['(', '[', '<', '{']);
+        if !text.is_empty() && !is_tight {
+            text.push(' ');
+        }
+        text.push_str(row);
+    }
+}
+
+/// The last row `node` holds text on. A Rust line comment and a C `#define`
+/// end after their newline, at column 0 of the next row.
+pub(crate) fn last_row(node: tree_sitter::Node) -> usize {
+    let end = node.end_position();
+    if end.column == 0 && end.row > node.start_position().row {
+        end.row - 1
+    } else {
+        end.row
+    }
+}
+
 /// Returns a node's text from pre-split source lines.
 ///
 /// For a single-line node, returns its exact slice. For a multi-line node,
@@ -433,7 +486,11 @@ pub(crate) fn first_line<'a>(node: tree_sitter::Node, lines: &[&'a str]) -> &'a 
 /// multi-line span; `mode` then decides whether that start line is returned in
 /// full or truncated.
 #[must_use]
-pub fn node_text_simple(node: tree_sitter::Node, lines: &[&str], mode: NodeTextMode) -> String {
+pub(crate) fn node_text_simple(
+    node: tree_sitter::Node,
+    lines: &[&str],
+    mode: NodeTextMode,
+) -> String {
     let text = first_line(node, lines);
     let cut = match mode {
         NodeTextMode::Full => false,
@@ -589,25 +646,8 @@ mod tests {
     }
 
     #[test]
-    fn extract_definition_name_walks_lexical_declaration_declarator() {
-        // lexical_declaration stores its identifier inside a child
-        // variable_declarator, not as a direct field on the declaration node —
-        // exercises the dedicated child-walk branch.
-        let src = "const total = 42;\n";
-        let tree = parse(src, Lang::TypeScript);
-        let lines: Vec<&str> = src.lines().collect();
-        let node = find_by_kind(tree.root(), "lexical_declaration");
-        assert_eq!(
-            extract_definition_name(node, &lines),
-            Some("total".to_string())
-        );
-    }
-
-    #[test]
     fn extract_definition_name_returns_none_when_no_name_field_present() {
-        // impl_item has no "name"/"identifier"/"declarator" field and isn't
-        // handled by any of the special-cased branches — must fall through to
-        // None rather than panic or return an empty string.
+        // impl_item has no "name"/"identifier"/"declarator" field.
         let src = "impl Widget {}\n";
         let tree = parse(src, Lang::Rust);
         let lines: Vec<&str> = src.lines().collect();
@@ -693,7 +733,10 @@ mod tests {
         let tree = parse(src, Lang::Python);
         let lines: Vec<&str> = src.lines().collect();
         let binds = |n: tree_sitter::Node| match n.kind() {
-            "assignment" => assigned_name(n, &lines, "identifier"),
+            "assignment" => {
+                let left = n.child_by_field_name("left").expect("a target");
+                Some(name_text(left, &lines))
+            }
             "function_definition" | "class_definition" => extract_definition_name(n, &lines),
             _ => None,
         };
@@ -711,7 +754,13 @@ mod tests {
             .iter()
             .map(|&a| {
                 let name = binds(a).expect("a plain name");
-                let rebound = rebinds(a, &name, &lines, binds, |n| n.kind() == "class_definition");
+                let rebound = rebinds(
+                    a,
+                    &name,
+                    &lines,
+                    |n| binds(n).is_some_and(|bound| bound == name),
+                    |n| n.kind() == "class_definition",
+                );
                 (a.start_position().row + 1, name, rebound)
             })
             .collect();
@@ -733,36 +782,6 @@ mod tests {
                 expect(12, "h", false),
             ]
         );
-    }
-
-    /// An assignment binds a name only when its target is a plain name of
-    /// the kind asked for.
-    #[test]
-    fn assigned_name_reads_only_a_plain_target() {
-        let src = "MAX = 1\nself.x = 2\na, b = 3, 4\n";
-        let tree = parse(src, Lang::Python);
-        let lines: Vec<&str> = src.lines().collect();
-        let root = tree.root();
-        let names: Vec<Option<String>> = (0..3)
-            .map(|i| {
-                let statement = root.named_child(i).expect("statement");
-                let assignment = statement.named_child(0).expect("assignment");
-                assigned_name(assignment, &lines, "identifier")
-            })
-            .collect();
-        assert_eq!(names, [Some("MAX".to_string()), None, None]);
-
-        let src = "LIMIT = 1\nlocal = 2\n";
-        let tree = parse(src, Lang::Ruby);
-        let lines: Vec<&str> = src.lines().collect();
-        let root = tree.root();
-        let constant = root.named_child(0).expect("assignment");
-        let local = root.named_child(1).expect("assignment");
-        assert_eq!(
-            assigned_name(constant, &lines, "constant").as_deref(),
-            Some("LIMIT")
-        );
-        assert_eq!(assigned_name(local, &lines, "constant"), None);
     }
 
     /// A C or C++ declaration declares a function when its declarator is a
@@ -802,9 +821,8 @@ mod tests {
     }
 
     /// A field names itself in its grammar's own way: a JavaScript class
-    /// field in `property`, a PHP property as `$count` without its `$`, a
-    /// Swift protocol property behind its `var`. A Bash element assignment
-    /// binds the array.
+    /// field in `property`, a Swift protocol property behind its `var`. A Bash
+    /// element assignment binds the array.
     #[test]
     fn extract_definition_name_reads_field_names() {
         let cases = [
@@ -815,34 +833,16 @@ mod tests {
                 "count",
             ),
             (
-                Lang::Php,
-                "<?php\nclass A { private $count = 1; }\n",
-                "property_declaration",
-                "count",
-            ),
-            (
                 Lang::Swift,
                 "protocol P { var size: Int { get } }\n",
                 "protocol_property_declaration",
                 "size",
             ),
             (
-                Lang::Swift,
-                "let limit = 1\n",
-                "property_declaration",
-                "limit",
-            ),
-            (
                 Lang::Rust,
                 "struct S { depth: u8 }\n",
                 "field_declaration",
                 "depth",
-            ),
-            (
-                Lang::Java,
-                "class A { int a, b; }\n",
-                "field_declaration",
-                "a",
             ),
             (Lang::Bash, "arr[0]=x\n", "variable_assignment", "arr"),
         ];

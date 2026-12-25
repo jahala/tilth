@@ -85,7 +85,7 @@ pub(super) fn walk_to_enclosing_definition<'a>(
             let thing = definition.thing();
             let path = SymbolPath {
                 owner: definition_owner(n, lines, lang),
-                name: definition.name,
+                name: definition.name().to_owned(),
             };
             return Some((n, thing, path));
         }
@@ -386,9 +386,9 @@ impl Holder {
     }
 }
 
-/// The definition named `name` around `line` of a file parsed as `tree`:
-/// the first node to start on the line, in source order, whose enclosing
-/// definition has that name. That finds `run` in a one-line
+/// The definition of `name` around `line` of a file parsed as `tree`: the
+/// first node to start on the line, in source order, whose enclosing
+/// definition defines it. That finds `run` in a one-line
 /// `impl Engine { fn run() {} }` as well as a method under its decorator.
 fn definition_at<'t>(
     root: tree_sitter::Node<'t>,
@@ -402,10 +402,10 @@ fn definition_at<'t>(
     loop {
         let node = cursor.node();
         if node.start_position().row == row
-            && let Some((definition, _, path)) = walk_to_enclosing_definition(node, lines, lang)
-            && path.name == name
+            && let Some((around, ..)) = walk_to_enclosing_definition(node, lines, lang)
+            && definition(around, lines, lang).is_some_and(|found| found.defines(name))
         {
-            return Some(definition);
+            return Some(around);
         }
         // Enter a node that reaches the line; otherwise move past it.
         let reaches = node.start_position().row <= row && row <= node.end_position().row;

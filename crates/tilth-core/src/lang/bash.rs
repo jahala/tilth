@@ -10,7 +10,7 @@ use crate::lang::spec::{
     CallForms, EntryRules, LangSpec, NameRule, OutlineWords, StdlibRule, StripFamily, TestRules,
 };
 use crate::lang::treesitter::{
-    NodeTextMode, extract_definition_name, in_function, node_text_simple,
+    NodeTextMode, declared_name, extract_definition_name, in_function, node_text_simple,
 };
 use crate::manifests::Manifests;
 use crate::parser;
@@ -30,7 +30,7 @@ const DEFINES: Definitions = Definitions::by_kind(&[
     // The assignment in it defines the name. `export RATE` alone names a
     // variable set elsewhere.
     Row::new("declaration_command", Thing::Global)
-        .named(declared)
+        .binding(declared, |_, _| true)
         .differs(Difference::ONLY_IN_OUTLINE),
 ]);
 
@@ -43,16 +43,18 @@ fn assigned(node: tree_sitter::Node, lines: &[&str]) -> Option<String> {
         .flatten()
 }
 
-/// The first name a command such as `export RATE=1 LIMIT` declares. `declare
-/// -p` declares none.
-fn declared(node: tree_sitter::Node, lines: &[&str]) -> Option<String> {
-    let mut cursor = node.walk();
-    node.children(&mut cursor)
-        .find_map(|child| match child.kind() {
-            "variable_assignment" => extract_definition_name(child, lines),
-            "variable_name" => Some(node_text_simple(child, lines, NodeTextMode::Full)),
+/// The names a command such as `export RATE=1 LIMIT` declares. `declare -p`
+/// declares none.
+fn declared(command: tree_sitter::Node) -> Vec<tree_sitter::Node> {
+    let mut cursor = command.walk();
+    command
+        .named_children(&mut cursor)
+        .filter_map(|child| match child.kind() {
+            "variable_assignment" => child.child_by_field_name("name").map(declared_name),
+            "variable_name" => Some(child),
             _ => None,
         })
+        .collect()
 }
 
 /// Whether `node` is a `local`, `declare` or `typeset` command, without the
@@ -96,7 +98,11 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     stdlib: StdlibRule::None,
     manifests: &[],
     defines: DEFINES,
-    entries: EntryRules::COMMON,
+    entries: EntryRules {
+        // `WIDTH=1 HEIGHT=2`.
+        groups: &["variable_assignments"],
+        ..EntryRules::COMMON
+    },
     imports: IMPORTS,
     names: NameRule {
         letters: &['-'],

@@ -12,7 +12,7 @@ use crate::lang::spec::{
     CallForms, EntryRules, LangSpec, NameRule, OutlineWords, OwnObject, SiblingRules, StdlibRule,
     StripFamily, TestRules,
 };
-use crate::lang::treesitter::{compiled_query, first_line, has_child, is_bodiless};
+use crate::lang::treesitter::{compiled_query, has_child, is_bodiless};
 
 const CALLEE_QUERY: &str = concat!(
     "(call_expression function: (identifier) @callee)\n",
@@ -102,14 +102,25 @@ const DEFINES: Definitions = Definitions::by_kind(&[
     Row::new("method_declaration", Thing::Signature).when(is_bodiless),
     Row::new("method_declaration", Thing::Function),
     Row::new("method_elem", Thing::Signature),
-    Row::new("type_spec", Thing::Struct).when(|node| defines_type(node, "struct_type")),
-    Row::new("type_spec", Thing::Interface).when(|node| defines_type(node, "interface_type")),
-    Row::new("type_spec", Thing::Type),
-    Row::new("type_alias", Thing::Type),
-    Row::new("const_spec", Thing::Constant),
-    Row::new("var_spec", Thing::Variable),
-    Row::new("field_declaration", Thing::Field),
+    spec_of("type_spec", Thing::Struct).when(|node| defines_type(node, "struct_type")),
+    spec_of("type_spec", Thing::Interface).when(|node| defines_type(node, "interface_type")),
+    spec_of("type_spec", Thing::Type),
+    spec_of("type_alias", Thing::Type),
+    spec_of("const_spec", Thing::Constant),
+    spec_of("var_spec", Thing::Variable),
+    spec_of("field_declaration", Thing::Field),
 ]);
+
+/// A spec or a field, which can bind several names. The blank `_` binds none.
+const fn spec_of(kind: &'static str, thing: Thing) -> Row {
+    Row::new(kind, thing).binding(names, |_, name| name != "_")
+}
+
+fn names(spec: Node) -> Vec<Node> {
+    let mut cursor = spec.walk();
+    let names = spec.children_by_field_name("name", &mut cursor);
+    names.filter(Node::is_named).collect()
+}
 
 /// Whether a `type` spec defines a type of `kind`.
 fn defines_type(spec: Node, kind: &str) -> bool {
@@ -124,37 +135,26 @@ const ENTRIES: EntryRules = EntryRules {
         "var_declaration",
         "var_spec_list",
     ],
-    name: spec_names,
+    is_entry: is_declared,
     doc: spec_doc,
     ..EntryRules::COMMON
 };
 
-/// The names a spec binds, as one: `a, b` of `var a, b int`. The blank `_`
-/// binds nothing, so a spec of blanks alone is no entry. Nor is one outside a
-/// declaration, which a syntax error leaves behind.
-fn spec_names(name: String, node: Node, lines: &[&str]) -> Option<String> {
+/// Whether a definition stands where one can: a syntax error leaves a spec
+/// behind outside any declaration.
+fn is_declared(node: Node) -> bool {
     if !matches!(
         node.kind(),
         "type_spec" | "type_alias" | "const_spec" | "var_spec"
     ) {
-        return Some(name);
+        return true;
     }
-    let holder = node.parent()?;
-    let declaration = match holder.kind() {
-        "var_spec_list" => holder.parent()?,
-        _ => holder,
-    };
-    if !ENTRIES.groups.contains(&declaration.kind()) {
-        return None;
-    }
-    let mut cursor = node.walk();
-    let names: Vec<&str> = node
-        .children_by_field_name("name", &mut cursor)
-        .filter(Node::is_named)
-        .map(|name| first_line(name, lines))
-        .filter(|name| *name != "_")
-        .collect();
-    (!names.is_empty()).then(|| names.join(", "))
+    let holder = node.parent();
+    let declaration = holder.and_then(|holder| match holder.kind() {
+        "var_spec_list" => holder.parent(),
+        _ => Some(holder),
+    });
+    declaration.is_some_and(|declaration| ENTRIES.groups.contains(&declaration.kind()))
 }
 
 /// The comment above a member of a group documents the member. A declaration

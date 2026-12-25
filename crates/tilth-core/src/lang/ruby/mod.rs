@@ -10,7 +10,7 @@ use crate::lang::definitions::{Definitions, Difference, Row, Thing};
 use crate::lang::spec::{
     CallForms, EntryRules, LangSpec, NameRule, OutlineWords, StdlibRule, TestRules,
 };
-use crate::lang::treesitter::assigned_name;
+use crate::lang::treesitter::{assigned, opens_assignment};
 
 /// Every identifier: `callee_is_call` decides which ones call a method.
 const CALLEE_QUERY: &str = "(identifier) @callee\n";
@@ -176,7 +176,8 @@ const DEFINES: Definitions = Definitions::keyed(
         Row::new("class", Thing::Class),
         Row::new("module", Thing::Module),
         Row::new("assignment", Thing::Constant)
-            .named(assigned)
+            .when(opens_assignment)
+            .binding(assigned, is_constant)
             .differs(&[Difference::FreeAtTop]),
     ],
 );
@@ -187,12 +188,12 @@ fn key<'a>(node: Node<'a>, lines: &[&'a str]) -> &'a str {
     imports::loader(node, lines).unwrap_or_else(|| node.kind())
 }
 
-/// The plain constant an assignment binds: a lowercase name is a local of the
-/// scope it is in, even at the top of a file or in a class body, and
+/// Whether an assignment defines what it sets: a lowercase name is a local of
+/// the scope it is in, even at the top of a file or in a class body, and
 /// `@@count = 0` and `Foo::BAR = 1` set a variable or constant of a class held
 /// elsewhere.
-fn assigned(node: Node, lines: &[&str]) -> Option<String> {
-    assigned_name(node, lines, "constant")
+fn is_constant(target: Node, _: &str) -> bool {
+    target.kind() == "constant"
 }
 
 pub(crate) const SPEC: LangSpec = LangSpec {

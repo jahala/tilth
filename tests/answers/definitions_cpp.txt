@@ -110,3 +110,13 @@ work();                                     -                           function
 Vault::Vault(int size) {                    Vault 60                    function Vault.Vault            Function Vault
 work();                                     -                           function Vault.Vault            -
 }                                           -                           function Vault.Vault            -
+
+// template_type
+template <class T,                          -                           -                               -
+class Char>                                 -                           -                               -
+struct Format<T, Char,                      -                           struct Format<T, Char, Enabled<T>>Struct Format<T, Char, Enabled<T>>
+Enabled<T>> {                               -                           struct Format<T, Char, Enabled<T>>-
+void print() {                              print 100                   function Format<T, Char, Enabled<T>>.printFunction print
+work();                                     -                           function Format<T, Char, Enabled<T>>.print-
+}                                           -                           function Format<T, Char, Enabled<T>>.print-
+};                                          -                           struct Format<T, Char, Enabled<T>>-

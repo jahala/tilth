@@ -7,7 +7,8 @@ use crate::lang::spec::{
     CallForms, EntryRules, LangSpec, NameRule, OutlineWords, StdlibRule, StripFamily, TestRules,
 };
 use crate::lang::treesitter::{
-    PASS_THROUGH_KINDS, declared_name, declares_function, extract_definition_name, first_line,
+    PASS_THROUGH_KINDS, declarators, declared_name, declares_function, extract_definition_name,
+    first_line,
 };
 
 /// Every plain and member name; `callee_is_call` keeps the ones a call calls.
@@ -82,13 +83,13 @@ const DEFINES: Definitions = Definitions::by_kind(&[
     Row::new("struct_specifier", Thing::Struct),
     Row::new("union_specifier", Thing::Struct),
     Row::new("enum_specifier", Thing::Enum),
-    Row::new("type_definition", Thing::Type),
+    Row::new("type_definition", Thing::Type).binding(declarators, |_, _| true),
     Row::new("alias_declaration", Thing::Type),
     Row::new("namespace_definition", Thing::Module),
     Row::new("preproc_def", Thing::Define),
     Row::new("preproc_function_def", Thing::Macro),
     Row::new("field_declaration", Thing::Signature).when(declares_function),
-    Row::new("field_declaration", Thing::Field),
+    Row::new("field_declaration", Thing::Field).binding(declarators, |_, _| true),
     // Elsewhere a `declaration` is a prototype of a function defined apart, a
     // variable, or a `friend` that names a function of another scope.
     Row::new("declaration", Thing::Signature)

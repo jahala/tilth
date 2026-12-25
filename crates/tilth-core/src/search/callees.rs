@@ -731,7 +731,7 @@ fn row(
             .filter(|e| (e.start_line..=e.end_line).contains(&line));
         around.into_iter().find_map(|entry| {
             let inner = entry_at(&entry.children, name, line);
-            inner.or_else(|| (entry.name == name).then_some(entry))
+            inner.or_else(|| entry.defines(name).then_some(entry))
         })
     }
     let mut lines = lines.to_vec();

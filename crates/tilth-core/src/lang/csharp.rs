@@ -41,10 +41,28 @@ const DEFINES: Definitions = Definitions::by_kind(&[
     Row::new("namespace_declaration", Thing::Module),
     Row::new("file_scoped_namespace_declaration", Thing::Module),
     Row::new("property_declaration", Thing::Property),
-    Row::new("variable_declaration", Thing::Constant).when(is_constant),
-    Row::new("variable_declaration", Thing::Field).when(is_field),
-    Row::new("variable_declaration", Thing::Variable),
+    variable(Thing::Constant).when(is_constant),
+    variable(Thing::Field).when(is_field),
+    variable(Thing::Variable),
 ]);
+
+const fn variable(thing: Thing) -> Row {
+    Row::new("variable_declaration", thing).binding(declared, |part, _| part.kind() == "identifier")
+}
+
+/// What each declarator of a variable declares: a name, or the pattern of
+/// `var (left, right) = pair;`.
+fn declared(declaration: Node) -> Vec<Node> {
+    let mut cursor = declaration.walk();
+    declaration
+        .named_children(&mut cursor)
+        .filter(|child| child.kind() == "variable_declarator")
+        .filter_map(|declarator| {
+            let name = declarator.child_by_field_name("name");
+            name.or_else(|| declarator.named_child(0))
+        })
+        .collect()
+}
 
 /// Whether variable `node` is a `const`.
 fn is_constant(node: Node) -> bool {

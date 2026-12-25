@@ -62,7 +62,25 @@ fun nested() {}                             -                           function
 }                                           -                           function locals                 -
 
 // property_declaration
-val (left, right) = pair                    -                           -                               Property (left, right)
+val (left, right) = pair                    left 70, right 70           property left                   Property (left, right)
 
 // variable_declaration
 val ceiling = 1                             ceiling 70                  property ceiling                Property ceiling
+
+// secondary_constructor
+class Drawer(val size: Int) {               Drawer 100                  class Drawer                    Class Drawer
+constructor() : this(1) {                   -                           class Drawer                    -
+work()                                      -                           class Drawer                    -
+}                                           -                           class Drawer                    -
+}                                           -                           class Drawer                    -
+
+// companion_object
+class Shelf {                               Shelf 100                   class Shelf                     Class Shelf
+companion object {                          -                           class Shelf                     -
+val width = 1                               width 70                    property Shelf.width            -
+fun make() {}                               make 100                    function Shelf.make             -
+}                                           -                           class Shelf                     -
+}                                           -                           class Shelf                     -
+
+// multi_variable_declaration
+val (first, _, third) = pair                first 70, third 70          property first                  Property (first, _, third)

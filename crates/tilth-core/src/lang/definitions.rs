@@ -5,7 +5,7 @@
 
 use tree_sitter::Node;
 
-use crate::lang::treesitter::{extract_definition_name, in_function};
+use crate::lang::treesitter::{bound_parts, extract_definition_name, in_function, name_text};
 use crate::types::OutlineKind;
 
 /// The thing a definition is.
@@ -245,9 +245,6 @@ pub(crate) enum Difference {
     NotInOutline,
     /// The outline lists it as an entry of this kind.
     OutlinedAs(OutlineKind),
-    /// The outline lists the types in it without their members, as it does
-    /// those in a type.
-    ListsAsType,
     /// It ranks at this weight.
     Weight(u16),
     /// It nests what it holds as a module does (see
@@ -271,6 +268,26 @@ impl Difference {
 /// the node defines nothing.
 pub(crate) type NameReader = fn(Node, &[&str]) -> Option<String>;
 
+/// Gives what a declaration declares, in source order: the node of each name,
+/// and of each pattern that takes a value apart.
+pub(crate) type TargetReader = for<'t> fn(Node<'t>) -> Vec<Node<'t>>;
+
+/// Whether a target, or a part of one that is a pattern, is a name the
+/// declaration binds, given its text.
+pub(crate) type IsName = fn(Node, &str) -> bool;
+
+/// Where the nodes of a row have their names.
+#[derive(Clone, Copy)]
+enum Naming {
+    /// One, in a field most grammars keep a name in. A node without it is a
+    /// definition without a name: `enum { LEFT }`.
+    InField,
+    /// One, or none, as the row's own reader says.
+    Read(NameReader),
+    /// Any number, in the targets of a declaration.
+    Bound(TargetReader, IsName),
+}
+
 /// What the nodes of one kind define. Several rows may share a kind: a node
 /// is of the first that is for it.
 pub struct Row {
@@ -280,9 +297,7 @@ pub struct Row {
     pub(crate) thing: Thing,
     /// Which nodes of its kind it is for. `None` for all of them.
     when: Option<fn(Node) -> bool>,
-    /// `None` where the name is in a field most grammars keep one in. Such a
-    /// node is a definition without a name too: `enum { LEFT }`.
-    name: Option<NameReader>,
+    naming: Naming,
     differs: &'static [Difference],
 }
 
@@ -292,7 +307,7 @@ impl Row {
             kind,
             thing,
             when: None,
-            name: None,
+            naming: Naming::InField,
             differs: &[],
         }
     }
@@ -308,7 +323,16 @@ impl Row {
     /// The row with a name reader of its own.
     pub(crate) const fn named(self, name: NameReader) -> Self {
         Self {
-            name: Some(name),
+            naming: Naming::Read(name),
+            ..self
+        }
+    }
+
+    /// The row of a declaration that can bind several names: those in its
+    /// `targets` that `is_name` says.
+    pub(crate) const fn binding(self, targets: TargetReader, is_name: IsName) -> Self {
+        Self {
+            naming: Naming::Bound(targets, is_name),
             ..self
         }
     }
@@ -321,8 +345,28 @@ impl Row {
         self.differs.contains(&difference)
     }
 
-    fn name_of(&self, node: Node, lines: &[&str]) -> Option<String> {
-        self.name.unwrap_or(extract_definition_name)(node, lines)
+    /// The names `node` defines, in source order.
+    fn names_of(&self, node: Node, lines: &[&str]) -> Vec<Name> {
+        let read = match self.naming {
+            Naming::InField => extract_definition_name,
+            Naming::Read(read) => read,
+            Naming::Bound(targets, is_name) => {
+                let parts = targets(node).into_iter().flat_map(bound_parts);
+                let names = parts.filter_map(|part| {
+                    let text = name_text(part, lines);
+                    is_name(part, &text).then(|| Name {
+                        text,
+                        row: part.start_position().row,
+                    })
+                });
+                return names.collect();
+            }
+        };
+        let name = read(node, lines).map(|text| Name {
+            text,
+            row: name_row(node),
+        });
+        name.into_iter().collect()
     }
 
     fn outlined(&self) -> Option<OutlineKind> {
@@ -342,17 +386,69 @@ impl Row {
     }
 }
 
+/// A name a node defines.
+pub struct Name {
+    /// The name.
+    pub text: String,
+    /// The row it stands on: below the first row of its definition when
+    /// decorators or annotations open that (`@Injectable()` above `class
+    /// Service`), or other names do.
+    pub row: usize,
+}
+
+/// The row of the name of `node`, or its first row when no field holds one.
+fn name_row(node: Node) -> usize {
+    ["name", "identifier", "declarator"]
+        .iter()
+        .find_map(|field| node.child_by_field_name(field))
+        .unwrap_or(node)
+        .start_position()
+        .row
+}
+
 /// What a node defines, to the reader that asked.
 pub struct Definition<'t> {
-    /// The name it defines.
-    pub name: String,
+    first: Name,
+    /// The names it binds after the first.
+    others: Vec<Name>,
     node: Node<'t>,
     defines: &'t Definitions,
     row: &'static Row,
     reader: Reader,
 }
 
-impl Definition<'_> {
+impl<'t> Definition<'t> {
+    /// The name it defines, or the first of several.
+    #[must_use]
+    pub fn name(&self) -> &str {
+        &self.first.text
+    }
+
+    /// Each name it defines, in source order.
+    pub fn names(&self) -> impl Iterator<Item = &Name> {
+        std::iter::once(&self.first).chain(&self.others)
+    }
+
+    /// Whether `name` is one it defines.
+    #[must_use]
+    pub fn defines(&self, name: &str) -> bool {
+        self.names().any(|defined| defined.text == name)
+    }
+
+    /// The names and patterns a declaration that can bind several holds, but
+    /// for those that bind nothing. Empty for any other definition.
+    pub(crate) fn targets(&self, lines: &[&str]) -> Vec<Node<'t>> {
+        let Naming::Bound(targets, is_name) = self.row.naming else {
+            return Vec::new();
+        };
+        let mut targets = targets(self.node);
+        targets.retain(|target| {
+            let mut parts = bound_parts(*target).into_iter();
+            parts.any(|part| is_name(part, &name_text(part, lines)))
+        });
+        targets
+    }
+
     /// The thing it is.
     #[must_use]
     pub fn thing(&self) -> Thing {
@@ -382,7 +478,7 @@ impl Definition<'_> {
     /// Whether the outline lists the types in it with their members, as it
     /// does those of a file.
     pub(crate) fn lists_as_module(&self) -> bool {
-        self.row.thing == Thing::Module && !self.row.has(Difference::ListsAsType)
+        self.row.thing == Thing::Module
     }
 
     /// Whether it declares a function without a body, so a call that names
@@ -424,7 +520,7 @@ impl Definitions {
         rows.find(|row| row.when.is_none_or(|holds| holds(node)))
     }
 
-    /// What `node` defines, and under what name. A definition local to a
+    /// What `node` defines, and under what names. A definition local to a
     /// function is one too (see [`Definition::is_local`]).
     #[must_use]
     pub fn read<'t>(
@@ -446,10 +542,16 @@ impl Definitions {
         unnamed: impl Fn() -> Option<String>,
     ) -> Option<Definition<'t>> {
         let row = self.row_of(node, lines).filter(|row| reader.takes(row))?;
-        let name = row.name_of(node, lines);
-        let name = name.or_else(|| row.name.is_none().then(unnamed).flatten())?;
+        let mut names = row.names_of(node, lines).into_iter();
+        let in_field = matches!(row.naming, Naming::InField);
+        let first = names.next().or_else(|| {
+            let text = in_field.then(unnamed).flatten()?;
+            let row = node.start_position().row;
+            Some(Name { text, row })
+        })?;
         Some(Definition {
-            name,
+            first,
+            others: names.collect(),
             node,
             defines: self,
             row,
@@ -462,7 +564,8 @@ impl Definitions {
     pub(crate) fn owner(&self, node: Node, lines: &[&str]) -> Option<String> {
         self.row_of(node, lines)
             .filter(|row| row.thing.holds_members() || row.has(Difference::Owns))
-            .and_then(|row| row.name_of(node, lines))
+            .and_then(|row| row.names_of(node, lines).into_iter().next())
+            .map(|name| name.text)
     }
 
     /// Whether `node` is a type or a module, whose members are definitions of
@@ -494,6 +597,7 @@ impl Definitions {
 mod tests {
     use super::*;
     use crate::lang::table::spec;
+    use crate::parsed::parse;
     use crate::types::Lang;
 
     /// Each language that looks a node up by its kind, its grammar, and its
@@ -503,6 +607,69 @@ mod tests {
             .iter()
             .filter(|lang| **lang != Lang::Elixir)
             .filter_map(|&lang| Some((lang, spec(lang).grammar?.into(), spec(lang).defines.rows)))
+    }
+
+    /// A name set again, or set on something else, is another definition's.
+    #[test]
+    fn a_declaration_defines_each_name_it_binds() {
+        for (lang, source, kind, expected) in [
+            (
+                Lang::TypeScript,
+                "const total = 42, { left, at: [right] } = pair;\n",
+                "lexical_declaration",
+                &["total", "left", "right"][..],
+            ),
+            (Lang::Python, "MAX = 1\n", "assignment", &["MAX"]),
+            (Lang::Python, "self.x = 2\n", "assignment", &[]),
+            (
+                Lang::Python,
+                "a, (self.x, *b) = c = 3, 4\n",
+                "assignment",
+                &["a", "b", "c"],
+            ),
+            (Lang::Ruby, "LIMIT = 1\n", "assignment", &["LIMIT"]),
+            (Lang::Ruby, "local = 2\n", "assignment", &[]),
+            (
+                Lang::Php,
+                "<?php\nclass A { private $count = 1, $sum; }\n",
+                "property_declaration",
+                &["count", "sum"],
+            ),
+            (
+                Lang::Swift,
+                "let limit: Int = 1\n",
+                "property_declaration",
+                &["limit"],
+            ),
+            (
+                Lang::Java,
+                "class A { int a, b[]; }\n",
+                "field_declaration",
+                &["a", "b"],
+            ),
+            (Lang::Go, "package p\nvar _ = 1\n", "var_spec", &[]),
+            (
+                Lang::Kotlin,
+                "val (left: Int, _) = pair\n",
+                "property_declaration",
+                &["left"],
+            ),
+        ] {
+            let parsed = parse(source, lang);
+            let lines = parsed.lines();
+            let mut nodes = vec![parsed.root()];
+            let node = loop {
+                let node = nodes.pop().expect("a node of the kind");
+                if node.kind() == kind {
+                    break node;
+                }
+                nodes.extend(node.children(&mut node.walk()));
+            };
+            let read = spec(lang).defines.read(node, &lines, Reader::Search);
+            let names = read.iter().flat_map(Definition::names);
+            let names: Vec<&str> = names.map(|name| name.text.as_str()).collect();
+            assert_eq!(names, expected, "{source}");
+        }
     }
 
     fn has_kind(grammar: &tree_sitter::Language, kind: &str) -> bool {

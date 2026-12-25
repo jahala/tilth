@@ -164,47 +164,49 @@ impl Definitions<'_> {
             }
             // A struct of Elixir goes by the word that defines it: its type
             // is the module around it.
-            let is_keyword = definition.name == defines.key_of(child, &self.lines);
+            let is_keyword = definition.name() == defines.key_of(child, &self.lines);
             let is_type = thing.is_type() && !is_keyword;
             if !is_type {
-                values.insert(definition.name.clone());
+                values.extend(definition.names().map(|name| name.text.clone()));
             }
             // What a module of Elixir or Ruby holds, but a type of its own,
             // is reached through the module.
             let in_module = !outer.is_empty() && (!is_type || thing == Thing::Type);
-            let mut name = parts(&definition.name);
-            let (Some(word), false) = (name.pop(), in_module) else {
-                continue;
-            };
-            let mut around = package.map_or_else(
-                || outer.to_vec(),
-                |package| parts(&(package.around)(child, self.parsed.text())[0]),
-            );
-            around.append(&mut name);
-            let mut kind = if is_type {
-                ItemKind::Type
-            } else {
-                ItemKind::Value
-            };
-            if is_module {
-                let inside: Parts = around.iter().chain([&word]).cloned().collect();
-                let types = out.len();
-                let members = self.collect(child, &inside, out);
-                // One that holds only types is a place for names, which every
-                // file that adds to it opens again.
-                if is_program && members.is_empty() && out.len() > types {
+            for defined in definition.names() {
+                let mut name = parts(&defined.text);
+                let (Some(word), false) = (name.pop(), in_module) else {
                     continue;
+                };
+                let mut around = package.map_or_else(
+                    || outer.to_vec(),
+                    |package| parts(&(package.around)(child, self.parsed.text())[0]),
+                );
+                around.append(&mut name);
+                let mut kind = if is_type {
+                    ItemKind::Type
+                } else {
+                    ItemKind::Value
+                };
+                if is_module {
+                    let inside: Parts = around.iter().chain([&word]).cloned().collect();
+                    let types = out.len();
+                    let members = self.collect(child, &inside, out);
+                    // One that holds only types is a place for names, which every
+                    // file that adds to it opens again.
+                    if is_program && members.is_empty() && out.len() > types {
+                        continue;
+                    }
+                    if is_program {
+                        kind = ItemKind::OpenModule(members);
+                    }
                 }
-                if is_program {
-                    kind = ItemKind::OpenModule(members);
-                }
+                out.push(Item {
+                    name: defined.text.clone(),
+                    package: around,
+                    word,
+                    kind,
+                });
             }
-            out.push(Item {
-                name: definition.name,
-                package: around,
-                word,
-                kind,
-            });
         }
         values
     }

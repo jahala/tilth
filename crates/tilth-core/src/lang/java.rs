@@ -11,7 +11,7 @@ use crate::lang::spec::{
     CallForms, EntryRules, LangSpec, NameRule, OutlineWords, OwnObject, SiblingRules, StdlibRule,
     StripFamily, TestRules,
 };
-use crate::lang::treesitter::is_bodiless;
+use crate::lang::treesitter::{declarators, is_bodiless};
 
 const CALLEE_QUERY: &str = "(method_invocation name: (identifier) @callee)\n";
 
@@ -29,8 +29,8 @@ const DEFINES: Definitions = Definitions::by_kind(&[
     Row::new("annotation_type_declaration", Thing::Interface),
     Row::new("interface_declaration", Thing::Interface),
     Row::new("enum_declaration", Thing::Enum),
-    Row::new("constant_declaration", Thing::Constant),
-    Row::new("field_declaration", Thing::Field),
+    Row::new("constant_declaration", Thing::Constant).binding(declarators, |_, _| true),
+    Row::new("field_declaration", Thing::Field).binding(declarators, |_, _| true),
 ]);
 
 pub(crate) const SPEC: LangSpec = LangSpec {

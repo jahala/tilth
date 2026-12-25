@@ -32,7 +32,7 @@ static size = 1;                            size 70                     class Pu
 }                                           -                           class Purse                     -
 
 // lexical_declaration
-const LIMIT = 1, FLOOR = 0;                 FLOOR 40, LIMIT 40          variable LIMIT                  Variable LIMIT
+const LIMIT = 1, FLOOR = 0;                 FLOOR 40, LIMIT 40          variable LIMIT                  Variable LIMIT, FLOOR
 
 // variable_declaration
 var count = 1;                              count 40                    variable count                  Variable count
@@ -125,7 +125,22 @@ export default class {                      -                           -       
 }                                           -                           -                               -
 
 // lexical_declaration
-const { left, right } = pair;               -                           variable { left, right }        Variable { left, right }
+const { left, right } = pair;               left 40, right 40           variable left                   Variable { left, right }
 
 // import_statement
 import { sum } from "shop";                 -                           -                               Import import { sum } from "shop";
+
+// object_pattern
+const {                                     -                           variable drawer                 Variable { till: { drawer }, floor: ceiling = 1, ...others }
+till: { drawer },                           drawer 40                   variable drawer                 -
+floor: ceiling = 1,                         ceiling 40                  variable drawer                 -
+...others                                   others 40                   variable drawer                 -
+} = pair;                                   -                           variable drawer                 -
+
+// array_pattern
+const [head, [deep = 1]] = pair, tail = 1;  deep 40, head 40, tail 40   variable head                   Variable [head, [deep = 1]], tail
+
+// assignment_expression
+Shelf.prototype.sort = (rows) => {          sort 100                    -                               Function sort
+work();                                     -                           function sort                   -
+};                                          -                           function sort                   -

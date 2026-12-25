@@ -3,13 +3,14 @@ use std::ops::RangeInclusive;
 use std::path::Path;
 
 use crate::imports::extract_imports;
-use crate::lang::definitions::{Reader, Thing};
-use crate::lang::entries::{self, doc_comment, elide_middle, last_row, rows};
+use crate::lang::definitions::{Definition, Reader, Thing};
+use crate::lang::entries::{self, doc_comment, elide_middle};
 use crate::lang::import_rules::Import;
 use crate::lang::is_test_file;
 use crate::lang::table::spec;
 use crate::lang::treesitter::{
-    NodeTextMode, PASS_THROUGH_KINDS, is_or_body_of, is_type_reference, node_text_simple,
+    NodeTextMode, PASS_THROUGH_KINDS, is_or_body_of, is_type_reference, last_row, node_text_simple,
+    rows,
 };
 use crate::parsed::Parsed;
 use crate::test_structure::test_entries;
@@ -114,7 +115,13 @@ impl Entries {
     /// Lists `entry`, which `node` defines. Python and Ruby define a name by
     /// its first assignment: a later one sets it anew and is not listed.
     fn push(&mut self, node: tree_sitter::Node, entry: OutlineEntry) {
-        let is_first = self.names.insert(entry.name.clone());
+        let known = self.names.len();
+        if entry.binds.is_empty() {
+            self.names.insert(entry.name.clone());
+        } else {
+            self.names.extend(entry.binds.iter().cloned());
+        }
+        let is_first = self.names.len() > known;
         if is_first || node.kind() != "assignment" {
             self.listed.push(entry);
         }
@@ -177,7 +184,9 @@ fn node_to_entry(
             )
         });
     };
-    let kind = definition.outlined()?;
+    let kind = definition
+        .outlined()
+        .filter(|_| (spec.entries.is_entry)(node))?;
     let children = if definition.thing().holds_members() && depth < 1 {
         // The types in a module list their members, those in a type do not.
         let is_module = definition.lists_as_module();
@@ -191,11 +200,16 @@ fn node_to_entry(
     } else {
         ""
     };
-    let name = bound_pattern(node, lines).unwrap_or(definition.name);
-    let name = (spec.entries.name)(name, node, lines)?;
+    let name = bound(&definition, lines);
+    let name = name.unwrap_or_else(|| definition.name().to_owned());
+    let mut binds: Vec<String> = definition.names().map(|name| name.text.clone()).collect();
+    if binds == [name.as_str()] {
+        binds.clear();
+    }
     Some(OutlineEntry {
         children,
         bodiless,
+        binds,
         ..entry_of(node, kind, format!("{keyword}{name}"), lines, lang)
     })
 }
@@ -243,6 +257,7 @@ fn entry_of(
     OutlineEntry {
         kind,
         name,
+        binds: Vec::new(),
         start_line: node.start_position().row as u32 + 1,
         end_line: last_row(node) as u32 + 1,
         signature: (rules.signature)(node, kind, rules.bodies, lines),
@@ -276,30 +291,16 @@ fn unnamed(node: tree_sitter::Node, lines: &[&str]) -> String {
     format!("{UNNAMED}{keyword}")
 }
 
-/// The pattern a variable or property declaration binds in place of one
-/// name, as written on one line: `{ a, b }` in JavaScript, `(a, b)` in Swift,
-/// Scala and Kotlin.
-fn bound_pattern(node: tree_sitter::Node, lines: &[&str]) -> Option<String> {
-    let mut cursor = node.walk();
-    let bound = node
-        .child_by_field_name("pattern")
-        .or_else(|| node.child_by_field_name("name"))
-        .or_else(|| {
-            node.named_children(&mut cursor)
-                .find_map(|child| match child.kind() {
-                    "variable_declarator" => child.child_by_field_name("name"),
-                    "multi_variable_declaration" => Some(child),
-                    _ => None,
-                })
-        })?;
-    // A Swift name is a `pattern` too, around its `bound_identifier`.
-    let is_pattern = matches!(bound.kind(), "identifiers" | "multi_variable_declaration")
-        || bound.kind().ends_with("pattern")
-            && bound.child_by_field_name("bound_identifier").is_none();
-    is_pattern.then(|| {
+/// What a declaration that can bind several names binds, on one line: `a, b`,
+/// or a pattern as written, `{ a, b }`. `None` for any other definition.
+fn bound(definition: &Definition, lines: &[&str]) -> Option<String> {
+    let targets = definition.targets(lines);
+    let texts = targets
+        .iter()
         // A formatter ends a wrapped pattern's last line with a comma.
-        elide_middle(statement_on_one_line(bound, lines).replace(", }", " }"))
-    })
+        .map(|target| statement_on_one_line(*target, lines).replace(", }", " }"));
+    let texts: Vec<String> = texts.collect();
+    (!texts.is_empty()).then(|| elide_middle(texts.join(", ")))
 }
 
 /// Collect child entries from a class/struct/impl body.
@@ -384,6 +385,7 @@ fn export_clause_entries(node: tree_sitter::Node, lines: &[&str]) -> Option<Vec<
         entries.push(OutlineEntry {
             kind: OutlineKind::Export,
             name,
+            binds: Vec::new(),
             start_line,
             end_line,
             signature: Some(signature.clone()),
@@ -623,6 +625,20 @@ mod assignment_outline_tests {
                 "{lang:?}: {}",
                 entries.len()
             );
+        }
+    }
+
+    /// One of several names is set anew like a name alone, and an assignment
+    /// that sets any name for the first time is listed.
+    #[test]
+    fn a_name_set_first_beside_others_is_not_listed_again() {
+        for (lang, source) in [
+            (Lang::Python, "a, b = pair\na = 2\nb = c = 1\n"),
+            (Lang::Ruby, "A, B = pair\nA = 2\nB = C = 1\n"),
+        ] {
+            let entries = entries_of(source, lang);
+            let lines: Vec<u32> = entries.iter().map(|e| e.start_line).collect();
+            assert_eq!(lines, [1, 3], "{lang:?}");
         }
     }
 }

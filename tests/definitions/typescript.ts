@@ -180,3 +180,19 @@ const { left, right } = pair;
 
 // import_statement
 import { sum } from "shop";
+
+// object_pattern
+export const { drawer, floor: ceiling } = pair;
+
+// statement_block
+declare global {
+interface Window {
+till: number;
+}
+function ring(): void;
+}
+
+// module
+declare module "shop" {
+export function sell(): void;
+}

@@ -79,3 +79,7 @@ const _: () = ();                           _ 80                        const _ 
 
 // use_declaration
 use std::fmt;                               -                           -                               Import use std::fmt;
+
+// scoped_type_identifier
+impl shop::Audit for Ledger {               -                           -                               Module impl Ledger
+}                                           -                           -                               -

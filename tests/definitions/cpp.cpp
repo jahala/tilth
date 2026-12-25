@@ -109,3 +109,13 @@ work();
 Vault::Vault(int size) {
 work();
 }
+
+// template_type
+template <class T,
+class Char>
+struct Format<T, Char,
+Enabled<T>> {
+void print() {
+work();
+}
+};

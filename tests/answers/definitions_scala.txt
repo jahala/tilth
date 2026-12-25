@@ -34,6 +34,22 @@ def turned() =                              turned 100                  function
 1                                           -                           function Side.turned            -
 }                                           -                           enum Side                       -
 
+// val_declaration
+trait Page {                                Page 100                    trait Page                      Interface Page
+val width: Int                              -                           trait Page                      -
+val left, right: Int                        -                           trait Page                      -
+}                                           -                           trait Page                      -
+
+// var_declaration
+trait Sheet {                               Sheet 100                   trait Sheet                     Interface Sheet
+var height: Int                             -                           trait Sheet                     -
+}                                           -                           trait Sheet                     -
+
+// val_definition
+val first, Second = 1                       Second 70, first 70         property first                  ImmutableVariable first, Second
+val Some(inner) = pair                      inner 70                    property inner                  ImmutableVariable Some(inner)
+val whole @ (part: Int, None) = pair        part 70, whole 70           property whole                  ImmutableVariable whole @ (part: Int, None)
+
 // import_declaration
 import shop.Till                            -                           -                               Import import shop.Till
 
@@ -44,7 +60,7 @@ import shop.Till                            -                           -       
 val rate = 1                                rate 70                     property rate                   ImmutableVariable rate
 
 // val_definition
-val (top, bottom) = pair                    -                           -                               ImmutableVariable (top, bottom)
+val (top, bottom) = pair                    bottom 70, top 70           property top                    ImmutableVariable (top, bottom)
 
 // var_definition
 var total = 1                               total 70                    property total                  Variable total
@@ -54,7 +70,7 @@ val limit =                                 limit 70                    property
 1                                           -                           property limit                  -
 
 // val_definition
-val (left, right) = pair                    -                           property limit                  -
+val (left, right) = pair                    left 70, right 70           property left                   -
 
 // var_definition
 var count =                                 count 70                    property count                  -

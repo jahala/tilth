@@ -851,9 +851,11 @@ The biggest production-only file in the subsystem. Three layers stacked:
      class or struct, a property or constant a type declares, a C++
      member function declared in its class, a Python or Ruby name
      bound by assignment at module or class level, and a JavaScript
-     member set to a function. A Python or Ruby assignment
-     defines its name only when its target is a plain name (a Ruby
-     constant), and only at its first binding in its scope
+     member set to a function. A declaration defines each name it
+     binds: `a` and `b` of `let a = 1, b = 2`, and those a pattern takes a
+     value apart into, `const { a, at: b } = pair`. A Python or Ruby
+     assignment defines only plain names (in Ruby constants), and a
+     name only at its first binding in its scope
      (`treesitter::rebinds`). Fields and properties weigh 70, below the
      functions and types that may share their name. The walk stops
      three nesting levels down, so declarations nested deeper are
@@ -867,11 +869,10 @@ The biggest production-only file in the subsystem. Three layers stacked:
      never a definition; in Bash only `local`, `declare` and `typeset`
      make one local, and a flag with `g` in it (`-g`, `-gA`) makes it
      global. A wrapper is not a definition of its own; the declaration
-     it wraps is. A definition's line is the line of its name, and its
-     range opens with the decorators or attributes beside it
+     it wraps is. A definition's line is the line of its name, its
+     range is the whole declaration, and that opens with the decorators or attributes beside it
      (`treesitter::decorators_start`), so its name line is not also a
-     usage and an expanded result shows its decorators. Each name of
-     `const a = 1, b = 2` is a definition.
+     usage and an expanded result shows its decorators.
    - A qualified query (`B::run`, `B.run`, `crate::m::B::run`) is split
      by `scope::split_qualified` into an owner and a bare name. Its
      definitions are those of the bare name that
@@ -1584,8 +1585,8 @@ So a new language is its own file and the lines that point at it:
   folders that hold tests in this language alone, tests inside
   application files, the cases of a test file), how its
   definitions read as outline entries (`EntryRules`: nodes that only
-  group definitions, the name, the doc comment, the signature, and the
-  nodes that hold a definition's code where the grammar gives them no
+  group definitions, which definitions are entries, the doc comment, the
+  signature, and the nodes that hold a definition's code where the grammar gives them no
   `body` field, before which a signature ends), the words its outline
   prints (`OutlineWords`), and its `ImportRules`. An answer most
   languages share has a name, as `TestRules::BY_DIRECTORY`,
@@ -1645,7 +1646,12 @@ language: a function without a body is a `Thing::Signature` and ranks below
 the body that implements it, whether a Rust trait, a Java interface or an
 Elixir function head declares it. A row whose name is not where
 `extract_definition_name` looks has a name reader of its own
-(`Row::named`), which also says when a node of its kind defines nothing.
+(`Row::named`), which also says when a node of its kind defines nothing. A
+declaration that can bind several names gives its targets, the names and
+patterns it declares, and says which part of one is a name (`Row::binding`):
+Go's `_` binds nothing, and nor does Python's `self.x = 1` or the `None` in
+Scala's `val (a, None) = pair`. `treesitter::bound_parts` takes a pattern
+apart, in every language.
 Several rows may share a kind. `Row::when` says which of its nodes a row is
 for, and a node is of the first row that is for it: a Go `type_spec` is a
 struct, an interface or another type by what it holds, a Kotlin
@@ -1681,7 +1687,9 @@ In a C++ class body, `MACRO(x);` parses as a constructor's declaration
 does. A name without a type is one only when it is the class's own.
 
 The outline reads with `Definitions::read_or`: `enum { LEFT }` has no name
-to be searched by, and is an entry all the same. What else an entry says is
+to be searched by, and is an entry all the same. A declaration is one entry,
+named by its targets as written (`a, b`, `{ a, at: b }`), and `binds` holds the
+names in them, so `OutlineEntry::defines` finds it by each. What else an entry says is
 the outline's, or the language's where languages differ (`EntryRules`): a
 Go group is a list of entries, as is the statement around an assignment
 or a TypeScript `namespace`, and an Elixir `@doc` is a doc comment. Python and

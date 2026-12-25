@@ -56,9 +56,17 @@ const DEFINES: Definitions = Definitions::by_kind(&[
     Row::new("class_declaration", Thing::Class),
     Row::new("protocol_declaration", Thing::Protocol),
     Row::new("typealias_declaration", Thing::Type),
-    Row::new("property_declaration", Thing::Property),
+    Row::new("property_declaration", Thing::Property)
+        .binding(patterns, |part, _| part.kind() == "simple_identifier"),
     Row::new("protocol_property_declaration", Thing::Property),
 ]);
+
+/// The pattern each value of `let width = 1, height = 2` is bound to.
+fn patterns(property: Node) -> Vec<Node> {
+    let mut cursor = property.walk();
+    let patterns = property.children_by_field_name("name", &mut cursor);
+    patterns.filter(|name| name.kind() == "pattern").collect()
+}
 
 /// Whether `node` is declared with `keyword`. The grammar gives a class, a
 /// struct, an enum, an actor and an extension one node kind.
