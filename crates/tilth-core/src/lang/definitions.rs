@@ -593,6 +593,22 @@ impl Definitions {
         rows.find(|row| row.is_for(node, lines))
     }
 
+    /// The row of `node`, if `fits` holds for it. Most nodes are ruled out
+    /// before a condition of a row, which can climb the tree, is asked.
+    fn row_that(
+        &self,
+        node: Node,
+        lines: &[&str],
+        fits: impl Fn(&Row) -> bool,
+    ) -> Option<&'static Row> {
+        let key = self.key_of(node, lines);
+        let mut rows = self.rows.iter().filter(|row| row.kind == key);
+        if !rows.any(&fits) {
+            return None;
+        }
+        self.row_of(node, lines).filter(|row| fits(row))
+    }
+
     /// What `node` defines, and under what names. A definition local to a
     /// function is one too (see [`Definition::is_local`]).
     #[must_use]
@@ -635,8 +651,8 @@ impl Definitions {
     /// The name of `node`, when it owns the definitions in it: a type, a
     /// module, or a definition whose row says so.
     pub(crate) fn owner(&self, node: Node, lines: &[&str]) -> Option<String> {
-        self.row_of(node, lines)
-            .filter(|row| row.thing.holds_members() || row.has(Difference::Owns))
+        let owns = |row: &Row| row.thing.holds_members() || row.has(Difference::Owns);
+        self.row_that(node, lines, owns)
             .and_then(|row| row.names_of(node, lines).into_iter().next())
             .map(|name| name.text)
     }
@@ -645,16 +661,16 @@ impl Definitions {
     /// their own and sit no level deeper than it.
     #[must_use]
     pub fn is_type(&self, node: Node, lines: &[&str]) -> bool {
-        self.row_of(node, lines)
-            .is_some_and(|row| row.thing.holds_members())
+        self.row_that(node, lines, |row| row.thing.holds_members())
+            .is_some()
     }
 
     /// Whether `node` is a module, a definition with a name that does not
     /// nest its members the way a type does.
     #[must_use]
     pub fn is_module(&self, node: Node, lines: &[&str]) -> bool {
-        self.row_of(node, lines)
-            .is_some_and(|row| row.thing == Thing::Module || row.has(Difference::NestsAsModule))
+        let nests = |row: &Row| row.thing == Thing::Module || row.has(Difference::NestsAsModule);
+        self.row_that(node, lines, nests).is_some()
     }
 
     /// Whether `node` nests what it holds at the top of a file, where a

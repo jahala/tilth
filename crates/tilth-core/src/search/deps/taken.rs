@@ -24,7 +24,9 @@ use crate::lines::{LineRange, line_of, lines_of};
 use crate::manifests::Manifests;
 use crate::parsed::Parsed;
 use crate::search::bloom_walk::read_with_bloom_check;
-use crate::search::scope::{definition_owner, is_word_char, object_set};
+use crate::search::scope::{
+    definition_owner, is_word_char, object_set, owner_it_names, owner_name,
+};
 use crate::source::MAX_FILE_SIZE;
 use crate::types::FileType;
 
@@ -549,6 +551,18 @@ impl Place {
     }
 }
 
+/// What is around a node.
+#[derive(Clone, Default)]
+struct Around {
+    /// The nearest type or module, as [`owner_name`] has it.
+    owner: Option<Rc<str>>,
+    /// The nearest module.
+    module: Option<Rc<str>>,
+    in_type: bool,
+    /// Whether the nearest type has a base.
+    in_derived: bool,
+}
+
 impl Defined {
     /// The names `files` define, but for what their functions hold.
     fn of<'p>(files: impl IntoIterator<Item = &'p Parsed>) -> Self {
@@ -561,26 +575,25 @@ impl Defined {
                 imports,
                 ..
             } = spec(lang);
-            // Each node to look in, the module around it, whether it is in a
-            // type, and whether that type has a base.
-            let mut nodes: Vec<(Node, Option<Rc<str>>, bool, bool)> =
-                vec![(parsed.root(), None, false, false)];
-            while let Some((node, module, in_type, in_derived)) = nodes.pop() {
+            let mut nodes = vec![(parsed.root(), Around::default())];
+            while let Some((node, around)) = nodes.pop() {
                 let mut cursor = node.walk();
                 for child in node.named_children(&mut cursor) {
-                    let (mut module, mut in_type) = (module.clone(), in_type);
-                    let mut in_derived = in_derived;
+                    let mut within = around.clone();
                     match defines.read(child, &lines, Reader::Search) {
                         Some(definition) if definition.thing() == Thing::Module => {
                             defined.modules.extend(parts(definition.name()));
-                            module = Some(definition.name().into());
+                            within.module = Some(definition.name().into());
                         }
                         definition => {
                             if let Some(definition) = definition {
-                                let owner = definition_owner(child, &lines, lang);
-                                let is_member = in_type
+                                // As `definition_owner` has it, which climbs.
+                                let owner = owner_it_names(child, &lines)
+                                    .map(Rc::from)
+                                    .or_else(|| around.owner.clone());
+                                let is_member = around.in_type
                                     || definition.thing() == Thing::Field
-                                    || owner.as_deref() != module.as_deref();
+                                    || owner != around.module;
                                 let last = owner.and_then(|name| parts(&name).pop());
                                 let thing = definition.thing();
                                 let is_outlined = definition.outlined().is_some();
@@ -602,7 +615,7 @@ impl Defined {
                                     is_outlined,
                                     held,
                                     extends,
-                                    has_base: in_derived,
+                                    has_base: around.in_derived,
                                 };
                                 for name in definition.names() {
                                     let places = defined.names.entry(name.text.clone());
@@ -611,9 +624,9 @@ impl Defined {
                             }
                             // One without a name, as C's can be, has fields.
                             let is_type = defines.is_type(child, &lines);
-                            in_type |= is_type;
+                            within.in_type |= is_type;
                             if is_type {
-                                in_derived = match call_forms.bases {
+                                within.in_derived = match call_forms.bases {
                                     Bases::Typed(kinds) => {
                                         kinds.iter().any(|kind| has_child(child, kind))
                                     }
@@ -623,7 +636,10 @@ impl Defined {
                         }
                     }
                     if !FUNCTION_KINDS.contains(&child.kind()) {
-                        nodes.push((child, module, in_type, in_derived));
+                        if let Some(owner) = owner_name(child, &lines, lang) {
+                            within.owner = Some(owner.into());
+                        }
+                        nodes.push((child, within));
                     }
                 }
             }
@@ -686,13 +702,13 @@ fn words<'t>(parsed: &'t Parsed, names: &Names) -> HashMap<&'t str, Vec<Word<'t>
     let text = parsed.text();
     let mut found = Vec::new();
     let mut variables = HashSet::new();
-    let mut nodes = vec![(parsed.root(), None)];
-    while let Some((node, function)) = nodes.pop() {
+    let mut nodes = vec![(parsed.root(), None, None)];
+    while let Some((node, parent, function)) = nodes.pop() {
         let is_function = FUNCTION_KINDS.contains(&node.kind());
         let function = function.or_else(|| is_function.then(|| node.id()));
         let mut cursor = node.walk();
         let children = node.named_children(&mut cursor);
-        nodes.extend(children.map(|child| (child, function)));
+        nodes.extend(children.map(|child| (child, Some(node), function)));
         let line = line_of(node);
         let import = imports.partition_point(|import| import.first() <= line);
         let in_import = import > 0 && imports[import - 1].holds(line);
@@ -700,10 +716,7 @@ fn words<'t>(parsed: &'t Parsed, names: &Names) -> HashMap<&'t str, Vec<Word<'t>
             continue;
         }
         let name = &text[node.byte_range()];
-        if node
-            .parent()
-            .is_some_and(|parent| is_under(parent, "declarator", node))
-        {
+        if parent.is_some_and(|parent| is_under(parent, "declarator", node)) {
             variables.insert((name, function));
         } else if let Some(path) = path_from(node, text) {
             found.push((name, function, Word { node, path }));

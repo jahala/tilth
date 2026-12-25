@@ -115,18 +115,21 @@ pub(super) fn definition<'t>(
 /// qualified name such as `B::run` or `Context.reset` names.
 #[must_use]
 pub fn definition_owner(node: tree_sitter::Node, lines: &[&str], lang: Lang) -> Option<String> {
-    let named = receiver_type(node, lines)
+    owner_it_names(node, lines).or_else(|| {
+        std::iter::successors(node.parent(), tree_sitter::Node::parent)
+            .find_map(|around| owner_name(around, lines, lang))
+    })
+}
+
+/// The owner that definition `node` names itself, wherever it stands.
+pub(super) fn owner_it_names(node: tree_sitter::Node, lines: &[&str]) -> Option<String> {
+    receiver_type(node, lines)
         .or_else(|| declarator_scope(node, lines))
-        .or_else(|| set_on(node, lines));
-    if named.is_some() {
-        return named;
-    }
-    std::iter::successors(node.parent(), tree_sitter::Node::parent)
-        .find_map(|around| owner_name(around, lines, lang))
+        .or_else(|| set_on(node, lines))
 }
 
 /// The name `node` gives as the owner of the definitions in it.
-fn owner_name(node: tree_sitter::Node, lines: &[&str], lang: Lang) -> Option<String> {
+pub(super) fn owner_name(node: tree_sitter::Node, lines: &[&str], lang: Lang) -> Option<String> {
     // The table names an `impl` by its type as written: `Store<T>`.
     if node.kind() == "impl_item" {
         node.child_by_field_name("type")
