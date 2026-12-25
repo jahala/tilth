@@ -1,3 +1,5 @@
+//! What changed between two sides, as symbols and lines, and a log of it.
+
 mod answer;
 pub(crate) mod change;
 mod conflicts;

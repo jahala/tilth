@@ -1,3 +1,5 @@
+//! The text of a unified diff, read into files, hunks and lines.
+
 use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 use std::str::Lines;

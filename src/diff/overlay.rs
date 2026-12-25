@@ -1,3 +1,6 @@
+//! One changed file: its symbols matched across both sides, and each patch
+//! line given to the symbol that holds it.
+
 use std::collections::BTreeMap;
 use std::path::Path;
 

@@ -25,7 +25,7 @@ pub(crate) enum Warning {
         names: Vec<String>,
         under: PathBuf,
     },
-    /// Untracked files past [`untracked::CAP`], neither read nor shown.
+    /// Untracked files past [`super::untracked::CAP`], neither read nor shown.
     UntrackedLeftOut(usize),
 }
 

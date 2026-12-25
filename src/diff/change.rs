@@ -45,7 +45,7 @@ impl<T: Copy> Versions<T> {
 #[derive(Debug)]
 pub(crate) struct SymbolChange {
     pub name: String,
-    /// As [`OutlineEntry::binds`].
+    /// As [`tilth_core::OutlineEntry::binds`].
     pub binds: Vec<String>,
     /// The enclosing types and modules, joined by `::`. Empty at top level.
     pub parent: String,

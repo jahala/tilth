@@ -1,3 +1,5 @@
+//! Prints an [`Answer`] as text. It reads nothing.
+
 use std::collections::HashSet;
 use std::fmt::Write;
 use std::path::Path;
