@@ -195,8 +195,6 @@ mod tests {
         LineRange::new(1, count).unwrap()
     }
 
-    // ── Existing tests — all pass `None` for the new `query` parameter ──────
-
     #[test]
     fn short_function_returns_none() {
         let content = (1..=50)
@@ -329,8 +327,6 @@ mod tests {
             "79-line gap should not trigger truncation"
         );
     }
-
-    // ── QTRUNC tests — query-aware boost ────────────────────────────────────
 
     /// Core differential test: a plain assignment line carrying a unique token
     /// (`needle_marker`) would normally be dropped (score 1, outcompeted by

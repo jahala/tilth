@@ -420,8 +420,6 @@ mod tests {
             .collect()
     }
 
-    // ── walker unit tests ──
-
     #[test]
     fn walker_none_returns_all_file_types() {
         let scope = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");

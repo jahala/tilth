@@ -406,8 +406,6 @@ mod tests {
     use super::*;
     use crate::lang::table::spec;
 
-    // ── StdlibRule::matches — locks each variant's historical `is_stdlib` rule ──
-
     #[test]
     fn stdlib_none_never_matches() {
         let rule = StdlibRule::None;

@@ -140,8 +140,7 @@ mod tests {
         }
     }
 
-    // ── Pinned per-language data the dispatch sites read ──
-
+    /// The data the shared code reads of a language.
     #[test]
     fn pinned_spec_fields() {
         assert_eq!(spec(Lang::Rust).display, "Rust");

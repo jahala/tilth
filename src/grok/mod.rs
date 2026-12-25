@@ -2691,8 +2691,6 @@ fn h() {}
         assert!(result.siblings.found >= 8);
     }
 
-    // ── GROK-DEDUP tests ───────────────────────────────────────────
-
     /// A function with a body of twenty statements.
     fn long_body_fixture(name: &str) -> String {
         let mut s = format!("pub fn {name}() {{\n");
@@ -2872,8 +2870,6 @@ fn h() {}
         }
     }
 
-    // ── GROK-GROUP tests ───────────────────────────────────────────
-
     #[test]
     fn format_groups_callers_by_file() {
         // The fixture from existing tests already produces 1 caller in 1 file.
@@ -2960,8 +2956,6 @@ pub fn target_fn() {
             "file header should appear once, not duplicated"
         );
     }
-
-    // ── THINWRAP tests ──────────────────────────────────────────────────
 
     #[test]
     fn read_delegate_content_caps_cross_file_reads() {

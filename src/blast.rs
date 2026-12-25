@@ -1,16 +1,19 @@
+//! The blast radius of an edit: the calls, in other files, of the definitions
+//! whose signature it changed or that it removed, and the text that tells them.
+
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::{self, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+
+use rayon::prelude::*;
 use tilth_core::program::callers::{Lead, Sought, find_callers};
 use tilth_core::program::scope::Holder;
 use tilth_core::program::{canonical, scope};
 use tilth_core::{
-    BloomFilterCache, Caller, FileType, Lang, OutlineKind, Parsed, Walk, WalkConfig,
+    BloomFilterCache, Caller, CallerMatch, FileType, Lang, OutlineKind, Parsed, Walk, WalkConfig,
     detect_file_type_with_content,
 };
-
-use rayon::prelude::*;
 
 use crate::diff::change::{ChangeType, Edit};
 use crate::diff::matching::match_symbols;
@@ -139,70 +142,23 @@ impl BlastQuery {
                 });
             }
         };
-        let symbol_names: HashSet<String> = self.touched.iter().map(|t| t.name.clone()).collect();
-        let canonical = &self.file;
-
-        // Calls from the edited file itself are not part of its blast radius.
-        // The walk counts every call site toward a symbol's limit, so each
-        // limit is raised by the file's own calls of that symbol: the walk
-        // then retires it after `BLAST_STOP_AFTER` sites in other files,
-        // wherever in the walk the edited file comes.
-        let mut limits: HashMap<String, usize> = symbol_names
-            .iter()
-            .map(|name| (name.clone(), BLAST_STOP_AFTER))
-            .collect();
-        let here = |name: &String| (name.clone(), HashSet::from([canonical.clone()]));
-        let own = Sought {
-            names: &symbol_names,
+        let names: HashSet<String> = self.names().into_iter().collect();
+        let here = |name: &String| (name.clone(), HashSet::from([self.file.clone()]));
+        let sought = Sought {
+            names: &names,
             known: &HashSet::new(),
             owners_of: &HashSet::new(),
             limits: None,
-            defined_in: &symbol_names.iter().map(here).collect(),
-            before: Some((canonical, &self.before)),
+            defined_in: &names.iter().map(here).collect(),
+            before: Some((&self.file, &self.before)),
         };
-        let calls_itself = |sites: Vec<(String, Lead, _)>, _| sites;
-        let (in_file, _) =
-            find_callers(own, Walk::new(canonical, walk), bloom, calls_itself).ok()?;
-        for (symbol, lead, _) in in_file.per_file.into_iter().flatten() {
-            // The walk counts no other.
-            if lead != Lead::Open {
-                continue;
-            }
-            if let Some(limit) = limits.get_mut(&symbol) {
-                *limit += 1;
-            }
-        }
+        let limits = self.limits(sought, bloom, walk)?;
         let sought = Sought {
             limits: Some(&limits),
-            ..own
+            ..sought
         };
-        let (walked, leads) = find_callers(sought, Walk::new(scope, walk), bloom, |sites, _| {
-            let mut by_lead: BTreeMap<String, HashMap<Lead, FileCallers>> = BTreeMap::new();
-            for (symbol, lead, m) in sites {
-                if m.path == *canonical {
-                    continue;
-                }
-                let of_symbol = by_lead.entry(symbol.clone()).or_default();
-                let file = of_symbol.entry(lead).or_default();
-                if m.is_of_a_test(scope) {
-                    file.test_path.get_or_insert_with(|| m.path.clone());
-                    file.tests += 1;
-                    continue;
-                }
-                let by_name = self
-                    .holders
-                    .get(&symbol)
-                    .is_some_and(|h| h.matched_by_name(m.named_owner()));
-                let entry = file.by_symbol.entry(symbol).or_default();
-                entry.total += 1;
-                entry.matched_by_name |= by_name;
-                if entry.first.len() < PROD_CALLERS_LISTED {
-                    entry.first.push((m.path, m.line, m.caller));
-                }
-            }
-            by_lead
-        })
-        .ok()?;
+        let by_lead = |sites, _| self.by_lead(sites, scope);
+        let (walked, leads) = find_callers(sought, Walk::new(scope, walk), bloom, by_lead).ok()?;
         let mut elsewhere: HashMap<String, usize> = HashMap::new();
         let files = walked.per_file.into_iter().map(|by_lead| {
             let mut file = FileCallers::default();
@@ -220,8 +176,8 @@ impl BlastQuery {
         let files: Vec<FileCallers> = files.collect();
         // The edited file was left out on purpose, not for its size.
         let mut skipped = Skipped::by_calls(walked.skipped_large, walked.unread_sides);
-        skipped.too_large.retain(|path| path != canonical);
-        skipped.unread_sides.retain(|side| side.path != *canonical);
+        skipped.too_large.retain(|path| *path != self.file);
+        skipped.unread_sides.retain(|side| side.path != self.file);
 
         if files.iter().all(|f| f.count() == 0) && elsewhere.is_empty() && skipped.is_empty() {
             return None;
@@ -235,6 +191,56 @@ impl BlastQuery {
             skipped,
             scope: scope.clone(),
         }))
+    }
+
+    /// How many call sites of each of the names `sought` the walk counts
+    /// before it stops looking for one: `BLAST_STOP_AFTER` in other files. It
+    /// counts those of the edited file too, wherever in the walk that file
+    /// comes, so each limit is raised by them. `None` when the file cannot be
+    /// walked.
+    fn limits(
+        &self,
+        sought: Sought<'_>,
+        bloom: &BloomFilterCache,
+        walk: WalkConfig,
+    ) -> Option<HashMap<String, usize>> {
+        let every = |sites: Vec<(String, Lead, CallerMatch)>, _| sites;
+        let (own, _) = find_callers(sought, Walk::new(&self.file, walk), bloom, every).ok()?;
+        let names = sought.names.iter();
+        let mut limits: HashMap<_, _> =
+            names.map(|name| (name.clone(), BLAST_STOP_AFTER)).collect();
+        for (symbol, lead, _) in own.per_file.into_iter().flatten() {
+            // The walk counts no other.
+            if lead == Lead::Open
+                && let Some(limit) = limits.get_mut(&symbol)
+            {
+                *limit += 1;
+            }
+        }
+        Some(limits)
+    }
+
+    /// The call `sites` of one file under `scope`, by the name each calls and
+    /// where the file's imports lead it: none of the edited file's.
+    fn by_lead(
+        &self,
+        sites: Vec<(String, Lead, CallerMatch)>,
+        scope: &Path,
+    ) -> BTreeMap<String, HashMap<Lead, FileCallers>> {
+        let mut by_lead: BTreeMap<String, HashMap<Lead, FileCallers>> = BTreeMap::new();
+        for (symbol, lead, site) in sites {
+            if site.path == self.file {
+                continue;
+            }
+            let holder = self.holders.get(&symbol);
+            let by_name = holder.is_some_and(|h| h.matched_by_name(site.named_owner()));
+            let of_symbol = by_lead.entry(symbol.clone()).or_default();
+            of_symbol
+                .entry(lead)
+                .or_default()
+                .add(symbol, site, by_name, scope);
+        }
+        by_lead
     }
 }
 
@@ -346,6 +352,22 @@ impl FileCallers {
                 .values()
                 .map(|calls| calls.total)
                 .sum::<usize>()
+    }
+
+    /// Counts one more call of `symbol` in the file, which `by_name` says ties
+    /// to the definition by its name alone.
+    fn add(&mut self, symbol: String, site: CallerMatch, by_name: bool, scope: &Path) {
+        if site.is_of_a_test(scope) {
+            self.tests += 1;
+            self.test_path.get_or_insert(site.path);
+            return;
+        }
+        let calls = self.by_symbol.entry(symbol).or_default();
+        calls.total += 1;
+        calls.matched_by_name |= by_name;
+        if calls.first.len() < PROD_CALLERS_LISTED {
+            calls.first.push((site.path, site.line, site.caller));
+        }
     }
 
     /// Takes in other calls of the same file.
