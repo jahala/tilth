@@ -21,6 +21,7 @@ use self::edit::{Edit, FileEdits};
 use self::parse_check::ParseReport;
 use self::place::{Boundary, Crossed, Named};
 use crate::blast::Blast;
+use crate::scope::ScopeError;
 use crate::timeout::TimeLimit;
 
 /// One `tilth_write` call.
@@ -36,6 +37,9 @@ pub(crate) struct Call {
     /// The server's root, when the call named no `root`: a relative path
     /// that lands in another worktree than it is warned about.
     pub(crate) server_root: Option<PathBuf>,
+    /// The folder the callers of a file outside any package are searched in,
+    /// or why there is none.
+    pub(crate) callers_in: Result<PathBuf, ScopeError>,
     /// Show the lines each write removed and added.
     pub(crate) diff: bool,
 }

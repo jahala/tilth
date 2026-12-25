@@ -5,10 +5,9 @@ use std::fmt::Write;
 use std::path::Path;
 
 use crate::fit::counted;
-use crate::format::{names_phrase, noun, rel, skipped_files_note, span};
-use crate::types::{Skip, estimate_tokens};
+use crate::format::{elsewhere_note, lower_bound, noun, rel, span, unread_calls_notes};
+use crate::types::estimate_tokens;
 use tilth_core::LineRange;
-use tilth_core::program::shown;
 
 use super::answer::{Answer, CommitSummary, Function, Nothing};
 use super::change::{
@@ -31,7 +30,11 @@ pub(crate) fn print(answer: &Answer, budget: Option<u64>) -> String {
             expanded,
         } => format_overview(files, warnings, label, expanded, budget),
         Answer::File { file, warnings } => format_file_detail(file, warnings, budget),
-        Answer::Function { file, function } => format_function_detail(file, function, budget),
+        Answer::Function {
+            file,
+            function,
+            on_disk,
+        } => format_function_detail(file, function, *on_disk, budget),
         Answer::Log {
             range,
             commits,
@@ -288,13 +291,15 @@ fn format_file_detail(overlay: &FileOverlay, warnings: &[Warning], budget: Optio
 }
 
 /// Format detailed view of the one function of a file's diff that `function`
-/// found, or why it found none.
+/// found, or why it found none. A cut one names the lines to read instead
+/// where they are `on_disk`.
 fn format_function_detail(
     overlay: &FileOverlay,
     function: &Function,
+    on_disk: bool,
     budget: Option<u64>,
 ) -> String {
-    let path = shown::path(&overlay.path);
+    let path = shown_path(&overlay.path);
     let mut sections = Vec::new();
     let (head, how) = match function {
         Function::NotFound(fn_name) => {
@@ -321,9 +326,15 @@ fn format_function_detail(
                 holds: Item::Line,
                 parts: vec![Part::plain(change_lines(change))],
             });
+            let is_there = on_disk && change.is_in_new_file();
+            let how = if is_there {
+                format!("Read {span} of {path} with tilth_read, or pass a larger budget.")
+            } else {
+                "Pass a larger budget.".to_string()
+            };
             (
                 format!("# Diff: {path} — {marker} {name} ({span})\n  {name} ({label})\n"),
-                format!("Read {span} of {path} with tilth_read, or pass a larger budget."),
+                how,
             )
         }
         Function::Ambiguous {
@@ -403,7 +414,10 @@ fn format_log(summaries: &[CommitSummary], scope: &str, now: i64, budget: Option
         .iter()
         .map(|summary| {
             let short_hash = &summary.hash[..summary.hash.len().min(7)];
-            let age = format_age(now - summary.timestamp);
+            let age = summary.timestamp.map_or_else(
+                || "date unknown".to_string(),
+                |committed| format_age(now - committed),
+            );
             Section {
                 heading: format!(
                     "\n## {short_hash} — \"{}\" ({age}, @{})\n",
@@ -501,12 +515,12 @@ fn row_note(change: &SymbolChange) -> Option<String> {
         let n = span?.count();
         Some(format!("{n} {}", noun(n, "line", "lines")))
     };
-    let length = match (&change.change, edited_part(change)) {
+    let length = match (&change.change, change.change.edit()) {
         (ChangeType::Added, _) => Some(format!("new, {}", lines(change.spans.after())?)),
         (ChangeType::Deleted, _) => Some(format!("deleted, {}", lines(change.spans.before())?)),
-        (_, Some(part @ ("body" | "text"))) => {
+        (_, Some(Edit::Body)) => {
             let old = change.spans.before()?.count();
-            Some(format!("{part}, {old}→{}", lines(change.spans.after())?))
+            Some(format!("body, {old}→{}", lines(change.spans.after())?))
         }
         _ => None,
     };
@@ -519,14 +533,17 @@ fn row_note(change: &SymbolChange) -> Option<String> {
 /// What happened to a symbol, as its view says it: `body changed`, or `moved
 /// from src/a.rs, signature changed`.
 fn change_label(change: &SymbolChange) -> String {
-    let edit = edited_part(change).map(|part| format!("{part} changed"));
+    let edit = change.change.edit().map(|edit| match edit {
+        Edit::Signature => "signature changed",
+        Edit::Body => "body changed",
+    });
     let what = match &change.change {
         ChangeType::Added => "added",
         ChangeType::Deleted => "deleted",
         ChangeType::Unchanged => "unchanged",
         ChangeType::Renamed { .. } => "renamed",
         ChangeType::Moved { .. } => "moved",
-        ChangeType::Edited(_) => return edit.unwrap_or_default(),
+        ChangeType::Edited(_) => return edit.unwrap_or_default().to_owned(),
     };
     let mut label = what.to_owned();
     label.extend(other_end(&change.change).map(|end| format!(" {end}")));
@@ -544,21 +561,9 @@ fn other_end(change: &ChangeType) -> Option<String> {
         ChangeType::Renamed {
             old_name,
             old_parent,
+            ..
         } => Some(format!("from {}", qualified(old_parent, old_name))),
         _ => None,
-    }
-}
-
-/// The part of a symbol that changed. A rename changes the signature, so a
-/// renamed symbol whose text is not the same but for the name says only
-/// that.
-fn edited_part(change: &SymbolChange) -> Option<&'static str> {
-    match (&change.change, change.match_confidence) {
-        (ChangeType::Renamed { .. }, MatchConfidence::Fuzzy) => Some("text"),
-        (other, _) => other.edit().map(|edit| match edit {
-            Edit::Signature => "signature",
-            Edit::Body => "body",
-        }),
     }
 }
 
@@ -628,8 +633,7 @@ fn gap_words(gap: &Gap) -> String {
 fn warnings_section(warnings: &[Warning]) -> Option<Section> {
     let lines: Vec<String> = warnings
         .iter()
-        .filter_map(warning_line)
-        .map(|w| format!("⚠ {w}"))
+        .map(|warning| format!("⚠ {}", warning_line(warning)))
         .collect();
     (!lines.is_empty()).then(|| Section {
         heading: "\n".to_string(),
@@ -639,9 +643,9 @@ fn warnings_section(warnings: &[Warning]) -> Option<Section> {
     })
 }
 
-/// One warning's line; none for a skip note with no file to name.
-fn warning_line(warning: &Warning) -> Option<String> {
-    Some(match warning {
+/// One warning's line.
+fn warning_line(warning: &Warning) -> String {
+    match warning {
         Warning::SignatureInMany { name, count } => {
             format!("warning: `{name}` signature changed in {count} locations — check callers")
         }
@@ -649,25 +653,31 @@ fn warning_line(warning: &Warning) -> Option<String> {
             name,
             callers,
             at_least,
+            elsewhere,
         } => format!(
-            "blast: `{name}` signature changed — {}{callers} {} may need updating",
-            if *at_least { "at least " } else { "" },
-            noun(*callers, "caller", "callers")
+            "blast: `{name}` signature changed — {} {} may need updating{}",
+            lower_bound(*callers, *at_least),
+            noun(*callers, "caller", "callers"),
+            elsewhere_note(*elsewhere, [name.as_str()])
+                .map_or_else(String::new, |note| format!(". {note}"))
         ),
         Warning::BlastSkipped {
-            files,
+            skipped,
             names,
             under,
         } => {
-            let held = names_phrase(names.iter().map(String::as_str));
-            let note = skipped_files_note(Skip::TooLarge, files, &held, under)?;
-            format!("blast: {note}")
+            let notes = unread_calls_notes(skipped, names.iter().map(String::as_str), under);
+            format!("blast: {}", notes.collect::<Vec<_>>().join(". "))
         }
+        Warning::BlastNotCounted(wide) => format!(
+            "blast: callers not counted: the scope's repository is {wide}, which is searched \
+             only when a call starts from it"
+        ),
         Warning::UntrackedLeftOut(n) => format!(
             "{n} more untracked {} not shown; narrow with scope",
             noun(*n, "file", "files")
         ),
-    })
+    }
 }
 
 /// Format a duration in seconds as a human-readable age string.
@@ -765,6 +775,7 @@ mod tests {
                 ChangeType::Renamed {
                     old_name: "old_fn".to_string(),
                     old_parent: String::new(),
+                    edit: None,
                 },
             ),
             make_change(
@@ -896,7 +907,8 @@ mod tests {
 
     /// The function view of the symbol `name` names in `overlay`.
     fn function_detail(overlay: &FileOverlay, name: &str, budget: Option<u64>) -> String {
-        format_function_detail(overlay, &crate::diff::function(overlay, name), budget)
+        let function = crate::diff::function(overlay, name);
+        format_function_detail(overlay, &function, true, budget)
     }
 
     fn line(kind: DiffLineKind, line: u32, content: &str) -> ViewLine {
@@ -1022,6 +1034,55 @@ mod tests {
         );
     }
 
+    /// The lines of a symbol that is gone from the file, or of a file that is
+    /// not the one on disk, are read nowhere under their numbers.
+    #[test]
+    fn a_cut_function_names_lines_to_read_only_where_they_are() {
+        let lines = Versions::Both(LineRange::one(4), LineRange::one(9));
+        let moved = |other: OtherEnd| ChangeType::Moved { other, edit: None };
+        let there = PathBuf::from("src/there.rs");
+        for (change, spans, on_disk, reads) in [
+            (ChangeType::Edited(Edit::Body), lines, true, true),
+            (ChangeType::Edited(Edit::Body), lines, false, false),
+            (moved(OtherEnd::From(there.clone())), lines, true, true),
+            (moved(OtherEnd::To(there)), lines, true, false),
+            (
+                ChangeType::Deleted,
+                Versions::Old(LineRange::one(4)),
+                true,
+                false,
+            ),
+        ] {
+            let mut change = make_change("big", change);
+            change.spans = spans;
+            change.lines = (1..=200)
+                .map(|i| line(DiffLineKind::Context, i, "let value = compute(i);"))
+                .collect();
+            let label = format!("{:?}, on disk: {on_disk}", change.change);
+            let overlay = make_overlay("src/lib.rs", vec![change]);
+            let out = format_function_detail(&overlay, &Function::Found(0), on_disk, Some(200));
+            assert_eq!(
+                out.contains("Read L9-9 of src/lib.rs"),
+                reads,
+                "{label}: {out}"
+            );
+            assert_eq!(out.contains("with tilth_read"), reads, "{label}: {out}");
+        }
+    }
+
+    #[test]
+    fn every_view_of_a_file_heads_its_answer_with_the_same_path() {
+        let change = make_change("run", ChangeType::Edited(Edit::Body));
+        let overlay = make_overlay("./new/a.rs", vec![change]);
+        for view in [
+            format_file_detail(&overlay, &[], None),
+            function_detail(&overlay, "run", None),
+            function_detail(&overlay, "gone", None),
+        ] {
+            assert!(view.starts_with("# Diff: new/a.rs "), "{view}");
+        }
+    }
+
     // Function detail — "not found" message
     #[test]
     fn test_function_detail_not_found() {
@@ -1062,7 +1123,7 @@ mod tests {
         let overlay = make_overlay("src/lib.rs", vec![make_change("foo", ChangeType::Added)]);
         let summary = CommitSummary {
             hash: "abc1234def".to_string(),
-            timestamp: 0,
+            timestamp: Some(0),
             message: "add foo".to_string(),
             author: "alice".to_string(),
             overlays: vec![overlay],
@@ -1145,6 +1206,7 @@ mod tests {
                 name,
                 callers: 2,
                 at_least: false,
+                elsewhere: 0,
             })
             .collect()
     }
@@ -1230,7 +1292,12 @@ mod tests {
             (Item::Conflict, words('k', 0..1)),
             (Item::Line, words('l', lines)),
         ];
-        (Answer::Function { file, function }, holds)
+        let answer = Answer::Function {
+            file,
+            function,
+            on_disk: true,
+        };
+        (answer, holds)
     }
 
     /// Five commits of no, one and several files.
@@ -1241,7 +1308,7 @@ mod tests {
             .zip(words('c', 100_000..100_005))
             .map(|(files, hash)| CommitSummary {
                 hash,
-                timestamp: 0,
+                timestamp: Some(0),
                 message: "m".to_string(),
                 author: "a".to_string(),
                 overlays: paths

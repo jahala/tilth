@@ -12,6 +12,7 @@ use crate::lang::spec::{
     StripFamily, TestRules,
 };
 use crate::lang::treesitter::{declarators, is_bodiless};
+use crate::types::Lang;
 
 const CALLEE_QUERY: &str = "(method_invocation name: (identifier) @callee)\n";
 
@@ -64,7 +65,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     line_comment: "//",
     strip_family: Some(StripFamily::JavaKotlinCSharp),
     callee_filter: None,
-    is_callee_keyword: |_| false,
+    calls_into: &[Lang::Kotlin, Lang::Scala],
     call_forms: CallForms {
         members_bare: true,
         bases: &["superclass", "super_interfaces"],
@@ -85,16 +86,19 @@ const IMPORTS: ImportRules = ImportRules {
     source_in: source_by_shape,
     resolver: None,
     module_name: module_by_stem,
+    around: None,
     package: Some(Package {
         around: |node, src| one_package(node, "package_declaration", src),
         members: Members::Jvm,
         root: None,
         continues: |_, _| false,
+        is_before_globs: true,
     }),
     names_type: Some(names_type),
     program_wide: None,
     reexports: None,
     private_names: None,
+    prototypes: None,
 };
 
 /// A type has a kind of its own where only a type can stand. Before a member,

@@ -1,7 +1,7 @@
 //! Enclosing-scope annotator: given a `(file, line)`, return the nearest
 //! enclosing definition, qualified with its containing type or module.
 //! Used by the search formatter to annotate usages with their containing
-//! function/class/module, and internally by `callers::find_enclosing_function`
+//! function/class/module, and internally by `callers::call_sites_at`
 //! when reporting the calling-function context of a call site.
 
 use std::fmt;
@@ -289,9 +289,16 @@ pub(super) fn call_head(callee: tree_sitter::Node, content: &str) -> Option<Stri
 /// starts with what the call is written through and a separator. Where it
 /// starts at the separator (Swift's `navigation_suffix`), the node above
 /// it holds the rest. A Rust macro's token tree holds every token before
-/// the call, so there [`token_receiver`] reads them.
+/// the call, so there [`token_receiver`] reads them. A name with its type
+/// arguments (`Run<int>`) is one of its own in C# and C++.
 pub(super) fn receiver<'a>(callee: tree_sitter::Node, content: &'a str) -> Option<&'a str> {
     let mut holder = callee.parent()?;
+    if matches!(
+        holder.kind(),
+        "generic_name" | "template_method" | "template_function"
+    ) {
+        holder = holder.parent()?;
+    }
     loop {
         let before = content
             .get(holder.start_byte()..callee.start_byte())?
@@ -307,10 +314,30 @@ pub(super) fn receiver<'a>(callee: tree_sitter::Node, content: &'a str) -> Optio
             .find_map(|sep| before.strip_suffix(sep))?
             .trim_end();
         if !rest.is_empty() {
-            return Some(rest);
+            return Some(own_object(rest).unwrap_or(rest));
         }
         holder = holder.parent()?;
     }
+}
+
+/// The object the code is in, `this` or `self`, where `receiver` is that in
+/// parentheses, as itself or as another type: `((IFile)this)`, `(self as Shape)`.
+fn own_object(receiver: &str) -> Option<&str> {
+    let inner = receiver.strip_prefix('(')?.strip_suffix(')')?.trim();
+    let is_own = |word: &&str| SELF_QUALIFIERS.contains(word);
+    let first = inner.split(|c| !is_word_char(c)).next().filter(is_own);
+    let is_as = |after: &str| {
+        let mut words = after.split(|c: char| !is_word_char(c));
+        after.is_empty() || after.starts_with(':') || words.next() == Some("as")
+    };
+    let first = first.filter(|own| is_as(inner[own.len()..].trim_start()));
+    let last = inner.rsplit(|c| !is_word_char(c)).next().filter(is_own);
+    let is_cast = |before: &str| {
+        let of_type = before.strip_prefix('(').and_then(|b| b.strip_suffix(')'));
+        of_type.is_some_and(|of_type| !of_type.contains([')', ',']))
+    };
+    let last = last.filter(|own| is_cast(inner[..inner.len() - own.len()].trim_end()));
+    first.or(last)
 }
 
 /// What a call among a macro's `tokens`, the text before it in its token

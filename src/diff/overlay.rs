@@ -1,39 +1,45 @@
 //! One changed file: its symbols matched across both sides, and each patch
 //! line given to the symbol that holds it.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::path::Path;
 
 use rayon::prelude::*;
-use tilth_core::{FileType, OutlineKind, detect_file_type_with_content};
+use tilth_core::program::lang::outline_language;
+use tilth_core::{FileType, detect_file_type_with_content};
 
 use super::change::{FileOverlay, LineCounts, SymbolChange};
 use super::error::Unread;
 use super::gaps::{self, Region, ViewLine};
-use super::matching::match_with_texts;
+use super::matching::{is_import_or_export, match_with_texts};
 use super::parse::{DiffLineKind, FileDiff, FileStatus, Hunk, parse_unified_diff};
-use super::sides::{Side, Sides, file_under, read_side};
+use super::sides::{Side, Sides, Texts, file_under};
 use super::symbols::{DiffSymbol, build_diff_symbols};
+
+/// How many files of a patch are in memory at once.
+const READ_AT_ONCE: usize = 256;
 
 /// One overlay per file of a patch, before moves are matched across files.
 pub(super) fn patch_overlays(raw: &str, sides: &Sides, repo: &Path) -> Vec<Unlinked> {
-    let file_diffs = parse_unified_diff(raw);
-    // Each FileDiff is independent and `compute_overlay` builds its own
-    // tree-sitter parsers, so no shared mutable state crosses workers.
-    file_diffs
-        .par_iter()
-        .map(|fd| compute_overlay(fd, sides, repo))
-        .collect()
+    let mut overlays = Vec::new();
+    for files in parse_unified_diff(raw).chunks(READ_AT_ONCE) {
+        let texts = Texts::of(files, sides, repo);
+        // Each file is independent and `compute_overlay` builds its own
+        // tree-sitter parsers, so no shared mutable state crosses workers.
+        overlays.par_extend(files.par_iter().map(|file| compute_overlay(file, &texts)));
+    }
+    overlays
 }
 
 /// Build a structural overlay for a single file diff.
 ///
-/// Reads the old and new content from `sides`, outlines both versions,
+/// Reads the old and new content from `texts`, outlines both versions,
 /// matches their symbols, and gives every patch line to the innermost
 /// symbol that holds it (see `attribute_lines`). Lines no symbol takes, and
 /// all lines of a file with no outline, stay visible in `other_lines`.
-/// `repo` anchors git commands and working-tree reads.
-pub(super) fn compute_overlay(file_diff: &FileDiff, sides: &Sides, repo: &Path) -> Unlinked {
+pub(super) fn compute_overlay(file_diff: &FileDiff, texts: &Texts) -> Unlinked {
+    let sides = texts.sides;
     let heading_side = if file_diff.status == FileStatus::Deleted {
         &sides.old
     } else {
@@ -63,18 +69,19 @@ pub(super) fn compute_overlay(file_diff: &FileDiff, sides: &Sides, repo: &Path) 
         read_error: None,
     };
 
-    // Binary or generated files: counts only, the formatter summarizes them.
-    if file_diff.is_binary || file_diff.is_generated {
+    if !file_diff.is_read() {
         return overlay.into();
     }
 
-    let (mut matched, new) = match file_contents(file_diff, sides, repo) {
+    let (mut matched, new) = match texts.both(file_diff) {
         // When either side cannot be read, matching would report every
         // symbol as added or deleted. Skip it and keep the reason; the lines
         // still show.
         Err(e) => {
-            overlay.read_error = Some(e);
-            (Vec::new(), String::new())
+            // A text file shows all it has from the patch alone.
+            let is_whole = matches!(e, Unread::InPatchAlone) && !has_symbols(&file_diff.path);
+            overlay.read_error = (!is_whole).then_some(e);
+            (Vec::new(), Cow::default())
         }
         Ok((old, new)) => {
             let old_path = file_diff.old_path.as_deref().unwrap_or(&file_diff.path);
@@ -98,8 +105,10 @@ pub(super) fn compute_overlay(file_diff: &FileDiff, sides: &Sides, repo: &Path) 
     }
 }
 
-fn is_import_or_export(kind: OutlineKind) -> bool {
-    matches!(kind, OutlineKind::Import | OutlineKind::Export)
+/// Whether the file at `path` is code whose symbols a diff lists, by its name.
+fn has_symbols(path: &Path) -> bool {
+    let file_type = detect_file_type_with_content(path, "");
+    matches!(file_type, FileType::Code(lang) if outline_language(lang).is_some())
 }
 
 /// One file's overlay before moves are matched across files, which takes the
@@ -226,32 +235,12 @@ fn innermost_owner(changes: &[SymbolChange], kind: DiffLineKind, line: u32) -> O
         .map(|(_, i)| i)
 }
 
-/// The old and new content of a file. An added file has no old side and a
-/// deleted file no new side; both read as empty without asking git.
-fn file_contents(
-    file_diff: &FileDiff,
-    sides: &Sides,
-    repo: &Path,
-) -> Result<(String, String), Unread> {
-    let old = if file_diff.status == FileStatus::Added {
-        String::new()
-    } else {
-        let old_path = file_diff.old_path.as_deref().unwrap_or(&file_diff.path);
-        read_side(&sides.old, old_path, repo)?
-    };
-    let new = if file_diff.status == FileStatus::Deleted {
-        String::new()
-    } else {
-        read_side(&sides.new, &file_diff.path, repo)?
-    };
-    Ok((old, new))
-}
-
 #[cfg(test)]
 mod tests {
     use std::fs;
     use std::path::PathBuf;
 
+    use tilth_core::OutlineKind;
     use tilth_core::program::shown;
 
     use super::*;
@@ -266,13 +255,15 @@ mod tests {
 
     #[test]
     fn invalid_utf8_does_not_hide_changed_symbols() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = Path::new("coffee.rs");
-        std::fs::write(dir.path().join(path), b"// caf\xe9\nfn coffee() {}\n").unwrap();
-        let content = read_side(&Side::WorkingTree, path, dir.path()).unwrap();
-        assert!(content.contains("caf�"));
-        let changes = symbol_changes(path, path, "", &content);
-        assert!(changes.iter().any(|(change, _)| change.name == "coffee"));
+        let dir = repo_with(&[("coffee.rs", "")]);
+        let write = |text: &[u8]| fs::write(dir.path().join("coffee.rs"), text).unwrap();
+        write(b"// caf\xe9\nfn coffee() {}\n");
+        let on_disk = diff_at(dir.path(), Source::Uncommitted, None).unwrap();
+        commit_all(dir.path(), "coffee");
+        let in_git = diff_at(dir.path(), last_commit(), None).unwrap();
+        for out in [on_disk, in_git] {
+            assert!(out.contains("[+]      coffee"), "{out}");
+        }
     }
 
     #[test]
@@ -314,7 +305,7 @@ mod tests {
             is_generated: false,
             is_binary: false,
         };
-        let overlay = compute_overlay(&file_diff, &sides, dir.path()).overlay;
+        let overlay = compute_overlay(&file_diff, &Texts::new(&sides, dir.path())).overlay;
         assert!(overlay.symbol_changes.is_empty(), "{overlay:?}");
         assert!(
             matches!(&overlay.read_error, Some(Unread::Io { path, .. }) if *path == missing),

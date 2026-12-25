@@ -127,7 +127,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     line_comment: "//",
     strip_family: Some(StripFamily::JavaKotlinCSharp),
     callee_filter: None,
-    is_callee_keyword: |_| false,
+    calls_into: &[],
     call_forms: CallForms {
         members_bare: true,
         extended_type: Some(extended_type),
@@ -149,16 +149,19 @@ const IMPORTS: ImportRules = ImportRules {
     source_in: source_by_shape,
     resolver: None,
     module_name: module_by_stem,
+    around: None,
     package: Some(Package {
         around: namespaces,
         members: Members::Namespace,
         root: Some("global::"),
         continues: is_partial,
+        is_before_globs: true,
     }),
     names_type: Some(names_type),
     program_wide: Some("global"),
     reexports: None,
     private_names: None,
+    prototypes: None,
 };
 
 /// The namespaces around `node`, each of which gives it its names:

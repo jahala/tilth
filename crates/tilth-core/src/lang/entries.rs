@@ -10,18 +10,6 @@ use crate::lang::treesitter::{
 use crate::lines::{line_of, lines_of};
 use crate::types::OutlineKind;
 
-/// The signature of the entry of `kind` that `node` is. Only functions and
-/// properties have one.
-pub(crate) fn signature_of(
-    node: Node,
-    kind: OutlineKind,
-    bodies: &[&str],
-    lines: &[&str],
-) -> Option<String> {
-    matches!(kind, OutlineKind::Function | OutlineKind::Property)
-        .then(|| header(node, header_end(node, kind, bodies), lines))
-}
-
 /// The text of definition `node` up to `end`, on one line and without its
 /// comments. It starts at the definition, or at the `export`, the
 /// `template <...>` or the attribute before it on the same line.
@@ -66,11 +54,20 @@ fn header_start(node: Node, lines: &[&str]) -> Point {
 }
 
 /// Where the header of `node`, an entry of kind `entry`, ends: after the last
-/// part before its body, or after its last part when it has none. The body is
+/// part before its body, or after its last part when it has none. Only
+/// functions and properties have one. The body is
 /// its `body` field or a node of one of the kinds `bodies` of its language.
 /// An assignment has the body of the function it sets. A property's value is
 /// in its header as far as [`first_line_end`] reads.
-pub(crate) fn header_end(mut node: Node, entry: OutlineKind, bodies: &[&str]) -> Point {
+pub(crate) fn header_end(
+    mut node: Node,
+    entry: OutlineKind,
+    bodies: &[&str],
+    _: &[&str],
+) -> Option<Point> {
+    if !matches!(entry, OutlineKind::Function | OutlineKind::Property) {
+        return None;
+    }
     while node.kind() == "assignment_expression" {
         let Some(value) = node.child_by_field_name("right") else {
             break;
@@ -101,7 +98,7 @@ pub(crate) fn header_end(mut node: Node, entry: OutlineKind, bodies: &[&str]) ->
         after_equals = kind == "=";
         more = cursor.goto_next_sibling();
     }
-    end
+    Some(end)
 }
 
 /// Whether a token of `kind` only introduces what follows a header (the `=`

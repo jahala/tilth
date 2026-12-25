@@ -2,7 +2,7 @@
 //! caller search, read from the disk for the hits a search found, which
 //! `fit` cuts to a budget and `print` writes without reading anything.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -12,7 +12,7 @@ use tilth_core::program::siblings::ResolvedSibling;
 use tilth_core::{Caller, LineRange};
 
 use super::Door;
-use crate::types::{Capped, FacetKind, FileMatches, Hit, SearchResult};
+use crate::types::{Capped, FacetKind, FileMatches, Hit, SearchResult, Skipped};
 
 /// The answer to one name, text or pattern.
 pub(super) struct Part<'a> {
@@ -289,10 +289,9 @@ pub(super) enum CallerPart<'a> {
 /// Where the name of a target with no call site appears.
 #[derive(Clone)]
 pub(super) enum Uncalled {
-    /// In these code files too, which the walk skipped for size, so they
-    /// may call it.
-    Unsearched(Vec<PathBuf>),
-    /// In scope, but in no code file the walk skipped.
+    /// In code that the walk did not read too, so it may be called there.
+    Unsearched(Skipped),
+    /// In scope, but in no code the walk did not read.
     Seen,
     /// Nowhere in scope.
     Absent,
@@ -315,8 +314,8 @@ pub(super) struct CallSites<'a> {
     /// Where every call site is; `None` when `sites` holds them all.
     pub locations: Option<Locations>,
     pub impact: Option<Impact>,
-    /// The code files the walk skipped for size that hold the name.
-    pub skipped: Vec<PathBuf>,
+    /// The code that holds the name and that the walk did not read.
+    pub skipped: Skipped,
     /// What the fit left out; `None` when the whole part fits.
     pub left_out: Option<LeftOut>,
 }
@@ -366,9 +365,11 @@ pub(super) struct Impact {
     pub unattributed: Vec<Unattributed>,
     /// The callers and their callers, each counted once.
     pub affected: usize,
-    /// The walk skipped a file that holds a caller's name, so `affected` is
-    /// a lower bound.
-    pub at_least: bool,
+    /// The callers' names, which the walk looked for.
+    pub names: BTreeSet<String>,
+    /// The code that holds one of `names` and that the walk did not read. When
+    /// there is any, every count here is a lower bound.
+    pub skipped: Skipped,
     /// Whether a method call was traced by the method's name alone.
     pub method_calls_by_name: bool,
     /// How many more calls of each name the imports of their files lead to

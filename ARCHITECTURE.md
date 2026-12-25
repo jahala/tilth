@@ -123,10 +123,14 @@ crates/tilth-core/src/
 │   │                    can mean
 │   ├── callee_query.rs  Per-language tree-sitter call-expression queries,
 │   │                    shared by callers and callees
-│   ├── deps/            mod.rs: analyze_deps → DepsResult; names.rs: what
+│   ├── deps/            mod.rs: analyze_deps → DepsResult; importers.rs:
+│   │                    the files that import the target, itself or
+│   │                    through what others pass on; names.rs: what
 │   │                    the names in a file mean of the target; taken.rs:
 │   │                    what a file takes from what it imports, asked by
-│   │                    callees too
+│   │                    callees too; bound.rs: whether a file gives a name
+│   │                    a meaning of its own, asked by leads too;
+│   │                    definers.rs: how many other files define a name
 │   ├── leads.rs         find_callers: call sites of N symbols, each with
 │   │                    where the imports of its file lead it
 │   ├── bloom_walk.rs    Shared walker preamble (size gating, bloom
@@ -150,9 +154,9 @@ crates/tilth-core/src/
 │   │                    import rules have a file of their own
 │   ├── spec.rs          LangSpec, what a language is to tilth, and the
 │   │                    types of its fields
-│   ├── entries.rs       signature_of and doc_comment: what most languages'
-│   │                    outline entries say of a node; header_end, where a
-│   │                    definition's header stops and its code starts
+│   ├── entries.rs       header, header_end and doc_comment: what most
+│   │                    languages' outline entries say of a node, and where
+│   │                    its header stops and its code starts
 │   ├── test_calls.rs    called_tests: the describe/it/test calls most
 │   │                    languages' test files are made of
 │   ├── definitions.rs   Definitions, the table in which a language says what
@@ -869,7 +873,9 @@ bounds it to its `depth` and runs it in parallel through
 `ParallelWalk::collect` builds a visitor per thread, gives it each file,
 and returns what the visitors found, each with its file, in path order. So
 no caller shares a lock between threads to gather the files' results, or
-can forget to sort them. A visitor that breaks ends the walk. What a
+can forget to sort them. A visitor that breaks ends the walk, wherever the
+threads are by then. A walk whose answer must not depend on that takes its
+files from `rounds`, in path order, and reads each round with `read_each`. What a
 caller walk adds up across files (the top N sites of each lead, the
 openings of a name) is still merged under a lock as they arrive: a call
 site holds its file's text, and only the kept ones may stay in memory.
@@ -1124,9 +1130,12 @@ machinery:
   target of the query, and grok, the write's blast radius and the 2nd hop
   with their own set. The walk runs to the end
   unless the caller passes `limits`, a number of call sites per target;
-  only the two blast paths do (see Blast). A target that reaches its limit is retired: the walk stops
-  looking for it, goes on for the others, and ends once every target is
-  retired. It hands each file's call
+  only the two blast paths do (see Blast). A target that reaches its limit
+  is retired: the walk stops looking for it, goes on for the others, and
+  ends once every target is retired. Such a walk reads the files in path
+  order, `walk::ROUND` at a time, and retires a target only between two
+  rounds, so what it counted by then is the same on any number of threads.
+  It hands each file's call
   sites, in line order, to a function the caller passes, and returns
   that function's results in path order. Each caller counts there and
   keeps what it shows, merged into a running top N under a total
@@ -1135,7 +1144,10 @@ machinery:
   tree (each `CallerMatch` holds its
   file's text). A capped answer lists where every site is. Code files
   over `MAX_FILE_SIZE` are not parsed; the walk lists the ones whose
-  text names a target, and callers, grok and deps name them in a note. Each caller is annotated with its enclosing scope via
+  text names a target, and callers, grok and deps name them in a note. Of a
+  merge conflict that the grammar cannot read as it stands, one side is
+  parsed; a side that was left out and calls a target is an `UnreadSide`,
+  named in the same places (`format::unread_calls_notes`). Each caller is annotated with its enclosing scope via
   `scope::walk_to_enclosing_definition` so the user sees
   `[caller: foo]` instead of just a line number. A site's `Caller` is
   `Caller::Definition` with the `SymbolPath` of the nearest enclosing
@@ -1163,7 +1175,10 @@ machinery:
   or through its module, so `c.New()` leaves a `New` of package `m`
   open and `m.New()` does not. grok judges its callers and its tests
   apart, and notes each section. The 2nd hop looks for the bare names of
-  these labels. It leaves out a caller that is a variable, which nothing
+  these labels, and counts a call only where it can mean one of those
+  callers (`Sought::known`): in a language that calls into theirs
+  (`LangSpec::calls_into`), and, for a type, written with no value before
+  it, as `x.data()` calls a member and never the type `data`. It leaves out a caller that is a variable, which nothing
   calls (`CallerMatch::caller_is_callable`): the call in
   `app = make_app()` runs once, there. A variable whose function holds the
   call is followed, as in `const send = () => target()`. A call names a
@@ -1180,9 +1195,9 @@ machinery:
   direct callers" (indirect dispatch, dead code, framework
   registration). Each target's part names only the skipped files that hold
   its own name. A target with no call site and such a file gets that note
-  and the text search that reads the file, and none of those causes. The
-  second hop's total says `at least` when its walk skipped a file that
-  holds a caller's name.
+  and the text search that reads the file, and none of those causes. When
+  the second hop's walk did not read all that holds a caller's name, a note
+  says so and each of its counts reads `at least`.
 - **Leads** (`leads.rs`, `tilth-core`). A call is found by the name it
   calls, and `errors.New()` is no call of the project's `New` when the file
   imports the `errors` of Go's own library. One rule leaves such a call out
@@ -1199,14 +1214,17 @@ machinery:
   JavaScript's `node:` modules can say so; in any other language each call
   stays.
   - A name the file binds again, as a variable, a parameter or a receiver
-    does, or that an import of every name can give, leaves the call open.
+    does (`Names` in `deps/bound.rs`), or that an import of every name can
+    give, leaves the call open.
     So does a member of an imported value, which can be of any type.
   - Code of the project can give another project's type or module the name:
     a trait's function (`PathBuf::from_engine()`), or a member that is set
     (`flag.Usage = Usage`). `Openings` collects these on the same walk, so
     whether a lead rules a call out is asked when it ends
-    (`Leads::lead_away`). A name the walk stopped looking for, one the
-    project does not define, or a file too large to read keeps the calls.
+    (`Leads::lead_away`). A name the project does not define, or a file too
+    large to read, keeps the calls. A walk that stopped looking for a name
+    cannot tell where such a lead goes (`Leads::is_unknown`), so its lower
+    bound counts the open calls alone.
   - What is left out is counted in one line (`format::elsewhere_note`).
 - **Callees** (`callees.rs`) — resolve outgoing calls inside a
   definition body. Drives the `-- calls --` footer under each
@@ -1241,21 +1259,35 @@ machinery:
 - **Deps** (`search/deps/` in `tilth-core`, `src/deps/` in the binary) — `analyze_deps` (`tilth-core`)
   is what `tilth_deps` runs. Returns a `DepsResult` with `Uses` (local
   + external) and every dependent in `Used by`. A dependent calls one
-  of the file's names (at most `MAX_EXPORTED_SYMBOLS`, chosen by what
+  of the file's names, uses one of its types, or imports the file. The
+  names of a C or C++ header include those of the functions it only
+  declares (`ImportRules::prototypes`), and an include of it ties their
+  calls. A file that imports the target is searched for all its names, and
+  any other for at most `MAX_EXPORTED_SYMBOLS`, chosen by what
   other files import by name, then names with a body before those an
-  interface only declares, then by length; the rest are named in the
-  result; where uses of types are read, the types come before all),
-  uses one of its types, or imports the file: a walk resolves the imports of
+  interface or a header only declares, then by length; the rest are named
+  in the result. Where uses of types are read, the types come before all.
+  To find the importers (`deps/importers.rs`), a walk resolves the imports of
   every file whose text names the file's module, or the file up to its
-  first dot (`./types.js` is `types.d.ts`), then follows the
-  files that re-export it (`index.ts`, `__init__.py`, `export … from`,
-  `export * from`, and in CommonJS `exports.x = require(…)`,
+  first dot (`./types.js` is `types.d.ts`), then follows what those files
+  pass on of it to their importers, at any depth. `PassesOn` holds those
+  names, each under the name the file gives it. A statement passes on what
+  its `Passes` says: Rust's `pub use`, `export … from`, `export * from`,
+  and in CommonJS `exports.x = require(…)`,
   `module.exports = { x: require(…).x }`,
   `module.exports = { ...require(…) }` and
-  `Object.assign(module.exports, require(…))`, at any depth) to their
-  importers that name one of its names. A file whose exports are the
+  `Object.assign(module.exports, require(…))`. A file also passes on what
+  it imports by one statement and exports by a later one
+  (`ReExports::exported`: `export { a as b }`, `export default a`,
+  `module.exports = { a }`). A Python module passes on every name it
+  imports, and a Rust file with modules below it does to those
+  (`ReExports::passes_imports`). A file whose exports are the
   module (`module.exports = require(…)`, or TypeScript's
-  `export = require(…)`) passes on every importer, as the module does.
+  `export = require(…)`) passes on every importer, as the module does. A
+  file that imports a whole module is a dependent only where it writes a
+  passed name after the module's (`shop.till`) or takes the module apart
+  by it. `FileImports` holds what one file imports, read once for an
+  analysis.
   An importer that reaches a name through properties of what it took
   (`n.inner.alpha()`) stays a dependent by name. Python absolute
   imports resolve where Python 3 looks: the importer's directories that
@@ -1286,7 +1318,10 @@ machinery:
   the name of a library of the Cargo workspace (each member's `[lib]`
   name, else its package name with `-` as `_`; a package no workspace
   claims is its own) resolves into that library's module tree, and to
-  its root file for a name that is no module. A Go import resolves when
+  its root file for a name that is no module. A path that starts at
+  `crate`, `self` or `super` and goes on with an item names the file of the
+  module it starts at, and one that starts at a module the file declares
+  goes into that module. A Go import resolves when
   it names a package of the module the nearest `go.mod` declares: every
   `.go` file of the package's directory but the tests. Where a reader
   sees what a file uses, a Go import is one `Unit::Package`, the
@@ -1316,7 +1351,9 @@ machinery:
   its own definition or type parameter, then the import that binds its
   first part, then the name written out from the root, then the packages
   around it (`Package::around`, the nearest first), then a wildcard
-  import. The result is a tie to the target, another thing, which drops
+  import. A wildcard import counts only if no nearer package of the file
+  has a type of the name, which is known when the walk ends (`Nearer`,
+  `Found::settled`). The result is a tie to the target, another thing, which drops
   the call or the use, or nothing said, which leaves a call by name. A use
   is a `Call` of the type's name, once for each scope, and only where no
   call of it is found. The same meanings tie the calls written through a
@@ -1337,13 +1374,20 @@ machinery:
   of the source itself is found all the same). `deps::print` (binary)
   does the human output: each "Used by" section lists the dependents
   an import or the package confirms first, then those found by a name
-  alone. Each `Call` of a dependent has its own `Link`: `Imports` when
+  alone, by how many other files define it (`Dependent::other_definers`,
+  of a file's names the one that the fewest define), fewest first. The
+  walk for callers counts them (`deps/definers.rs`): it parses every file
+  that spells a name searched for, and so every file that defines one. The
+  names to search for are chosen before that walk, so their choice cannot
+  ask for the counts. Each `Call` of a dependent has its own `Link`: `Imports` when
   an import of the target, or of a file that re-exports it, binds the
   first name the call is written with (`CallerMatch::head`: `json` in
   `json.API.Marshal()`, the called name in a bare call), or binds every
   name of the target and the call is bare or written through one of the
-  target's top-level names; `SamePackage` in the target's package; else
-  `ByName`. A path from `crate`, `self` or `super` to the target ties
+  target's top-level names, and the file gives that first name no other
+  meaning there (`Names::is_own` in `deps/bound.rs`); `SamePackage` in the
+  target's package; else `ByName`. A Go call written through another
+  package (`os.Open()`) is of no name of the target, and no row. A path from `crate`, `self` or `super` to the target ties
   the call without an import. A Rust module binds its name for a path
   through it (`foo::run()`), never for a bare call, which reaches a
   function, nor for `foo.run()`, where `foo` is a value. A
@@ -1360,7 +1404,9 @@ machinery:
   (`imports it`, `same package`, `by name`) where it differs from the
   row above, and a file whose imports tie none of its calls keeps a bare
   `imports it` line. It lists the first 15 of the first kind and 5 of
-  the second, and says how many of each no row shows. Of one dependent it
+  the second, and says how many of each no row shows, and of those by name
+  how many use one no other file defines, or else how many other files
+  define theirs. Of one dependent it
   lists the first 10 rows, and one more for each kind of tie among the
   rest sums them up, so no name and no tie goes unsaid; of the names used
   from one local import it lists 25. `--full` (`full` on `tilth_deps`)
@@ -1398,8 +1444,9 @@ machinery:
   A symbol whose production callers include one its holder's syntax
   leaves open (see callers above) gets the same `By name:` line
   as caller search and grok, and the calls its imports lead elsewhere
-  (see Leads) are counted in the same line. `tilth_diff --blast` counts
-  every call of the name.
+  (see Leads) are counted in the same line. `tilth_diff --blast` counts by
+  the same rules, but for tests and calls in the changed files, which it
+  counts with the others.
 
 ### List (`src/list/`)
 
@@ -1412,7 +1459,8 @@ budget). `Ask::Files` is the CLI's glob query: one pattern, and
 which no MCP tool offers: the tree of every file up to four levels down,
 where a code file's line also gives the names its outline lists, members
 after their holder, with imports and the bindings of a `require` left
-out. A line shows 80 characters of names and counts the rest. A map has
+out, and says where a side of a merge conflict holds more. A line shows 80
+characters of names and counts the rest. A map has
 no default budget. One parallel walk serves all three: it bounds
 itself by `depth`, matches each file's name and its path from the scope
 against the patterns, and returns the matches in path order with every
@@ -1450,6 +1498,14 @@ heading print under any budget. A heading, a "... and 3 more" line and a
 body's elision count everything they do not show. The last line counts
 what the budget left out, which a larger `budget` shows, apart from what
 the caps did, which `full` raises.
+
+A row of the tests section is a test, with the line of its first call and
+how many calls it makes (`×3`), so the cap counts tests. The siblings a cap
+keeps are those nearest the target, functions first, in the order of the
+file. The header names the target as a caller's label does, with the type
+that holds it (`Shape.area`). Where nothing calls the target, a symbol search
+counts the other lines that use its name, and the callers section says so: a
+function handed on as a value has no call to list.
 
 ## Read subsystem (`src/read/`)
 
@@ -1729,7 +1785,10 @@ So a new language is its own file and the lines that point at it:
   says where the files that share one are; `names_type` says whether an
   identifier stands where a type's name can, for a language that names
   another file's types without a path to it; `program_wide` is the word
-  before an import that holds for every file; `reexports` says how a
+  before an import that holds for every file; `around` says how an import
+  names the module the file is in (`super::`, `from . import`);
+  `prototypes` reads the functions a header declares for another file to
+  define; `reexports` says how a
   file passes on names it takes; `private_names` are those no other
   build package can name. A part the language lacks is `None`, and
   `ImportRules::NONE` is a language whose imports tilth does not read.
@@ -2079,10 +2138,10 @@ again after deleting the repository it came from, and another fails if
 `format.rs` names a read. The pipeline:
 
 1. **Pick the source** (`Ask::new`, the one place both doors' arguments
-   become an `Ask`) — a patch wins over a log, a log over a file pair, a
-   file pair over `source`. A log keeps no search, blast or expand: both
-   doors ignore them (#585). `Source` names the changes: `Uncommitted`
-   (default), `Staged`, `Rev` (any rev or rev range), `Files(a, b)`
+   become an `Ask`) — a patch, a log or a file pair, of which a call
+   names one at most, or else `source`. A log keeps no search, blast or
+   expand: both doors ignore them (#585). `Source` names the changes:
+   `Uncommitted` (default), `Staged`, `Rev` (any rev or rev range), `Files(a, b)`
    (file-to-file) or `Patch(path)` (read a `.patch` file). For a git
    source, every git command and working-tree read then runs at the
    repository top (`git rev-parse --show-toplevel`), because git prints
@@ -2108,13 +2167,18 @@ again after deleting the repository it came from, and another fails if
    at a `diff --git` line, or, in a patch from `diff -u`, at a
    `--- `/`+++ ` pair that a hunk follows. A patch file with text but no
    file is an error, never "No changes."
-5. **`overlay::compute_overlay`** reads both sides of each `FileDiff`,
-   outlines them (`symbols`) and matches their symbols (`matching`: by
+5. **`overlay::compute_overlay`** takes both sides of each `FileDiff`
+   (`sides::Texts`, which asks one git for all that git holds of up to 256
+   files, as starting a git takes longer than reading a file), outlines them (`symbols`) and matches their symbols (`matching`: by
    identity, then by the same text, then by a similar one). Members are
-   qualified by their type (`A::run`), so same-named methods stay apart.
-   A function's signature is its whole header from the syntax tree, which
-   ends where the outline's does (`outline::header_end`). It is compared by
-   tokens, so a re-wrapped header is not a signature change and a change on
+   qualified by their type (`A::run`), so same-named methods stay apart,
+   and one whose type was renamed counts as renamed. A rename by a similar text
+   says whether the signature changed beside the name, or the body alone.
+   The outline's walk gives each symbol with its node, its name's place
+   and the end of its header (`outline::Declared`), so nothing is looked up
+   again by line or by text. The signature of a function, however its
+   grammar declares it, or of a property is its whole header, compared by
+   tokens: a re-wrapped header is not a signature change and a change on
    its third line is one. Each changed line goes to the
    innermost changed symbol that holds it, and each context line to the
    innermost symbol of any kind, so an unchanged symbol keeps its own
@@ -2129,7 +2193,8 @@ again after deleting the repository it came from, and another fails if
    Each side reads the file by the path the patch names on that side; in
    a file pair that path starts at the side's own root. When a side
    cannot be read, the file keeps its lines and has no symbols, and the
-   formatters say why (`read_error`).
+   formatters say why (`read_error`). A patch has no side to read,
+   which is said only of a file that could have symbols.
 6. **Untracked files** (`untracked::untracked`) — a diff whose new side is
    the working tree, uncommitted or from a revision, adds each file git
    neither tracks nor ignores
@@ -2162,13 +2227,15 @@ again after deleting the repository it came from, and another fails if
    files (`Warning::SignatureInMany`), where a symbol that moved counts in
    the file it moved to; untracked files past the cap are
    `Warning::UntrackedLeftOut`.
-10. **Search filter** (`keep_search_matches`) — narrows to symbols/files
-    matching a substring, if `--search` was passed.
+10. **Search filter** (`keep_search_matches`) — narrows to the symbols
+    whose name or lines hold a substring, and to the files whose path does,
+    each whole, if `--search` was passed.
 11. **Blast radius** (`warnings::compute_blast`) — for each symbol whose signature
-    changed, moved or not, count its callers, gated on `--blast`
-    (`Warning::Blast`, and `Warning::BlastSkipped` for files too large to
-    search).
-12. **Conflict detection** — only on `Source::Uncommitted`,
+    changed, moved, renamed or neither, count its callers, gated on `--blast`
+    (`Warning::Blast`, and `Warning::BlastSkipped` for what was not read).
+    `Warning::BlastNotCounted` says that the scope's repository is the home
+    folder, which is not searched.
+12. **Conflict detection** — where the new side is the working tree,
     `conflicts::detect_conflicts` reads each tracked file the answer keeps
     for merge conflicts (`tilth_core::program::conflict::find`), into its
     `FileOverlay.conflicts`. The base text of a `diff3` conflict is on
@@ -2210,7 +2277,9 @@ position; the same diff prints the same bytes every run.
 HEAD~5..HEAD`) — runs `git log`, then diffs each commit against its first
 parent (a root commit against the empty tree) and emits a structural
 change list per commit into `Answer::Log`, whose `now` (seconds since
-the epoch, from the request's clock) each commit's age counts to.
+the epoch, from the request's clock) each commit's age counts to. A scope
+that no commit of the range touched is judged as one that a diff does not
+show (`ScopeSpec::without_a_hit`).
 
 ### Write (`src/write/`)
 
@@ -2285,8 +2354,10 @@ file's errors before and after, so errors already there stay silent.
 `blast::blast_query` for each file it wrote from the text before
 and after, then walks them all with `blast_within` and puts each `Blast`
 in its file's outcome. It searches the file's package, or, for a file
-outside any package, the call's write boundary (its `scope`, else its
-`root`, else the server's root). Only that walk is bounded by the call's
+outside any package, the folder `Call::callers_in` holds: the call's
+`scope`, else its `root`, else the server's root. A server's root that is
+the file system's or the home folder is not searched, nor is a package
+there (`scope::package_of`), and the section says so. Only that walk is bounded by the call's
 time limit; a walk that runs out of time is left behind, and the section
 says the callers were not checked. The check runs on every successful
 edit in MCP; the `diff: true` argument controls whether the per-edit
@@ -2462,13 +2533,18 @@ A handful of small files cut across every subsystem.
   overview. `Git::new(dir, command)` builds a command: options are
   `&'static str`, so only text tilth wrote can be one, and a caller's
   revision or path goes after `--end-of-options` or `--` (#277). Every
-  command pins `core.quotePath` and `diff.suppressBlankEmpty` and reads
-  no stdin. `deadline` stops a command still running at a given
+  command pins the settings that would change what it prints (`PINNED`:
+  the context, algorithm, renames, order and submodules of a diff, the
+  encoding of a log), so the reader's config never changes an answer.
+  `git::texts` reads many files of a revision or the index with one git, the
+  one command that reads stdin. `deadline` stops a command still running at a given
   instant, and reads its output while it runs, so output larger than a
   pipe cannot hold git up (#356). A failure
-  is a `GitError` (`Io`, `NotARepository`, `Failed`, `TimedOut`) whose
-  text is git's own words after the command that failed; nothing parses
-  git's stderr, because git translates it. `clippy.toml` forbids
+  is a `GitError` whose text is git's own words after the command that
+  failed, or, for a revision the caller wrote, that git does not know it
+  (`UnknownRevision`) or that it names one file (`OneFile`), both asked of
+  git once the command has failed. Nothing parses git's stderr, because git
+  translates it. `clippy.toml` forbids
   `Command::new` anywhere else; the pager in `main.rs` is the one other
   program tilth starts.
 - **`types.rs`** — already covered above; the type alphabet that every

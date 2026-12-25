@@ -12,6 +12,7 @@ use crate::lang::spec::{
     CallForms, EntryRules, LangSpec, NameRule, OutlineWords, StdlibRule, StripFamily, TestRules,
 };
 use crate::lang::treesitter::{bound_parts, extract_definition_name, has_child, is_bodiless};
+use crate::types::Lang;
 
 const CALLEE_QUERY: &str = concat!(
     "(call_expression (identifier) @callee)\n",
@@ -93,7 +94,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     line_comment: "//",
     strip_family: Some(StripFamily::JavaKotlinCSharp),
     callee_filter: None,
-    is_callee_keyword: |_| false,
+    calls_into: &[Lang::Java, Lang::Scala],
     call_forms: CallForms {
         members_bare: true,
         extended_type: Some(extended_type),
@@ -118,16 +119,19 @@ const IMPORTS: ImportRules = ImportRules {
     source_in: source_by_shape,
     resolver: None,
     module_name: module_by_stem,
+    around: None,
     package: Some(Package {
         around: |node, src| one_package(node, "package_header", src),
         members: Members::Jvm,
         root: None,
         continues: is_in_two_source_sets,
+        is_before_globs: true,
     }),
     names_type: Some(names_type),
     program_wide: None,
     reexports: None,
     private_names: None,
+    prototypes: None,
 };
 
 /// Whether `definition` is an `expect` one, or the `actual` one it stands for.

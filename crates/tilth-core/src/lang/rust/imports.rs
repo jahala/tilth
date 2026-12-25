@@ -6,12 +6,14 @@ use std::path::{Path, PathBuf};
 use tree_sitter::Node;
 
 use crate::lang::import_rules::{
-    Binding, Import, ImportRules, ModDecl, Origin, Outside, Reference, Resolver, Statements,
-    Target, compact, join_path, last_name, module_by_directory, module_by_stem, source_by_shape,
-    spelled_exactly, text, unquote,
+    Around, Binding, Import, ImportRules, ModDecl, Origin, Outside, Passes, ReExports, Reference,
+    Resolver, Statements, Target, compact, join_path, last_name, module_by_directory,
+    module_by_stem, source_by_shape, spelled_exactly, text, unquote,
 };
+use crate::lang::treesitter::has_child;
 use crate::lines::line_of;
 use crate::manifests::Manifests;
+use crate::source::file_mentions;
 
 pub(crate) const IMPORTS: ImportRules = ImportRules {
     statements: Statements::Tree {
@@ -36,12 +38,36 @@ pub(crate) const IMPORTS: ImportRules = ImportRules {
         }),
     }),
     module_name,
+    around: Some(Around {
+        holds: module_dir,
+        words: &["super::", "crate::"],
+    }),
     package: None,
     names_type: None,
     program_wide: None,
-    reexports: None,
+    reexports: Some(ReExports {
+        // The modules in a file see what it imports for itself.
+        passes_imports: has_modules,
+        may_pass_all: |file, text| {
+            let mut globs = text.match_indices("::*").map(|(at, _)| &text[..at]);
+            let is_passed_on = |before: &str| {
+                let before = before
+                    .rsplit_once("use ")
+                    .map(|(before, _)| before.trim_end());
+                before.is_some_and(|before| before.ends_with("pub") || before.ends_with(')'))
+            };
+            globs.any(|before| is_passed_on(before) || has_modules(file))
+        },
+        exported: |_, _| Vec::new(),
+    }),
     private_names: Some(crate_private_names),
+    prototypes: None,
 };
+
+/// Whether the module of `file` can hold others in files of their own.
+fn has_modules(file: &Path) -> bool {
+    module_dir(file).is_some_and(|dir| dir.is_dir())
+}
 
 /// Read a `use` declaration or a `mod` item, with the inline modules it
 /// sits in, or a path in the code that starts at `node`: `crate::a::b`, which
@@ -61,12 +87,17 @@ fn read(node: Node, src: &str, out: &mut Vec<Reference>) {
         _ => used_paths(node, src),
     };
     let within = inline_modules(node, src);
+    let is_passed_on = has_child(node, "visibility_modifier");
     let imports = imports.into_iter();
     out.extend(imports.map(|import| Reference::Import {
         modules: declared_beside(node, &import.source, src),
         import,
         within: within.clone(),
-        exports: None,
+        passes: if is_passed_on {
+            Passes::Bound
+        } else {
+            Passes::Nothing
+        },
     }));
 }
 
@@ -265,9 +296,10 @@ fn bound_in_file(import: &Import, item: &str) -> Vec<Binding> {
 /// a statement inside the inline modules `within`, and the rest of the path
 /// after the file's module. `self` is the module the statement sits in, whose
 /// child modules live in its `module_scope`, and each `super` is one
-/// directory up. `crate::` paths start at the nearest `src/`. Any other path
-/// names another crate: one of the project's own libraries (see
-/// `library_file`), or another project's.
+/// directory up. `crate::` paths start at the nearest `src/`. Where the path
+/// goes on with an item of the module it starts at, that module's file is
+/// named, unless it is `file`. Any other path names another crate: one of the
+/// project's own libraries (see `library_file`), or another project's.
 fn use_file<'s>(
     file: &Path,
     source: &'s str,
@@ -275,7 +307,9 @@ fn use_file<'s>(
     manifests: &Manifests,
 ) -> Option<(PathBuf, &'s str)> {
     if let Some(rest) = source.strip_prefix("crate::") {
-        return try_path(find_src_ancestor(file.parent()?)?, rest);
+        let children = find_src_ancestor(file.parent()?)?;
+        let of_root = || (!is_crate_root(file)).then(|| module_of(children, file))?;
+        return try_path(children, rest).or_else(|| Some((of_root()?, rest)));
     }
     if !(source.starts_with("self::") || source.starts_with("super::")) {
         return library_file(file, source, manifests);
@@ -286,7 +320,35 @@ fn use_file<'s>(
         base = base.parent()?.to_path_buf();
         rest = after;
     }
-    try_path(&base, rest)
+    try_path(&base, rest).or_else(|| Some((module_of(&base, file)?, rest)))
+}
+
+/// The file of the module whose child modules are in `children`, where `file`
+/// is of one of them. `None` where the module is `file`, or of a crate that
+/// has its own root nearer to `file`.
+fn module_of(children: &Path, file: &Path) -> Option<PathBuf> {
+    let is_root = |dir: &Path| crate_roots(dir).next().is_some();
+    let mut between = file.ancestors().skip(1).take_while(|dir| *dir != children);
+    if module_dir(file)? == children || between.any(is_root) {
+        return None;
+    }
+    let mut roots: Vec<PathBuf> = crate_roots(children).collect();
+    if roots.len() > 1 {
+        // Of a package's library and its program, the one that declares the
+        // module `file` is of.
+        let top = file.strip_prefix(children).ok()?.components().next()?;
+        let top = Path::new(top.as_os_str()).file_stem()?.to_str()?;
+        let declaration = format!("mod {top}");
+        let declares = |root: &PathBuf| file_mentions(root, &[&declaration]);
+        roots.sort_by_key(|root| !declares(root));
+    }
+    roots.into_iter().next().or_else(|| try_module(children))
+}
+
+/// The root file of the library in `dir`, and that of the program.
+fn crate_roots(dir: &Path) -> impl Iterator<Item = PathBuf> {
+    let roots = ["lib.rs", "main.rs"].map(|name| dir.join(name));
+    roots.into_iter().filter(|root| root.is_file())
 }
 
 /// Whose crate the path `source` starts at in `file`: one that comes with
@@ -654,6 +716,62 @@ mod tests {
         assert_eq!(related(&root, "src/x/mod.rs"), ["src/d.rs", "src/x/e.rs"]);
     }
 
+    /// A path that ends in an item of the module it starts at names that
+    /// module's file: the parent's, or the root's of the crate that declares
+    /// the module. What a file holds itself is in no other file.
+    #[test]
+    fn rust_paths_name_the_file_of_the_module_they_start_at() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = canonical::path(tmp.path()).unwrap();
+        write_tree(
+            &root,
+            &[
+                ("Cargo.toml", "[package]\nname = \"p\"\n"),
+                (
+                    "src/lib.rs",
+                    "mod shop;\npub struct Item;\nmod tests { use super::Item; use super::*; }\n",
+                ),
+                (
+                    "src/main.rs",
+                    "mod cli;\nstruct Local;\nmod tests { use super::Local; use crate::Local as L; }\n",
+                ),
+                (
+                    "src/shop.rs",
+                    "use super::Item;\nuse crate::{Item as I, *};\nstruct Book;\nmod tests { use super::*; use super::Book; }\n",
+                ),
+                (
+                    "src/shop/shelf.rs",
+                    "use super::Book;\nuse super::super::Item;\n",
+                ),
+                (
+                    "src/shop/tax/mod.rs",
+                    "use super::Book;\nuse crate::shop::Book as B;\n",
+                ),
+                ("src/shop/tax/rate.rs", "use super::Rate;\n"),
+                ("src/cli.rs", "use super::Local;\n"),
+                ("src/bin/tool.rs", "use crate::Own;\n"),
+                ("src/bin/other/main.rs", "mod args;\n"),
+                (
+                    "src/bin/other/args.rs",
+                    "use crate::Own;\nuse super::Own as O;\n",
+                ),
+            ],
+        );
+        for (file, expected) in [
+            ("src/lib.rs", &["src/shop.rs"][..]),
+            ("src/main.rs", &["src/cli.rs"]),
+            ("src/shop.rs", &["src/lib.rs"]),
+            ("src/shop/shelf.rs", &["src/shop.rs", "src/lib.rs"]),
+            ("src/shop/tax/mod.rs", &["src/shop.rs"]),
+            ("src/shop/tax/rate.rs", &["src/shop/tax/mod.rs"]),
+            ("src/cli.rs", &["src/main.rs"]),
+            ("src/bin/tool.rs", &[]),
+            ("src/bin/other/args.rs", &["src/bin/other/main.rs"]),
+        ] {
+            assert_eq!(related(&root, file), expected, "{file}");
+        }
+    }
+
     /// A Rust path names a module by its exact spelling: `crate::Engine`
     /// is the type the crate root re-exports, not the module in
     /// `engine.rs`. On a file system that ignores case, the lookup found
@@ -692,7 +810,10 @@ use crate::engine::Engine as E;
                 ),
             ],
         );
-        assert_eq!(related(&root, "src/other.rs"), ["src/engine.rs"]);
+        assert_eq!(
+            related(&root, "src/other.rs"),
+            ["src/lib.rs", "src/engine.rs"]
+        );
     }
 
     #[test]

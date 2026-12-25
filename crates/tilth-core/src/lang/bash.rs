@@ -112,7 +112,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     line_comment: "#",
     strip_family: Some(StripFamily::Bash),
     callee_filter: None,
-    is_callee_keyword: |_| false,
+    calls_into: &[],
     call_forms: CallForms::PLAIN,
     tests: TESTS,
     words: OutlineWords::COMMON,
@@ -133,11 +133,13 @@ const IMPORTS: ImportRules = ImportRules {
         outside: None,
     }),
     module_name: module_by_stem,
+    around: None,
     package: None,
     names_type: None,
     program_wide: None,
     reexports: None,
     private_names: None,
+    prototypes: None,
 };
 
 /// Read a `source` or `.` command, whose first argument is the script. The

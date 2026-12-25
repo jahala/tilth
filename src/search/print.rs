@@ -3,7 +3,7 @@
 //! touches no file. Every count it writes is of what the answer holds.
 
 use std::fmt::Write;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use grep_regex::RegexMatcher;
 use tilth_core::LineRange;
@@ -19,12 +19,10 @@ use super::callers::called_name;
 use super::symbol::word_pattern;
 use super::{Door, format_token_count, other_owners_note, unsearched_note, window};
 use crate::format::{
-    self, FILES_SHOWN, calls_by_name_note, capped_list, elsewhere_note, names_phrase, noun, rel,
-    skipped_files_note,
+    self, FILES_SHOWN, calls_by_name_note, capped_list, elsewhere_note, lower_bound, noun, rel,
+    unread_calls_notes,
 };
-use crate::types::{
-    Capped, FacetKind, Hit, HitKind, SearchResult, Skip, UsagesAre, estimate_tokens,
-};
+use crate::types::{Capped, FacetKind, Hit, HitKind, SearchResult, UsagesAre, estimate_tokens};
 
 /// What a search calls its hits, and a caller search its own, singular and
 /// plural.
@@ -143,8 +141,10 @@ fn other_reading(out: &mut String, other: &OtherReading, scope: &Path) {
     );
 }
 
-/// The line that ends an answer: what it is worth in tokens.
+/// The line that ends an answer, after one that is blank: what it is worth in
+/// tokens.
 pub(super) fn footer(out: &mut String) {
+    out.truncate(out.trim_end_matches('\n').len());
     let tokens = format_token_count(estimate_tokens(out.len() as u64));
     let _ = write!(out, "\n\n({tokens} tokens)");
 }
@@ -510,12 +510,11 @@ pub(super) fn callers(answer: &Callers<'_>) -> String {
             for part in parts {
                 caller_part(&mut out, part, answer);
                 out.push_str(match part {
-                    CallerPart::Sites(sites) if sites.skipped.is_empty() => "\n",
-                    CallerPart::Sites(_) | CallerPart::NoSites { .. } => "\n\n",
+                    CallerPart::Sites(_) => "\n",
+                    CallerPart::NoSites { .. } => "\n\n",
                 });
             }
-            let tokens = format_token_count(estimate_tokens(out.len() as u64));
-            let _ = write!(out, "\n({tokens} tokens)");
+            footer(&mut out);
         }
     }
     out
@@ -532,21 +531,15 @@ fn caller_part(out: &mut String, part: &CallerPart<'_>, answer: &Callers<'_>) {
         } => {
             out.push_str(&no_callers_message(target, name, answer));
             if let Some(note) = elsewhere_note(*elsewhere, [called_name(target)]) {
-                let _ = write!(out, "\n\n{note}");
+                let _ = write!(out, "\n\n> {note}");
             }
         }
         CallerPart::Sites(part) => sites(out, part, answer),
     }
 }
 
-/// The sentence that names the `skipped` files, which hold `target`'s name.
-fn skipped_note(target: &str, skipped: &[PathBuf], root: &Path) -> Option<String> {
-    let held = names_phrase([called_name(target)]);
-    skipped_files_note(Skip::TooLarge, skipped, &held, root)
-}
-
-/// A target's call sites under their header, its second hop, and the files
-/// that hold its name and were not searched.
+/// A target's call sites under their header, its second hop, and what holds
+/// its name and was not read.
 pub(super) fn sites(out: &mut String, part: &CallSites<'_>, answer: &Callers<'_>) {
     let CallSites {
         target,
@@ -572,7 +565,7 @@ pub(super) fn sites(out: &mut String, part: &CallSites<'_>, answer: &Callers<'_>
         let _ = writeln!(out, "{}", calls_by_name_note(called_name(target)));
     }
     if let Some(note) = elsewhere_note(*elsewhere, [called_name(target)]) {
-        let _ = writeln!(out, "{note}");
+        let _ = writeln!(out, "> {note}");
     }
     for site in sites {
         call_site(out, site, marker, answer.root);
@@ -587,8 +580,8 @@ pub(super) fn sites(out: &mut String, part: &CallSites<'_>, answer: &Callers<'_>
     if let Some(left) = left {
         let _ = writeln!(out, "\n{}", left_out(left, CALL_SITES));
     }
-    if let Some(sentence) = skipped_note(target, skipped, answer.root) {
-        let _ = write!(out, "\n\n> {sentence}");
+    for sentence in unread_calls_notes(skipped, [called_name(target)], answer.root) {
+        let _ = writeln!(out, "\n> {sentence}");
     }
 }
 
@@ -620,6 +613,7 @@ fn call_site(out: &mut String, site: &Site, marker: &RegexMatcher, root: &Path) 
 /// target's callers, the method names it could not attribute, and the
 /// functions affected over both hops.
 fn second_hop(out: &mut String, impact: &Impact, root: &Path) {
+    let is_partial = !impact.skipped.is_empty();
     out.push_str("\n-- impact (2nd hop) --\n");
     let functions = &impact.functions;
     for reached in &functions.rows {
@@ -632,28 +626,32 @@ fn second_hop(out: &mut String, impact: &Impact, root: &Path) {
             reached.via
         );
     }
-    if let Some(more) = format::and_more(functions.found, functions.rows.len()) {
-        let _ = writeln!(out, "  ... {more}");
+    let more = functions.found - functions.rows.len();
+    if more > 0 {
+        let _ = writeln!(out, "  ... and {} more", lower_bound(more, is_partial));
     }
     for name in &impact.unattributed {
         let _ = writeln!(
             out,
             "  {}: {} {}, not attributed ({} types define it)",
             name.name,
-            name.sites,
+            lower_bound(name.sites, is_partial),
             noun(name.sites, "call site", "call sites"),
             name.types
         );
     }
     let elsewhere = impact.elsewhere.values().sum();
     if let Some(note) = elsewhere_note(elsewhere, impact.elsewhere.keys().map(String::as_str)) {
-        let _ = writeln!(out, "  {note}");
+        let _ = writeln!(out, "  > {note}");
+    }
+    let names = impact.names.iter().map(String::as_str);
+    for note in unread_calls_notes(&impact.skipped, names, root) {
+        let _ = writeln!(out, "  > {note}");
     }
     let _ = writeln!(
         out,
-        "\n{}{} {} affected across 2 hops{}.",
-        if impact.at_least { "at least " } else { "" },
-        impact.affected,
+        "\n{} {} affected across 2 hops{}.",
+        lower_bound(impact.affected, is_partial),
         noun(impact.affected, "function", "functions"),
         if impact.method_calls_by_name {
             " (method calls by name)"
@@ -671,12 +669,12 @@ fn second_hop(out: &mut String, impact: &Impact, root: &Path) {
 fn no_callers_message(target: &str, name: &Uncalled, answer: &Callers<'_>) -> String {
     let scope = shown::path(answer.searched);
     match name {
-        Uncalled::Unsearched(files) => {
+        Uncalled::Unsearched(skipped) => {
             let name = called_name(target);
             let mut out = format!(
                 "# Callers of \"{target}\" in {scope} — no call site found in the files searched\n"
             );
-            if let Some(sentence) = skipped_note(target, files, answer.root) {
+            for sentence in unread_calls_notes(skipped, [name], answer.root) {
                 let _ = write!(out, "\n> {sentence}");
             }
             let _ = write!(
