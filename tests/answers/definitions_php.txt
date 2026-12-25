@@ -66,7 +66,7 @@ use Report;                                 -                           class Co
 use Books\Shelf;                            -                           -                               Import use Books\Shelf;
 
 // namespace_definition
-namespace Books\Till {                      -                           module Books\Till               Module Books\Till
+namespace Books\Till {                      Till 70                     module Books\Till               Module Books\Till
 class Drawer {                              Drawer 100                  class Books\Till.Drawer         Class Drawer
 function open() {}                          open 100                    function Drawer.open            Function open
 }                                           -                           class Books\Till.Drawer         -

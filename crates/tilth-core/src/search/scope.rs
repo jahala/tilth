@@ -148,26 +148,31 @@ pub(super) fn owners_around<'a>(
     })
 }
 
-/// Split a qualified name into its owner and its bare name, at the last `::`
-/// or `.`: `B::run` and `B.run` give `(Some("B"), "run")`, and
+/// The one-character separators of a qualified name: `.`, and the `\` of a PHP
+/// namespace. The other is `::`.
+const NAME_SEPARATORS: [char; 2] = ['.', '\\'];
+
+/// Split a qualified name into its owner and its bare name, at the last `::`,
+/// `.` or `\`: `B::run` and `B.run` give `(Some("B"), "run")`, and
 /// `crate::m::B::run` gives `(Some("B"), "run")` too, since the owner is the
 /// type that holds the name. A name without a qualifier, or with an empty
 /// segment on either side of the last separator, is returned whole with no
 /// owner.
 #[must_use]
 pub fn split_qualified(name: &str) -> (Option<&str>, &str) {
-    let Some(cut) = name.rfind(['.', ':']) else {
+    let separates = |c| c == ':' || NAME_SEPARATORS.contains(&c);
+    let Some(cut) = name.rfind(separates) else {
         return (None, name);
     };
     let bare = &name[cut + 1..];
     let head = if name[..=cut].ends_with("::") {
         &name[..cut - 1]
-    } else if name[..=cut].ends_with('.') {
+    } else if name[..=cut].ends_with(NAME_SEPARATORS) {
         &name[..cut]
     } else {
         return (None, name);
     };
-    let owner = head.rsplit(['.', ':']).next().unwrap_or(head);
+    let owner = head.rsplit(separates).next().unwrap_or(head);
     if is_word(owner) && is_member_name(bare) && !head.ends_with(':') {
         (Some(owner), bare)
     } else {
@@ -197,14 +202,16 @@ fn is_member_name(s: &str) -> bool {
 /// type by its name: `Self::new`, `self.run`, `this.handle`, `cls.build`.
 const SELF_QUALIFIERS: &[&str] = &["Self", "self", "this", "cls"];
 
-/// The segments of a qualified name, at every `::` and `.`:
+/// The segments of a qualified name, at every `::`, `.` and `\`:
 /// `crate::m::A::run` gives `crate`, `m`, `A`, `run`. A name
 /// [`split_qualified`] does not split is one segment.
 fn segments(name: &str) -> Vec<&str> {
     if split_qualified(name).0.is_none() {
         return vec![name];
     }
-    name.split("::").flat_map(|s| s.split('.')).collect()
+    name.split("::")
+        .flat_map(|part| part.split(NAME_SEPARATORS))
+        .collect()
 }
 
 /// Whether `query` names the definition called `defined` that `owner`
@@ -719,6 +726,9 @@ mod tests {
                 false,
             ),
             ("MyApp.Accounts", "MyApp.Accounts", None, true),
+            ("Till.Drawer", "Drawer", Some(r"Books\Till"), true),
+            (r"Books\Till\Drawer", "Drawer", Some(r"Books\Till"), true),
+            (r"Banks\Till\Drawer", "Drawer", Some(r"Books\Till"), false),
             ("Self::new", "new", Some("Runner"), true),
             ("self.run", "run", Some("Runner"), true),
             ("this.handle", "handle", Some("S"), true),
@@ -741,6 +751,8 @@ mod tests {
             ("a::b::method", Some("b"), "method"),
             ("a.b::method", Some("b"), "method"),
             ("a::b.method", Some("b"), "method"),
+            (r"a\b\method", Some("b"), "method"),
+            (r"a\b.method", Some("b"), "method"),
             ("café::méthode", Some("café"), "méthode"),
             ("类型.方法", Some("类型"), "方法"),
             ("method", None, "method"),
@@ -751,6 +763,8 @@ mod tests {
             ("a:b", None, "a:b"),
             ("a:::b", None, "a:::b"),
             ("a..b", None, "a..b"),
+            (r"\method", None, r"\method"),
+            (r"a\", None, r"a\"),
         ] {
             assert_eq!(split_qualified(name), (owner, bare), "{name}");
         }

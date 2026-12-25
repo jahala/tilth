@@ -689,7 +689,7 @@ impl DefinitionWalk<'_> {
         if names_definition(self.wanted.query, &defined.text, owner.as_deref()) {
             return true;
         }
-        if owner.is_none() && !defined.text.contains(['.', ':']) {
+        if owner.is_none() && split_qualified(&defined.text).0.is_none() {
             let mut root = node;
             while let Some(parent) = root.parent() {
                 root = parent;
