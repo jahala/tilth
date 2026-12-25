@@ -2,6 +2,7 @@
 //! `analyze_deps` returns the data; the `tilth` binary renders it for
 //! `tilth_deps`.
 
+pub(super) mod bound;
 mod names;
 pub(super) mod taken;
 

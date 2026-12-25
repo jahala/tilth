@@ -9,9 +9,10 @@ use std::rc::Rc;
 
 use tree_sitter::Node;
 
+use super::bound::Names;
 use super::names::{Exports, Written, parts};
 use super::read_code;
-use crate::imports::{Taken, references, written_out};
+use crate::imports::{Taken, written_out};
 use crate::index::bloom::BloomFilterCache;
 use crate::lang::definitions::{Reader, Thing};
 use crate::lang::detect_file_type_with_content;
@@ -31,7 +32,7 @@ use crate::types::FileType;
 pub(crate) struct User<'t> {
     path: &'t Path,
     parsed: &'t Parsed,
-    references: Vec<Reference>,
+    names: Names<'t>,
     /// What it writes outside its imports, by the first name of each path.
     words: OnceCell<HashMap<&'t str, Vec<Word<'t>>>>,
     own: OnceCell<Defined>,
@@ -172,10 +173,14 @@ impl<'t> User<'t> {
         Self {
             path,
             parsed,
-            references: references(parsed),
+            names: Names::new(parsed),
             words: OnceCell::new(),
             own: OnceCell::new(),
         }
+    }
+
+    pub(crate) fn names(&self) -> &Names<'t> {
+        &self.names
     }
 
     /// What its imports lead to, reading project manifests through
@@ -185,7 +190,7 @@ impl<'t> User<'t> {
             local: Vec::new(),
             elsewhere: Vec::new(),
         };
-        for reference in &self.references {
+        for reference in self.names.references() {
             let taken = reference.takes(self.path, self.parsed.lang(), manifests);
             if taken.is_empty() {
                 uses.elsewhere.extend(reference.import());
@@ -206,7 +211,7 @@ impl<'t> User<'t> {
     }
 
     fn words(&self) -> &HashMap<&'t str, Vec<Word<'t>>> {
-        let read = || words(self.parsed, &self.references);
+        let read = || words(self.parsed, &self.names);
         self.words.get_or_init(read)
     }
 
@@ -370,7 +375,7 @@ impl<'t> User<'t> {
             return Vec::new();
         };
         let lines = self.parsed.lines();
-        let exports = self.references.iter().filter(|reference| {
+        let exports = self.names.references().filter(|reference| {
             let statement = reference.lines().of(&lines).join("\n");
             let binds_none = reference
                 .import()
@@ -417,8 +422,8 @@ impl<'t> User<'t> {
         };
         // `go-json` can bind `json`: which name it does is in no file here.
         let bound: HashSet<String> = self
-            .references
-            .iter()
+            .names
+            .references()
             .filter_map(Reference::import)
             .flat_map(|import| &import.bindings)
             .filter_map(|binding| match binding {
@@ -640,8 +645,8 @@ impl Defined {
 
 /// Where each path of names starts that `parsed` writes outside its imports,
 /// but for the variables its functions declare.
-fn words<'t>(parsed: &'t Parsed, references: &[Reference]) -> HashMap<&'t str, Vec<Word<'t>>> {
-    let mut imports: Vec<LineRange> = references.iter().map(Reference::lines).collect();
+fn words<'t>(parsed: &'t Parsed, names: &Names) -> HashMap<&'t str, Vec<Word<'t>>> {
+    let mut imports: Vec<LineRange> = names.references().map(Reference::lines).collect();
     imports.sort_unstable();
     let text = parsed.text();
     let mut found = Vec::new();
