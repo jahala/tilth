@@ -331,8 +331,9 @@ mod tests {
     }
 
     /// `tilth_read` runs while `tilth_write` replaces the same file, back and
-    /// forth between two versions. Every read must succeed and show one whole
-    /// version. The reader starts only after the writer's first replace and
+    /// forth between two versions. Every read must show one whole version, and
+    /// must succeed but on Windows, which may refuse to open a file while it
+    /// is replaced. The reader starts only after the writer's first replace and
     /// the writer keeps replacing until the reader is done, so every read
     /// overlaps a writer that is running.
     #[test]
@@ -379,6 +380,7 @@ mod tests {
                 }
                 std::thread::yield_now();
             }
+            let mut shown = 0;
             for _ in 0..200 {
                 let read = crate::read::tests::read_whole(
                     &p,
@@ -391,6 +393,7 @@ mod tests {
                 );
                 let out = match read {
                     Ok(out) => out,
+                    Err(_) if cfg!(windows) => continue,
                     Err(e) => {
                         reader_done.store(true, Ordering::SeqCst);
                         panic!("a read during a concurrent overwrite failed: {e}");
@@ -400,14 +403,18 @@ mod tests {
                     reader_done.store(true, Ordering::SeqCst);
                     panic!("a read showed neither whole version:\n{out}");
                 }
+                shown += 1;
             }
             reader_done.store(true, Ordering::SeqCst);
+            assert!(shown > 0, "no read succeeded");
         });
     }
 
     /// A concurrent reader must never observe a half-written file. The
     /// in-place `O_TRUNC` rewrite this replaced exposed a zero-length window
     /// on every overwrite.
+    /// Windows may refuse the reader the file while it is replaced, which
+    /// shows it nothing.
     /// Setup writes go through the atomic primitive so any partial read the
     /// assertion catches can only come from `write_overwrite` itself.
     #[test]
@@ -430,7 +437,11 @@ mod tests {
                 stop.store(true, Ordering::Relaxed);
             });
             while !stop.load(Ordering::Relaxed) {
-                let seen = std::fs::read_to_string(&p).expect("target file is always linked");
+                let seen = match std::fs::read_to_string(&p) {
+                    Ok(seen) => seen,
+                    Err(_) if cfg!(windows) => continue,
+                    Err(e) => panic!("the file is always there: {e}"),
+                };
                 assert!(
                     seen == before || seen == after,
                     "reader observed a partially written file ({} bytes)",

@@ -29,22 +29,41 @@ use std::path::{Path, PathBuf};
 /// keep the prefix: a long plain path names the same file, and the standard
 /// library opens one past `MAX_PATH` by adding the prefix itself.
 ///
+/// The standard library opens the file and asks Windows for its name. A file
+/// that is replaced between the two is a deleted one by then, and Windows
+/// names the place it keeps those in. The path is then resolved again, to
+/// the file that is there now.
+///
 /// # Errors
 ///
 /// The error of [`std::fs::canonicalize`]: `path` does not exist, or a
 /// directory on the way cannot be read.
 pub fn path(path: &Path) -> io::Result<PathBuf> {
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "by design: the one call to canonicalize"
-    )]
-    let canonical = std::fs::canonicalize(path)?;
-    if cfg!(windows)
-        && let Some(plain) = canonical.to_str().and_then(plain)
-    {
-        return Ok(PathBuf::from(plain));
+    loop {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "by design: the one call to canonicalize"
+        )]
+        let canonical = std::fs::canonicalize(path)?;
+        if !cfg!(windows) {
+            return Ok(canonical);
+        }
+        match canonical.to_str() {
+            Some(verbatim) if is_deleted(verbatim) => {}
+            Some(verbatim) => return Ok(plain(verbatim).map_or(canonical, PathBuf::from)),
+            None => return Ok(canonical),
+        }
     }
-    Ok(canonical)
+}
+
+/// Whether the verbatim Windows path `verbatim` is in the folder at the top
+/// of a volume that holds its deleted files until the last program that has
+/// one open closes it.
+fn is_deleted(verbatim: &str) -> bool {
+    verbatim
+        .strip_prefix(r"\\?\")
+        .and_then(|rest| rest.split_once('\\'))
+        .is_some_and(|(_volume, inside)| inside.starts_with(r"$Extend\$Deleted\"))
 }
 
 /// Lexically collapse `.` and `..` components without touching the filesystem.
@@ -122,8 +141,9 @@ fn is_device(name: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{normalize_path, path, plain};
+    use super::{is_deleted, normalize_path, path, plain};
     use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicBool, Ordering};
 
     #[test]
     fn normalize_collapses_dot_and_parent_components() {
@@ -155,6 +175,47 @@ mod tests {
                 .starts_with(br"\\?\"),
             "{resolved:?}"
         );
+    }
+
+    /// A file that is replaced while its path is resolved resolves to its
+    /// path, or not at all, and never to another place.
+    #[test]
+    fn a_file_replaced_meanwhile_resolves_to_its_own_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("f.txt");
+        std::fs::write(&file, "0").unwrap();
+        let own = path(&file).unwrap();
+
+        let writer_done = AtomicBool::new(false);
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                let next = dir.path().join("next.txt");
+                for _ in 0..1_000 {
+                    // Windows refuses some of these while the file is open
+                    // elsewhere; the ones it takes are the test.
+                    let _ = std::fs::write(&next, "1").and_then(|()| std::fs::rename(&next, &file));
+                }
+                writer_done.store(true, Ordering::SeqCst);
+            });
+            while !writer_done.load(Ordering::SeqCst) {
+                if let Ok(seen) = path(&file) {
+                    assert_eq!(seen, own);
+                }
+            }
+        });
+    }
+
+    #[test]
+    fn only_the_folder_at_the_top_of_a_volume_holds_its_deleted_files() {
+        let deleted = r"$Extend\$Deleted\06B700000015781E45E66ADA";
+        for (verbatim, want) in [
+            (format!(r"\\?\C:\{deleted}"), true),
+            (format!(r"\\?\Volume{{b75e2c83}}\{deleted}"), true),
+            (format!(r"\\?\C:\work\{deleted}"), false),
+            (r"\\?\C:\work\f.txt".to_owned(), false),
+        ] {
+            assert_eq!(is_deleted(&verbatim), want, "{verbatim}");
+        }
     }
 
     #[test]
