@@ -1069,9 +1069,9 @@ mod tests {
     }
 
     /// A match in the middle of a 6,011-character line shows as a window
-    /// around the match with the line's length, both in its own block and
+    /// around the match with the line's length, both in its own row and
     /// where it is context for a neighbour's match. A short line prints
-    /// whole.
+    /// whole, once.
     #[test]
     fn a_long_matched_line_shows_as_a_window_in_every_block() {
         let tmp = tempfile::tempdir().unwrap();
@@ -1090,7 +1090,7 @@ mod tests {
         );
 
         let shown: Vec<&str> = out.lines().filter(|l| l.contains("[6011 chars]")).collect();
-        assert_eq!(shown.len(), 2, "the long line is cut in both blocks: {out}");
+        assert_eq!(shown.len(), 2, "the long line is cut in both places: {out}");
         for line in shown {
             assert!(
                 line.contains(" needle_qq "),
@@ -1100,7 +1100,7 @@ mod tests {
         }
         assert_eq!(
             out.matches("   2 | short needle_qq here\n").count(),
-            2,
+            1,
             "a short line prints whole: {out}"
         );
         assert!(out.len() < 3 * window::LINE_WIDTH, "{}", out.len());

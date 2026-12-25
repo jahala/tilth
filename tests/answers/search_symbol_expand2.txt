@@ -77,18 +77,7 @@ Line 38 of the section on the context.
 ## Usages — other (1/1454)
 
 ### core/context.rs:5 [usage]
-
-```core/context.rs:1-9
-   1 | pub struct Context {
-   2 |     pub id: u32,
-   3 | }
-   4 | 
-   5 | impl Context {
-   6 |     pub fn new() -> Self {
-   7 |         Self { id: 0 }
-   8 |     }
-   9 | }
-```
+-> [5]   impl Context {
 
 ## First 176 of 284 files by number of matches
 pkg_00/use_000.rs (8)
@@ -269,4 +258,4 @@ pkg_08/use_173.rs (6)
 pkg_08/use_174.rs (6)
 ... truncated: 108 files with 431 matches left out. Narrow with scope or glob.
 
-(~1.7k tokens)
+(~1.6k tokens)

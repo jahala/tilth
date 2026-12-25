@@ -748,7 +748,8 @@ counts places to show: a usage shows ten lines either side, a second one
 within them adds its own to the same fence, and one further away spends
 the next slot. Source shows once in an answer. A later definition that
 lies in it, or a later call from it, reads `[shown above]`, and a later
-usage shows its line alone. A small file shows whole under the first hit in
+usage shows its line alone. What a definition calls and the members it uses
+(`Uses`) show once too, under its source or under that pointer. A small file shows whole under the first hit in
 it, so its other hits repeat none of it. A fence that leaves lines out holds
 no hit but its own.
 
@@ -2115,7 +2116,7 @@ So the same call gives the same answer, whoever sends it and however
 often. A search response dedups within itself only, where the body is
 in the text the reader is given: a definition that comes up twice in
 one response, or lies in source the response shows already, is printed
-once, and the second place reads `[shown above]` (`Body::Above`, from what
+once, and the second place reads `[shown above]` (`Source::Above`, from what
 the reader has `shown` in `search/enrich.rs`, and `CallerBody::Above` across the names of a caller
 search).
 
