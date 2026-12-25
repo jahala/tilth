@@ -22,7 +22,7 @@ byte: u8,                                   byte 70                     union Wo
 // field_declaration
 enum Line {                                 Line 100                    enum Line                       Enum Line
 Debit {                                     Debit 70                    enum Line                       -
-amount: u8,                                 -                           enum Line                       -
+amount: u8,                                 amount 70                   enum Line                       -
 },                                          -                           enum Line                       -
 }                                           -                           enum Line                       -
 
@@ -96,6 +96,6 @@ enum Coin {                                 Coin 100                    enum Coi
 Penny,                                      Penny 70                    enum Coin                       -
 Note(u8),                                   Note 70                     enum Coin                       -
 Bill {                                      Bill 70                     enum Coin                       -
-worth: u8,                                  -                           enum Coin                       -
+worth: u8,                                  worth 70                    enum Coin                       -
 },                                          -                           enum Coin                       -
 }                                           -                           enum Coin                       -

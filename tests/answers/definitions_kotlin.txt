@@ -89,6 +89,6 @@ val (first, _, third) = pair                first 70, third 70          property
 enum class Coin {                           Coin 100                    enum Coin                       Enum Coin
 PENNY, DIME,                                DIME 70, PENNY 70           enum Coin                       -
 NOTE {                                      NOTE 70                     enum Coin                       -
-fun worth() = 5                             -                           function Coin.worth             -
+fun worth() = 5                             worth 100                   function Coin.worth             -
 }                                           -                           enum Coin                       -
 }                                           -                           enum Coin                       -

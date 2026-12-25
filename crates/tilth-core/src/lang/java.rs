@@ -2,7 +2,7 @@
 
 use tree_sitter::Node;
 
-use crate::lang::definitions::{Definitions, Row, Thing};
+use crate::lang::definitions::{Definitions, Difference, Row, Thing};
 use crate::lang::import_rules::{
     Binding, Import, ImportRules, Members, Package, Reference, Statements, compact, is_under,
     last_name, module_by_stem, one_package, source_by_shape, text,
@@ -43,7 +43,7 @@ const DEFINES: Definitions = Definitions::by_kind(&[
     Row::new("enum_declaration", Thing::Enum),
     Row::new("constant_declaration", Thing::Constant).binding(declarators, |_, _| true),
     Row::new("field_declaration", Thing::Field).binding(declarators, |_, _| true),
-    Row::new("enum_constant", Thing::Field),
+    Row::new("enum_constant", Thing::Field).differs(&[Difference::NestsAsModule]),
 ]);
 
 pub(crate) const SPEC: LangSpec = LangSpec {

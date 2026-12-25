@@ -139,7 +139,7 @@ const DEFINES: Definitions = Definitions::by_kind(&[
     Row::new("static_item", Thing::Static),
     Row::new("macro_definition", Thing::Macro),
     Row::new("field_declaration", Thing::Field),
-    Row::new("enum_variant", Thing::Field),
+    Row::new("enum_variant", Thing::Field).differs(&[Difference::NestsAsModule]),
 ]);
 
 const ENTRIES: EntryRules = EntryRules {

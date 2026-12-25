@@ -33,6 +33,13 @@ def turned() =
 1
 }
 
+// simple_enum_case
+enum Coin {
+case Penny, Dime
+// full_enum_case
+case Note(size: Int)
+}
+
 // val_declaration
 trait Page {
 val width: Int
@@ -83,11 +90,4 @@ var localVar =
 1
 def nested() =
 1
-}
-
-// simple_enum_case
-enum Coin {
-case Penny, Dime
-// full_enum_case
-case Note(size: Int)
 }

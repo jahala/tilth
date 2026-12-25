@@ -34,6 +34,13 @@ def turned() =                              turned 100                  function
 1                                           -                           function Side.turned            -
 }                                           -                           enum Side                       -
 
+// simple_enum_case
+enum Coin {                                 Coin 100                    enum Coin                       Enum Coin
+case Penny, Dime                            Dime 70, Penny 70           enum Coin                       -
+// full_enum_case
+case Note(size: Int)                        Note 70                     enum Coin                       -
+}                                           -                           enum Coin                       -
+
 // val_declaration
 trait Page {                                Page 100                    trait Page                      Trait Page
 val width: Int                              width 70                    property Page.width             ImmutableVariable width
@@ -85,10 +92,3 @@ var localVar =                              -                           function
 def nested() =                              -                           function nested                 -
 1                                           -                           function nested                 -
 }                                           -                           function locals                 -
-
-// simple_enum_case
-enum Coin {                                 Coin 100                    enum Coin                       -
-case Penny, Dime                            -                           enum Coin                       -
-// full_enum_case
-case Note(size: Int)                        -                           enum Coin                       -
-}                                           -                           enum Coin                       -

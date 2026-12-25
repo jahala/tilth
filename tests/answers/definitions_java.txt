@@ -83,7 +83,7 @@ int FLOOR = 1, CEILING = 2;                 CEILING 80, FLOOR 80        const Bo
 enum Coin {                                 Coin 100                    enum Coin                       Enum Coin
 PENNY, DIME,                                DIME 70, PENNY 70           enum Coin                       -
 @Deprecated NOTE(5) {                       NOTE 70                     enum Coin                       -
-int worth() {                               -                           function Coin.worth             -
+int worth() {                               worth 100                   function Coin.worth             -
 return 5;                                   -                           function Coin.worth             -
 }                                           -                           function Coin.worth             -
 };                                          -                           enum Coin                       -
