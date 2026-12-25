@@ -470,6 +470,23 @@ pub(crate) fn module_by_stem(file: &Path, _: &Manifests) -> Option<String> {
 pub(crate) fn module_by_directory(file: &Path) -> Option<String> {
     file.parent()?.file_name()?.to_str().map(str::to_string)
 }
+/// Whether each component of `path` below `base` is the name of an entry
+/// of its directory as spelled, which `exists` does not tell on a file
+/// system that ignores case.
+pub(crate) fn spelled_exactly(base: &Path, path: &Path) -> bool {
+    path.ancestors()
+        .take_while(|ancestor| *ancestor != base)
+        .all(|entry| {
+            let (Some(dir), Some(name)) = (entry.parent(), entry.file_name()) else {
+                return false;
+            };
+            std::fs::read_dir(dir)
+                .into_iter()
+                .flatten()
+                .flatten()
+                .any(|found| found.file_name() == name)
+        })
+}
 
 pub(crate) fn text<'a>(node: Node, src: &'a str) -> &'a str {
     &src[node.byte_range()]
