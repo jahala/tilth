@@ -3,5 +3,6 @@
 [1-]   imports: crate::core::context::Context, crate::core::router::Router
 [4-6]        struct Engine
 [8-131]      impl Engine
+  [10-130]     fn run
 
-... truncated: 1 entry, all signatures and docs left out (budget: 125). Read lines with section "4-6".
+... truncated: all signatures and docs left out (budget: 127). Read lines with section "4-6", or several with sections ["4-6", "10-130"].

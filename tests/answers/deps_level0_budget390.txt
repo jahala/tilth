@@ -31,4 +31,4 @@ shop/views/page_4.py:9         buy_4                → add_item
 
 ... truncated: 3 test rows left out (budget: 390). Raise budget, or narrow with scope.
 
-[~376 tokens]
+[~385 tokens]

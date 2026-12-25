@@ -623,7 +623,7 @@ mod tests {
         let queries = [
             ("Context", "symbol"),
             ("Router,Context,Engine", "symbol"),
-            ("run", "callers"),
+            ("new", "callers"),
         ];
         for ((query, kind), budget) in queries
             .into_iter()

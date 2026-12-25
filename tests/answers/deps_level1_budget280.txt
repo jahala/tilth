@@ -25,4 +25,4 @@ shop/views/page_1.py:5         show_1               → total (imports it)
 
 ... truncated: 7 dependent rows and 3 test rows left out (budget: 280). Raise budget, or narrow with scope.
 
-[~267 tokens]
+[~276 tokens]
