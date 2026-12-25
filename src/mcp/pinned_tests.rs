@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use serde_json::{Value, json};
 use tilth_core::program::shown;
 
-use super::{Services, dispatch_tool};
+use super::calls::{Services, dispatch_tool};
 use crate::config::{Config, env_var};
 use crate::scope::ServerRoot;
 use crate::search::Kind;

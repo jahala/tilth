@@ -61,7 +61,11 @@ src/
   error.rs             Error: why a read, a search, --deps or grok has no answer. Takes in TilthError; from_io() is the one mapping of a system error.
   config.rs            Config, built once from the environment and the flags and passed down. env_var() is the one read of the environment, launch_dir() the one read of the working directory.
   mcp/
-    mod.rs             MCP server (JSON-RPC on stdio). Embeds SERVER_INSTRUCTIONS + EDIT_MODE_EXTRA via include_str! from prompts/.
+    mod.rs             MCP server (JSON-RPC on stdio): run(), and the instructions, SERVER_INSTRUCTIONS + EDIT_MODE_EXTRA via include_str! from prompts/.
+    message.rs         Request and Response, the messages over the wire. A Response holds a result or an error, never both.
+    connection.rs      Connection: one client's session. Acts on each message, holds tool calls while the client is asked for its roots, and keeps the server's root.
+    roots.rs           RootsRequests (the roots/list requests and their answers), the folders an answer offers, and launch_root(), the root of a server no client has named one for.
+    calls.rs           call(): one tool call within its time limit. dispatch_tool() runs the tool a name stands for, on the Services every call shares.
     tools/
       mod.rs           Tool dispatch hub — read-path resolution (through scope::anchor_path).
       args.rs          Args: reads a call's arguments into typed values. Null, "" and [] are not given (only text to write may be ""); a wrong type or range is refused, naming the argument and what was sent.
@@ -131,16 +135,22 @@ src/
     print.rs           Writes a search answer, callers included, from its data and reads no file; a test in it fails if it names one.
     locations.rs       Where every match is, in an answer that does not show them all: every location, or counts per file, in 1,000 tokens.
     fit.rs             Cuts a search answer to its budget, all its parts in one fit: takes each part's hits, location rows, bodies and sections in a fixed order until one does not fit, so more budget never shows less and no name is dropped.
-  install.rs           `tilth install <host>` — writes MCP config for 23 hosts. InstallError says why it could not.
+  install/
+    mod.rs             run(): `tilth install <host>` adds tilth to the host's config, with one read and one write. InstallError says why it could not.
+    hosts.rs           HOSTS, a row for each of the 23: where its config is (Place) and the format and key of its servers. A test holds the README's list to it.
+    config.rs          with_tilth(): the text of a config with tilth's entry in it, and all its owner wrote kept (comments, key order, what they set on the entry). Reads no file.
   strip.rs             Which lines of a source text are noise (plain comments, debug logs, repeated blank lines), for read and search.
   blast.rs             Blast radius: the callers of definitions touched by edits, as data (Blast), and its text. Above diff and search, whose matching and wording it uses.
   format.rs            Output formatting helpers, and the wording several tools print.
   fit.rs               What every fit to a budget shares: fits, the left-out line, prefix (largest fitting count of steps), longest (the same, with the lines that count the rest), fair_share (what each of several parts may take).
   budget.rs            DEFAULT_BUDGET, and the older cut not yet rebuilt on fit: apply (by position).
   map.rs               Codebase map generation (CLI only, disabled as MCP tool).
-  overview.rs          Project fingerprint for MCP initialization (manifest, languages, modules, deps, git). Instant orientation without a tool call.
+  overview/
+    mod.rs             fingerprint(): the project overview an MCP session opens with, one function per line of it, and the deadline its parts share.
+    sample.rs          The walks behind it: count_sources(), the languages of the whole tree up to a cap, and sample_files(), the top of the project and of each workspace member, which the dirs and tests lines describe.
+    manifest.rs        What the project's manifest says of it (Cargo.toml, package.json, go.mod, pyproject.toml): name, version, dependencies, workspace members.
   timeout.rs           Per-request wall-clock timeout for sync tool calls — worker thread + bounded channel; on expiry sets the call's Cancel so its walks stop, and tracks abandoned threads until they end.
-  util.rs              atomic_write_bytes() — shared by write/ and install.rs.
+  util.rs              atomic_write_bytes() — shared by write/ and install/.
   diag.rs              The one stderr sink: emit(). clippy.toml forbids std::io::stderr elsewhere.
   git.rs               The one git runner: Git (pinned config, caller revisions after --end-of-options, optional time limit) and GitError. clippy.toml forbids Command::new elsewhere but the pager in main.rs.
   types.rs             Binary-only types (ViewMode, Hit, HitKind, SearchResult, FacetKind, FacetTotals) and estimate_tokens().

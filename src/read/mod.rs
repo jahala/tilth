@@ -284,7 +284,7 @@ fn answer_batch(
     let mut files = Vec::with_capacity(paths.len());
     for path in paths {
         // The deadline is checked between files, so a single massive file can
-        // still exceed it. The per-request timeout (handle_tool_call) catches
+        // still exceed it. The per-request timeout (mcp::calls) catches
         // that case.
         if deadline.is_some_and(|end| Instant::now() > end) {
             break;
