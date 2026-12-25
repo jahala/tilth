@@ -4,7 +4,7 @@
 use std::fmt::Write;
 use std::path::{Path, PathBuf};
 
-use tilth_core::program::manifests::{cargo_members, npm_members};
+use tilth_core::program::manifests::{cargo_members, go_module_path, npm_members};
 use tilth_core::program::source::read_source;
 
 /// A manifest file the overview reads.
@@ -146,44 +146,50 @@ fn parse_package_json(root: &Path, content: &str) -> Result<ManifestInfo, Unread
     })
 }
 
-/// Every text reads as a `go.mod`: a line it does not know is skipped.
+/// What a `go.mod` says. Every text reads as one: a line it does not know is
+/// skipped. A module marked `// indirect` is one that the project's
+/// dependencies need, and is left out.
 fn parse_go_mod(content: &str) -> ManifestInfo {
-    let mut name = None;
     let mut deps: Vec<String> = Vec::new();
     let mut in_require = false;
-
     for line in content.lines() {
-        let trimmed = line.trim();
-        if let Some(rest) = trimmed.strip_prefix("module ") {
-            name = Some(rest.trim().to_string());
-        }
-        if trimmed == "require (" {
-            in_require = true;
+        let (code, comment) = line.split_once("//").unwrap_or((line, ""));
+        let mut words = code.split_whitespace();
+        let mut module = words.next();
+        if module == Some("require") {
+            module = words.next();
+            if module == Some("(") {
+                in_require = true;
+                continue;
+            }
+        } else if !in_require {
             continue;
-        }
-        if trimmed == ")" {
+        } else if module == Some(")") {
             in_require = false;
             continue;
         }
-        if in_require {
-            // e.g. "github.com/gin-gonic/gin v1.9.0"
-            if let Some(dep) = trimmed.split_whitespace().next()
-                && !dep.starts_with("//")
-            {
-                // Use short name (last segment of module path)
-                let short = dep.rsplit('/').next().unwrap_or(dep);
-                deps.push(short.to_string());
-            }
+        if !comment.trim_start().starts_with("indirect") {
+            deps.extend(module.map(go_module_name));
         }
     }
-
     deps.sort();
-
     ManifestInfo {
-        name,
+        name: go_module_path(content),
         deps,
         ..ManifestInfo::default()
     }
+}
+
+/// The word a Go module goes by: the last of its path, `net` for
+/// `golang.org/x/net`, but for a major version, `validator` for
+/// `github.com/go-playground/validator/v10`.
+fn go_module_name(path: &str) -> String {
+    let is_version = |word: &&str| {
+        let digits = word.strip_prefix('v').unwrap_or_default();
+        !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit())
+    };
+    let name = path.rsplit('/').find(|word| !is_version(word));
+    name.unwrap_or(path).to_owned()
 }
 
 fn parse_pyproject_toml(content: &str) -> Result<ManifestInfo, Unreadable> {
@@ -307,6 +313,22 @@ mod tests {
         }
         // JSON that is no object is not a `package.json`.
         assert_eq!(parse_package_json(Path::new(""), "[]"), Err(Unreadable));
+    }
+
+    /// Every module of a Go project's tree was listed, by its last word, so
+    /// the few it imports were lost among them and `validator/v10` read
+    /// `v10`.
+    #[test]
+    fn a_go_project_depends_on_the_modules_it_imports() {
+        let go_mod = "module \"example.com/till\" // the module\n\ngo 1.24\n\n\
+            require golang.org/x/net v0.47.0\n\n\
+            require (\n\tgithub.com/a/validator/v10 v10.28.0\n\t// a note\n\tgopkg.in/yaml.v3 v3.0.1 // for tests\n)\n\n\
+            require (\n\tgithub.com/b/spew v1.1.1 // indirect\n)\n\n\
+            require github.com/b/pretty v0.3.0 // indirect\n\n\
+            replace (\n\tgithub.com/a/validator/v10 => ../validator\n)\n";
+        let info = parse_go_mod(go_mod);
+        assert_eq!(info.name.as_deref(), Some("example.com/till"));
+        assert_eq!(info.deps, ["net", "validator", "yaml.v3"]);
     }
 
     #[test]
