@@ -199,8 +199,18 @@ impl<'t> Names<'t> {
     /// used, and for a member that code reaches through its type alone.
     fn meaning_at(&self, node: Node<'t>) -> Option<OwnMeaning> {
         const USED: [&str; 5] = ["type", "right", "default_value", "return_type", "value"];
+        // The grammar takes a macro on a line of its own for a type or a name
+        // of what follows, and makes it one with an error in it.
+        let is_repaired = |outer: Node| {
+            let mut cursor = outer.walk();
+            let mut parts = outer.children(&mut cursor);
+            parts.any(|part| part.is_error() || part.is_missing())
+        };
         let mut inner = node;
         for outer in ancestors(node) {
+            if is_repaired(outer) {
+                return None;
+            }
             let holds = |fields: &[&str]| fields.iter().any(|f| is_under(outer, f, inner));
             let kind = outer.kind();
             // The value of JavaScript's `{ key: value }` is what it binds.
@@ -367,6 +377,11 @@ mod tests {
             (
                 Lang::Cpp,
                 "#include \"till.h\"\nnamespace till { void f(); }\nvoid h() { till::f(); }\n",
+                &[false, false],
+            ),
+            (
+                Lang::Cpp,
+                "#include \"till.h\"\nBEGIN\ntill\n// Why.\nclass A {};\nEND\ntill\n#ifdef X\n#endif\nint a = till(1);\n",
                 &[false, false],
             ),
             (Lang::Bash, "source till.sh\ntill() { :; }\n", &[true]),
