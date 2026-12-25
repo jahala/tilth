@@ -89,3 +89,12 @@ use std::fmt;
 // scoped_type_identifier
 impl shop::Audit for Ledger {
 }
+
+// enum_variant
+enum Coin {
+Penny,
+Note(u8),
+Bill {
+worth: u8,
+},
+}

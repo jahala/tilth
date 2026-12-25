@@ -70,3 +70,9 @@ class Drawer {
 function open() {}
 }
 }
+
+// enum_case
+enum Coin: int {
+case Penny = 1;
+case Dime = 2;
+}

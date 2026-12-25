@@ -41,7 +41,7 @@ trait Report {                              Report 100                  trait Re
 
 // enum_declaration
 enum Side {                                 Side 100                    enum Side                       Enum Side
-case Left;                                  -                           enum Side                       -
+case Left;                                  Left 70                     enum Side                       -
 function turned() {                         turned 100                  function Side.turned            Function turned
 }                                           -                           function Side.turned            -
 }                                           -                           enum Side                       -
@@ -71,3 +71,9 @@ class Drawer {                              Drawer 100                  class Bo
 function open() {}                          open 100                    function Drawer.open            Function open
 }                                           -                           class Books\Till.Drawer         -
 }                                           -                           module Books\Till               -
+
+// enum_case
+enum Coin: int {                            Coin 100                    enum Coin                       Enum Coin
+case Penny = 1;                             Penny 70                    enum Coin                       -
+case Dime = 2;                              Dime 70                     enum Coin                       -
+}                                           -                           enum Coin                       -

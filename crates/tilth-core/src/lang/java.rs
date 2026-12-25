@@ -43,6 +43,7 @@ const DEFINES: Definitions = Definitions::by_kind(&[
     Row::new("enum_declaration", Thing::Enum),
     Row::new("constant_declaration", Thing::Constant).binding(declarators, |_, _| true),
     Row::new("field_declaration", Thing::Field).binding(declarators, |_, _| true),
+    Row::new("enum_constant", Thing::Field),
 ]);
 
 pub(crate) const SPEC: LangSpec = LangSpec {

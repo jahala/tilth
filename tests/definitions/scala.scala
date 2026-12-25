@@ -84,3 +84,10 @@ var localVar =
 def nested() =
 1
 }
+
+// simple_enum_case
+enum Coin {
+case Penny, Dime
+// full_enum_case
+case Note(size: Int)
+}

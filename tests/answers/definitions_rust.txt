@@ -21,7 +21,7 @@ byte: u8,                                   byte 70                     union Wo
 
 // field_declaration
 enum Line {                                 Line 100                    enum Line                       Enum Line
-Debit {                                     -                           enum Line                       -
+Debit {                                     Debit 70                    enum Line                       -
 amount: u8,                                 -                           enum Line                       -
 },                                          -                           enum Line                       -
 }                                           -                           enum Line                       -
@@ -30,7 +30,7 @@ amount: u8,                                 -                           enum Lin
 type Money = u8;                            Money 100                   type Money                      TypeAlias Money
 
 // enum_item
-enum Side { Left }                          Side 100                    enum Side                       Enum Side
+enum Side { Left }                          Left 70, Side 100           enum Side                       Enum Side
 
 // const_item
 const LIMIT: u8 = 1;                        LIMIT 80                    const LIMIT                     Constant LIMIT
@@ -90,3 +90,12 @@ use std::fmt;                               -                           -       
 // scoped_type_identifier
 impl shop::Audit for Ledger {               -                           -                               Impl Ledger
 }                                           -                           -                               -
+
+// enum_variant
+enum Coin {                                 Coin 100                    enum Coin                       Enum Coin
+Penny,                                      Penny 70                    enum Coin                       -
+Note(u8),                                   Note 70                     enum Coin                       -
+Bill {                                      Bill 70                     enum Coin                       -
+worth: u8,                                  -                           enum Coin                       -
+},                                          -                           enum Coin                       -
+}                                           -                           enum Coin                       -

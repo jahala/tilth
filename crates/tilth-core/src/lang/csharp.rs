@@ -57,6 +57,7 @@ const DEFINES: Definitions = Definitions::by_kind(&[
     variable(Thing::Constant).when(is_constant),
     variable(Thing::Field).when(is_field),
     variable(Thing::Variable),
+    Row::new("enum_member_declaration", Thing::Field),
 ]);
 
 const fn variable(thing: Thing) -> Row {

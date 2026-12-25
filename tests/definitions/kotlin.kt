@@ -83,3 +83,11 @@ fun make() {}
 
 // multi_variable_declaration
 val (first, _, third) = pair
+
+// enum_entry
+enum class Coin {
+PENNY, DIME,
+NOTE {
+fun worth() = 5
+}
+}

@@ -61,7 +61,7 @@ width: number;                              width 70                    property
 type Money = number;                        Money 100                   type Money                      TypeAlias Money
 
 // enum_declaration
-enum Side { Left }                          Side 100                    enum Side                       Enum Side
+enum Side { Left }                          Left 70, Side 100           enum Side                       Enum Side
 
 // lexical_declaration
 const LIMIT = 1, FLOOR = 0;                 FLOOR 80, LIMIT 80          const LIMIT                     Constant LIMIT, FLOOR
@@ -197,3 +197,10 @@ function ring(): void;                      ring 50                     function
 declare module "shop" {                     -                           module "shop"                   Module "shop"
 export function sell(): void;               sell 50                     export "shop".sell              Function sell, bodiless
 }                                           -                           module "shop"                   -
+
+// enum_assignment
+enum Coin {                                 Coin 100                    enum Coin                       Enum Coin
+Penny = 1,                                  Penny 70                    enum Coin                       -
+// property_identifier
+Dime,                                       Dime 70                     enum Coin                       -
+}                                           -                           enum Coin                       -

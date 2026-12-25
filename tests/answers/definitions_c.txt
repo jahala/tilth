@@ -22,7 +22,7 @@ char byte;                                  byte 70                     union wo
 
 // enum_specifier
 enum side {                                 side 100                    enum side                       Enum side
-LEFT                                        -                           enum side                       -
+LEFT                                        LEFT 70                     enum side                       -
 };                                          -                           enum side                       -
 
 // type_definition
@@ -45,14 +45,19 @@ struct nested { int inner; };               nested 100                  struct n
 
 // enum_specifier
 enum {                                      -                           -                               Enum unnamed enum
-RIGHT                                       -                           -                               -
+RIGHT                                       RIGHT 70                    -                               -
 };                                          -                           -                               -
 
 // declaration
 static struct bill {                        bill 100                    -                               Struct bill
 int total;                                  total 70                    struct bill                     -
 } bills[1];                                 -                           struct bill                     -
-enum { UP } way;                            -                           -                               Enum unnamed enum
+enum { UP } way;                            UP 70                       -                               Enum unnamed enum
 
 // type_definition
 typedef int coin, *coins_of;                coin 100, coins_of 100      type coin                       TypeAlias coin, coins_of
+
+// enumerator
+enum coin {                                 coin 100                    enum coin                       Enum coin
+PENNY, DIME = 2                             DIME 70, PENNY 70           enum coin                       -
+};                                          -                           enum coin                       -

@@ -29,7 +29,7 @@ type Money = Int                            Money 100                   type Mon
 
 // enum_definition
 enum Side {                                 Side 100                    enum Side                       Enum Side
-case Left                                   -                           enum Side                       -
+case Left                                   Left 70                     enum Side                       -
 def turned() =                              turned 100                  function Side.turned            Function turned
 1                                           -                           function Side.turned            -
 }                                           -                           enum Side                       -
@@ -85,3 +85,10 @@ var localVar =                              -                           function
 def nested() =                              -                           function nested                 -
 1                                           -                           function nested                 -
 }                                           -                           function locals                 -
+
+// simple_enum_case
+enum Coin {                                 Coin 100                    enum Coin                       -
+case Penny, Dime                            -                           enum Coin                       -
+// full_enum_case
+case Note(size: Int)                        -                           enum Coin                       -
+}                                           -                           enum Coin                       -

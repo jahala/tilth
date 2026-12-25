@@ -77,3 +77,13 @@ int amount() default 1;
 interface Bounds {
 int FLOOR = 1, CEILING = 2;
 }
+
+// enum_constant
+enum Coin {
+PENNY, DIME,
+@Deprecated NOTE(5) {
+int worth() {
+return 5;
+}
+};
+}

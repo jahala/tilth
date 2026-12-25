@@ -35,6 +35,12 @@ const DEFINES: Definitions = Definitions::by_kind(&[
     Row::new("property_declaration", Thing::Property).binding(declared, |part, name| {
         part.kind() == "identifier" && name != "_"
     }),
+    Row::new("enum_entry", Thing::Field).named_at(|entry, _| {
+        let mut children = entry.walk();
+        entry
+            .children(&mut children)
+            .find(|child| child.kind() == "identifier")
+    }),
     // Each property holds one, and the property defines the name. A syntax
     // error after `val x` can leave the `x` alone at the root.
     Row::new("variable_declaration", Thing::Variable).differs(Difference::ONLY_IN_OUTLINE),

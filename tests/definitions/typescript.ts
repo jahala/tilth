@@ -196,3 +196,10 @@ function ring(): void;
 declare module "shop" {
 export function sell(): void;
 }
+
+// enum_assignment
+enum Coin {
+Penny = 1,
+// property_identifier
+Dime,
+}
