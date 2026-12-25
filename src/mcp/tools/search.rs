@@ -9,7 +9,7 @@ use tilth_core::{BloomFilterCache, WalkConfig};
 use super::args::Args;
 use super::walk_for_call;
 use crate::scope::{self, ServerRoot};
-use crate::search::{self, Find, Names, Query};
+use crate::search::{self, Door, Find, Names, Query};
 use crate::types::estimate_tokens;
 
 /// What a `tilth_search` call asks for, read from its arguments.
@@ -101,6 +101,7 @@ pub(in crate::mcp) fn tool_search(
     .map_err(|e| e.to_string())?;
     let query = Query {
         find,
+        door: Door::Mcp,
         walk,
         context: context_path.as_deref(),
         full: request.full,
@@ -778,6 +779,80 @@ mod tests {
         let cache = OutlineCache::new();
         let bloom = Arc::new(BloomFilterCache::new());
         tool_search(args, &cache, &bloom, WalkConfig::default(), None).unwrap()
+    }
+
+    /// The notes a `kind` search for `query` gives in a file that defines and
+    /// calls two functions, below its header.
+    fn notes(kind: &str, query: &str, glob: &str) -> String {
+        let tmp = tempfile::tempdir().unwrap();
+        let code = "use std::fs;\nfn parse_cargo() {}\nfn parse_go(a: u8, b: u8) {}\n";
+        std::fs::write(tmp.path().join("m.rs"), code).unwrap();
+        let out = run_search(&serde_json::json!({
+            "query": query, "kind": kind, "scope": tmp.path(), "glob": glob,
+        }));
+        let (_, below) = out.split_once("— 0 matches").expect(&out);
+        below.rsplit_once("\n\n(").unwrap().0.to_owned()
+    }
+
+    #[test]
+    fn an_empty_answer_names_the_reading_that_finds_something() {
+        let pattern = "\n\n> Read as literal text. `kind: \"regex\"` reads it as a pattern: ";
+        for (kind, query, matches) in [
+            ("content", "^use ", "1 match."),
+            ("content", r"parse_\w+\(", "2 matches."),
+            ("symbol", "parse_cargo|parse_go", "2 matches."),
+        ] {
+            let note = format!("{pattern}{matches}");
+            assert_eq!(notes(kind, query, "*.rs"), note, "{kind} {query}");
+        }
+        assert_eq!(
+            notes("content", "parse_cargo, parse_go", "*.rs"),
+            "\n\n> Read as one text, comma included. `kind: \"regex\"` with query \
+             `parse_cargo|parse_go` reads it as a list: 2 matches."
+        );
+    }
+
+    /// No line where the other reading finds nothing in the files searched,
+    /// where there is none, and where the search was for a pattern.
+    #[test]
+    fn an_empty_answer_offers_no_reading_that_finds_nothing() {
+        for (kind, query, glob) in [
+            ("content", "absent_a,absent_b", "*.rs"),
+            ("content", "^absent ", "*.rs"),
+            ("content", "^use ", "*.md"),
+            ("content", "parse_cargo,parse_go", "*.md"),
+            ("content", "^use (", "*.rs"),
+            ("content", "absent(a, b)", "*.rs"),
+            ("content", "absent", "*.rs"),
+            ("symbol", "absent", "*.rs"),
+            ("regex", "^absent ", "*.rs"),
+        ] {
+            assert_eq!(notes(kind, query, glob), "", "{kind} {query} in {glob}");
+        }
+    }
+
+    /// A comma list is for names: a symbol search splits it, and a text
+    /// search takes its text as it is.
+    #[test]
+    fn a_comma_splits_names_and_no_text() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(
+            tmp.path().join("m.rs"),
+            "fn add(a: u8) {}\nadd(res, req);\n",
+        )
+        .unwrap();
+        let headers = |kind: &str| -> Vec<String> {
+            run_search(&serde_json::json!({
+                "query": "res, req", "kind": kind, "scope": tmp.path(),
+            }))
+            .lines()
+            .filter(|line| line.starts_with("# "))
+            .map(|line| line.split('"').nth(1).unwrap().to_owned())
+            .collect()
+        };
+        assert_eq!(headers("content"), ["res, req"]);
+        assert_eq!(headers("symbol"), ["res", "req"]);
+        assert_eq!(headers("callers"), ["res", "req"]);
     }
 
     /// `full` must reach both symbol dispatches. The handler hard-coded

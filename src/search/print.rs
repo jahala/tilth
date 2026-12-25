@@ -12,11 +12,12 @@ use tilth_core::program::siblings::ResolvedSibling;
 
 use super::answer::{
     Body, CallSites, CallerBody, CallerPart, Callers, Capped, Entry, Fence, FenceLine, Impact,
-    Layout, LeftOut, Locations, Overview, Part, Rows, Section, Site, Uncalled,
+    Layout, LeftOut, Locations, OtherReading, Overview, Part, Reading, Rows, Section, Site,
+    Uncalled,
 };
 use super::callers::{called_name, matched_by_name_note};
 use super::symbol::word_pattern;
-use super::{format_token_count, other_owners_note, unsearched_note, window};
+use super::{format_token_count, other_owners_note, unsearched_note, window, Door};
 use crate::format::{self, names_phrase, noun, rel, skipped_files_note};
 use crate::types::{estimate_tokens, FacetKind, Hit, HitKind, SearchResult, Skip, UsagesAre};
 
@@ -38,7 +39,7 @@ fn facet_name(kind: FacetKind) -> &'static str {
 
 /// `part`: its header, overview, entries, location list and notes, and what
 /// the fit left out. When it found nothing, the note on what was not
-/// searched comes first.
+/// searched comes first, then the one on another way to read the query.
 pub(super) fn part(out: &mut String, part: &Part<'_>) {
     let facts = part.facts;
     let [shown, ..] = part.counts();
@@ -55,6 +56,9 @@ pub(super) fn part(out: &mut String, part: &Part<'_>) {
     let found = facts.total_found > 0;
     if !found {
         out.push_str(&unsearched);
+    }
+    if let Some(other) = part.other_reading {
+        other_reading(out, other);
     }
     if let Some(overview) = &part.overview {
         file_overview(out, overview, &facts.scope);
@@ -82,6 +86,28 @@ pub(super) fn part(out: &mut String, part: &Part<'_>) {
     if let Some(left) = &part.left_out {
         let _ = write!(out, "\n\n{}", left_out(left, MATCHES));
     }
+}
+
+/// The line on another way to read the query: how it was read, how to ask for
+/// the other in the words of the caller's door, and what that finds.
+fn other_reading(out: &mut String, other: &OtherReading) {
+    let pattern = &other.pattern;
+    let (read, meant) = match other.reading {
+        Reading::Pattern => ("literal text", "a pattern"),
+        Reading::List => ("one text, comma included", "a list"),
+    };
+    let ask = match (other.door, other.reading) {
+        (Door::Cli, _) => format!("`/{pattern}/`"),
+        (Door::Mcp, Reading::Pattern) => "`kind: \"regex\"`".to_owned(),
+        (Door::Mcp, Reading::List) => format!("`kind: \"regex\"` with query `{pattern}`"),
+    };
+    let (one, many) = MATCHES;
+    let _ = write!(
+        out,
+        "\n\n> Read as {read}. {ask} reads it as {meant}: {} {}.",
+        other.matches,
+        noun(other.matches, one, many)
+    );
 }
 
 /// The line that ends an answer: what it is worth in tokens.

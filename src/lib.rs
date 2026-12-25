@@ -228,6 +228,7 @@ pub fn run(
             let budget = flags.budget.unwrap_or(budget::DEFAULT_BUDGET);
             let query = Query {
                 find,
+                door: search::Door::Cli,
                 walk,
                 context: None,
                 full: flags.full,

@@ -1,5 +1,6 @@
 use std::borrow::Cow;
 use std::path::{Path, PathBuf};
+use std::str::Lines;
 
 use super::{DiffLine, DiffLineKind, FileDiff, FileStatus, Hunk, ModeChange};
 use tilth_core::program::detection::is_generated_by_name;
@@ -14,261 +15,266 @@ pub(crate) fn is_generated(path: &Path) -> bool {
 /// Parse a unified diff into a list of `FileDiff`s. A file starts at a
 /// `diff --git` line, as git writes it, or at a `--- `/`+++ ` header pair
 /// followed by a hunk, as `diff -u` writes it.
-#[expect(clippy::too_many_lines, reason = "split by responsibility in #544")]
 pub(crate) fn parse_unified_diff(raw: &str) -> Vec<FileDiff> {
-    if raw.is_empty() {
-        return Vec::new();
-    }
-
-    let mut results: Vec<FileDiff> = Vec::new();
-
-    // Per-file state.
-    let mut path: Option<PathBuf> = None;
-    let mut old_path: Option<PathBuf> = None;
-    let mut status = FileStatus::Modified;
-    let mut old_mode: Option<u32> = None;
-    let mut mode: Option<ModeChange> = None;
-    let mut is_binary = false;
-    let mut hunks: Vec<Hunk> = Vec::new();
-    // A `diff --git` line came, and the `--- ` line naming the same file has
-    // not yet.
-    let mut git_header_open = false;
-
-    // Per-hunk state: the hunk, and the old and new number of its next line.
-    let mut current_hunk: Option<Hunk> = None;
-    let mut old_line: u32 = 0;
-    let mut new_line: u32 = 0;
-    // Old and new lines the hunk header says are still to come. While any
-    // are, a line is hunk content even when it looks like a header: a
-    // removed `-- x` (an SQL or Lua comment) reads `--- x`.
-    let mut old_left: u32 = 0;
-    let mut new_left: u32 = 0;
-
-    // Commit the current in-progress file (if any) to `results`. Hunks
-    // that no file header named are dropped, never handed to the next file.
-    macro_rules! flush_file {
-        () => {
-            if let Some(h) = current_hunk.take() {
-                hunks.push(h);
-            }
-            let file_hunks = std::mem::take(&mut hunks);
-            let file_old_path = old_path.take();
-            let file_mode_change = mode.take();
-            if let Some(p) = path.take() {
-                let generated = is_generated(&p);
-                results.push(FileDiff {
-                    path: p,
-                    old_path: file_old_path,
-                    status,
-                    mode: file_mode_change,
-                    hunks: file_hunks,
-                    is_generated: generated,
-                    is_binary,
-                });
-            }
-        };
-    }
-
+    let mut parser = Parser::default();
     let mut lines = raw.lines();
     while let Some(line) = lines.next() {
-        // ── Hunk body, counted ──────────────────────────────────────────────
-        if let Some(hunk) = current_hunk
-            .as_mut()
-            .filter(|_| old_left > 0 || new_left > 0)
-        {
-            // An empty line is a blank context line whose space was stripped.
-            let body = match line.as_bytes().first() {
-                Some(b'+') => Some((DiffLineKind::Added, &line[1..])),
-                Some(b'-') => Some((DiffLineKind::Removed, &line[1..])),
-                Some(b' ') => Some((DiffLineKind::Context, &line[1..])),
-                None => Some((DiffLineKind::Context, "")),
-                // `\ No newline at end of file`.
-                Some(b'\\') => continue,
-                // Not a hunk line, so the header counted wrong: the hunk
-                // ends here, and the line is read as a header below.
-                Some(_) => None,
-            };
-            if let Some((kind, content)) = body {
-                let number = if kind == DiffLineKind::Removed {
-                    old_line
-                } else {
-                    new_line
-                };
-                hunk.lines.push(DiffLine {
-                    kind,
-                    line: number,
-                    content: content.to_owned(),
-                });
-                if kind != DiffLineKind::Added {
-                    old_line += 1;
-                    old_left = old_left.saturating_sub(1);
-                }
-                if kind != DiffLineKind::Removed {
-                    new_line += 1;
-                    new_left = new_left.saturating_sub(1);
-                }
-                continue;
-            }
-            old_left = 0;
-            new_left = 0;
-        }
+        parser.read(line, &mut lines);
+    }
+    parser.end_file();
+    parser.files
+}
 
-        // ── New file header ─────────────────────────────────────────────────
-        if let Some(rest) = line.strip_prefix("diff --git ") {
-            flush_file!();
-            // Reset per-file state for the new file.
-            is_binary = false;
-            status = FileStatus::Modified;
-            git_header_open = true;
-            path = Some(git_header_path(rest));
-            continue;
-        }
+/// A diff read up to some line.
+#[derive(Default)]
+struct Parser {
+    /// The files that have ended.
+    files: Vec<FileDiff>,
+    file: Option<OpenFile>,
+    /// The hunk being read. One that no file header named is read too, so
+    /// its lines are not taken for headers, and then dropped.
+    hunk: Option<OpenHunk>,
+}
 
-        // ── Status markers ───────────────────────────────────────────────────
-        // An empty or a binary file has no `--- ` line, so only these tell
-        // that it is new or gone.
-        if line.starts_with("new file mode ") {
-            status = FileStatus::Added;
-            continue;
+impl Parser {
+    /// Read `line`, and from `rest` the `+++ ` line of a pair it starts.
+    fn read(&mut self, line: &str, rest: &mut Lines) {
+        let counted = self.hunk.as_mut().filter(|hunk| hunk.expects_lines());
+        if counted.is_some_and(|hunk| hunk.read_counted(line)) {
+            return;
         }
-        if line.starts_with("deleted file mode ") {
-            status = FileStatus::Deleted;
-            continue;
-        }
-        if let Some(old) = line.strip_prefix("old mode ") {
-            old_mode = file_mode(old);
-            continue;
-        }
-        if let Some(new) = line.strip_prefix("new mode ") {
-            mode = old_mode
-                .take()
-                .zip(file_mode(new))
-                .map(|(old, new)| ModeChange { old, new });
-            continue;
-        }
-        if let Some(from) = line.strip_prefix("rename from ") {
-            status = FileStatus::Renamed;
-            old_path = Some(path_from_bytes(&name(from)));
-            continue;
-        }
-        if let Some(from) = line.strip_prefix("copy from ") {
-            status = FileStatus::Copied;
-            old_path = Some(path_from_bytes(&name(from)));
-            continue;
-        }
-        if ["rename to ", "copy to ", "similarity index "]
-            .iter()
-            .any(|marker| line.starts_with(marker))
-        {
-            // The new path is already captured from `b/` above, and the
-            // similarity is metadata — skip.
-            continue;
-        }
-
-        // ── Binary marker ────────────────────────────────────────────────────
-        // `git diff --binary` writes the file's bytes instead of naming it.
-        if line == "GIT binary patch"
-            || (line.starts_with("Binary files ") && line.ends_with("differ"))
-        {
-            is_binary = true;
-            continue;
-        }
-
-        // ── `--- a/` / `+++ b/` ──────────────────────────────────────────────
-        if let Some(src) = line.strip_prefix("--- ") {
-            if !git_header_open {
-                // A file without a `diff --git` line, as `diff -u` writes
-                // it: `--- old`, `+++ new`, then a hunk.
-                let mut ahead = lines.clone();
-                let dst = ahead.next().and_then(|l| l.strip_prefix("+++ "));
-                let hunk_follows = ahead.next().is_some_and(|l| l.starts_with("@@ "));
-                if let Some(dst) = dst.filter(|_| hunk_follows) {
-                    lines.next();
-                    flush_file!();
-                    is_binary = false;
-                    (path, status) = plain_header_file(src, dst);
-                    continue;
-                }
+        if let Some(names) = line.strip_prefix("diff --git ") {
+            self.start_file(Some(OpenFile::from_git_header(names)));
+        } else if let Some(src) = line.strip_prefix("--- ") {
+            self.read_old_side(src, rest);
+        } else if let Some(ranges) = line.strip_prefix("@@ ") {
+            self.end_hunk();
+            self.hunk = OpenHunk::from_header(ranges);
+        } else {
+            let in_header = self.file.as_mut().is_some_and(|f| f.read_header(line));
+            if let Some(hunk) = self.hunk.as_mut().filter(|_| !in_header) {
+                hunk.read(line);
             }
-            git_header_open = false;
-            if src == "/dev/null" {
-                status = FileStatus::Added;
-            } else if let Some(old) =
-                header_path(src).and_then(|p| p.strip_prefix(b"a/").map(path_from_bytes))
-            {
-                // The old side's own path. It differs from the new one in a
-                // rename, and in a pair of files or directories outside
-                // git, where each side's path starts at its own root.
-                if path.as_ref() != Some(&old) {
-                    old_path.get_or_insert(old);
-                }
-            }
-            continue;
         }
-        if let Some(dst) = line.strip_prefix("+++ ") {
-            if dst == "/dev/null" {
-                status = FileStatus::Deleted;
-            }
-            continue;
-        }
-
-        // ── Hunk header ──────────────────────────────────────────────────────
-        if let Some(rest) = line.strip_prefix("@@ ") {
-            // Flush previous hunk.
-            if let Some(h) = current_hunk.take() {
-                hunks.push(h);
-            }
-            // Parse `@@ -old_start[,old_count] +new_start[,new_count] @@`
-            // Skip malformed hunks where the start line cannot be parsed.
-            if let Some((old_start, old_count, new_start, new_count)) = parse_hunk_header(rest) {
-                old_line = old_start;
-                new_line = new_start;
-                old_left = old_count;
-                new_left = new_count;
-                current_hunk = Some(Hunk {
-                    old_start,
-                    old_count,
-                    new_start,
-                    new_count,
-                    lines: Vec::new(),
-                });
-            }
-            continue;
-        }
-
-        // ── Diff content lines ───────────────────────────────────────────────
-        if let Some(hunk) = current_hunk.as_mut() {
-            // A removed line carries its old-file number, any other line its
-            // new-file number.
-            let mut push = |kind, line, content: &str| {
-                hunk.lines.push(DiffLine {
-                    kind,
-                    line,
-                    content: content.to_owned(),
-                });
-            };
-            if let Some(content) = line.strip_prefix('+') {
-                push(DiffLineKind::Added, new_line, content);
-                new_line += 1;
-            } else if let Some(content) = line.strip_prefix('-') {
-                push(DiffLineKind::Removed, old_line, content);
-                old_line += 1;
-            } else if let Some(content) = line.strip_prefix(' ') {
-                push(DiffLineKind::Context, new_line, content);
-                old_line += 1;
-                new_line += 1;
-            } else if line.starts_with('\\') {
-                // `\ No newline at end of file` — skip silently.
-            }
-            // Any other line inside a hunk (e.g. empty) — ignore.
-        }
-        // Lines before the first hunk (index lines, mode changes, etc.) — ignore.
     }
 
-    // Flush the final file.
-    flush_file!();
+    /// Read a `--- src` line: the old side of the file a `diff --git` line
+    /// opened, or the start of a file without one, as `diff -u` writes it:
+    /// `--- old`, `+++ new`, then a hunk.
+    fn read_old_side(&mut self, src: &str, rest: &mut Lines) {
+        let file = self.file.as_mut();
+        let in_git_header = file.is_some_and(|f| std::mem::take(&mut f.awaits_old_side));
+        if !in_git_header {
+            let mut ahead = rest.clone();
+            let dst = ahead.next().and_then(|line| line.strip_prefix("+++ "));
+            let hunk_follows = ahead.next().is_some_and(|line| line.starts_with("@@ "));
+            if let Some(dst) = dst.filter(|_| hunk_follows) {
+                rest.next();
+                self.start_file(OpenFile::from_plain_header(src, dst));
+                return;
+            }
+        }
+        if let Some(file) = &mut self.file {
+            file.read_old_side(src);
+        }
+    }
 
-    results
+    fn start_file(&mut self, file: Option<OpenFile>) {
+        self.end_file();
+        self.file = file;
+    }
+
+    fn end_file(&mut self) {
+        self.end_hunk();
+        self.files.extend(self.file.take().map(|file| file.diff));
+    }
+
+    fn end_hunk(&mut self) {
+        if let (Some(hunk), Some(file)) = (self.hunk.take(), &mut self.file) {
+            file.diff.hunks.push(hunk.hunk);
+        }
+    }
+}
+
+/// A file whose header or hunks are being read.
+struct OpenFile {
+    diff: FileDiff,
+    /// The mode an `old mode` line gave, until `new mode` completes it.
+    old_mode: Option<u32>,
+    /// A `diff --git` line opened the file, and the `--- ` line naming the
+    /// same file has not come yet.
+    awaits_old_side: bool,
+}
+
+impl OpenFile {
+    fn new(path: PathBuf, status: FileStatus, awaits_old_side: bool) -> Self {
+        Self {
+            diff: FileDiff {
+                is_generated: is_generated(&path),
+                path,
+                old_path: None,
+                status,
+                mode: None,
+                hunks: Vec::new(),
+                is_binary: false,
+            },
+            old_mode: None,
+            awaits_old_side,
+        }
+    }
+
+    /// The file that a `diff --git` line with these `names` opens.
+    fn from_git_header(names: &str) -> Self {
+        Self::new(git_header_path(names), FileStatus::Modified, true)
+    }
+
+    /// The file that a `--- src`/`+++ dst` pair opens. `None` when neither
+    /// side names one.
+    fn from_plain_header(src: &str, dst: &str) -> Option<Self> {
+        let (path, status) = plain_header_file(src, dst);
+        Some(Self::new(path?, status, false))
+    }
+
+    /// Read the `src` of the `--- ` line that a `diff --git` line announced.
+    fn read_old_side(&mut self, src: &str) {
+        if src == "/dev/null" {
+            self.diff.status = FileStatus::Added;
+        } else if let Some(old) =
+            header_path(src).and_then(|p| p.strip_prefix(b"a/").map(path_from_bytes))
+        {
+            // The old side's own path. It differs from the new one in a
+            // rename, and in a pair of files or directories outside
+            // git, where each side's path starts at its own root.
+            if self.diff.path != old {
+                self.diff.old_path.get_or_insert(old);
+            }
+        }
+    }
+
+    /// Read `line` when it is one of a file's header lines; whether it was.
+    fn read_header(&mut self, line: &str) -> bool {
+        let diff = &mut self.diff;
+        // An empty or a binary file has no `--- ` line, so only these two
+        // tell that it is new or gone.
+        if line.starts_with("new file mode ") {
+            diff.status = FileStatus::Added;
+        } else if line.starts_with("deleted file mode ") {
+            diff.status = FileStatus::Deleted;
+        } else if let Some(old) = line.strip_prefix("old mode ") {
+            self.old_mode = file_mode(old);
+        } else if let Some(new) = line.strip_prefix("new mode ") {
+            let sides = self.old_mode.take().zip(file_mode(new));
+            diff.mode = sides.map(|(old, new)| ModeChange { old, new });
+        } else if let Some(from) = line.strip_prefix("rename from ") {
+            diff.status = FileStatus::Renamed;
+            diff.old_path = Some(path_from_bytes(&name(from)));
+        } else if let Some(from) = line.strip_prefix("copy from ") {
+            diff.status = FileStatus::Copied;
+            diff.old_path = Some(path_from_bytes(&name(from)));
+        } else if line == "GIT binary patch"
+            || (line.starts_with("Binary files ") && line.ends_with("differ"))
+        {
+            // `git diff --binary` writes the file's bytes instead of naming it.
+            diff.is_binary = true;
+        } else if let Some(dst) = line.strip_prefix("+++ ") {
+            // The path itself came with the line that opened the file.
+            if dst == "/dev/null" {
+                diff.status = FileStatus::Deleted;
+            }
+        } else {
+            return false;
+        }
+        true
+    }
+}
+
+/// A hunk whose lines are being read.
+struct OpenHunk {
+    hunk: Hunk,
+    /// The old and the new number of its next line.
+    old_line: u32,
+    new_line: u32,
+    /// Old and new lines its header says are still to come. While any are, a
+    /// line is the hunk's even when it looks like a header: a removed `-- x`
+    /// (an SQL or Lua comment) reads `--- x`.
+    old_left: u32,
+    new_left: u32,
+}
+
+impl OpenHunk {
+    /// The hunk that a line `@@ ` and then `ranges` opens. `None` when its
+    /// start lines cannot be read.
+    fn from_header(ranges: &str) -> Option<Self> {
+        let (old_start, old_count, new_start, new_count) = parse_hunk_header(ranges)?;
+        Some(Self {
+            hunk: Hunk {
+                old_start,
+                old_count,
+                new_start,
+                new_count,
+                lines: Vec::new(),
+            },
+            old_line: old_start,
+            new_line: new_start,
+            old_left: old_count,
+            new_left: new_count,
+        })
+    }
+
+    fn expects_lines(&self) -> bool {
+        self.old_left > 0 || self.new_left > 0
+    }
+
+    /// Read `line`, one the header counted; whether it was the hunk's. When
+    /// it was not, the header counted wrong and expects no more.
+    fn read_counted(&mut self, line: &str) -> bool {
+        if line.is_empty() {
+            // A blank context line whose space was stripped.
+            self.push(DiffLineKind::Context, "");
+            return true;
+        }
+        let is_own = self.read(line);
+        if !is_own {
+            self.old_left = 0;
+            self.new_left = 0;
+        }
+        is_own
+    }
+
+    /// Read `line` when it is marked as a hunk's; whether it was.
+    fn read(&mut self, line: &str) -> bool {
+        let kind = match line.as_bytes().first() {
+            Some(b'+') => DiffLineKind::Added,
+            Some(b'-') => DiffLineKind::Removed,
+            Some(b' ') => DiffLineKind::Context,
+            // `\ No newline at end of file`.
+            Some(b'\\') => return true,
+            _ => return false,
+        };
+        self.push(kind, &line[1..]);
+        true
+    }
+
+    fn push(&mut self, kind: DiffLineKind, content: &str) {
+        let line = if kind == DiffLineKind::Removed {
+            self.old_line
+        } else {
+            self.new_line
+        };
+        self.hunk.lines.push(DiffLine {
+            kind,
+            line,
+            content: content.to_owned(),
+        });
+        if kind != DiffLineKind::Added {
+            self.old_line += 1;
+            self.old_left = self.old_left.saturating_sub(1);
+        }
+        if kind != DiffLineKind::Removed {
+            self.new_line += 1;
+            self.new_left = self.new_left.saturating_sub(1);
+        }
+    }
 }
 
 /// The file mode a header line gives, which git writes in octal.

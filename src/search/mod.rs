@@ -7,6 +7,7 @@ mod fit;
 mod locations;
 pub(crate) mod print;
 pub mod rank;
+pub(crate) mod shape;
 #[cfg(test)]
 pub(crate) mod spec_tests;
 pub mod symbol;
@@ -22,6 +23,7 @@ use crate::error::{suggest_similar, Error, QueryFault};
 use crate::format::{self, names_phrase, rel, skipped_files_note, skipped_notes, FILES_SHOWN};
 use crate::scope::is_denied;
 use crate::types::{SearchResult, Skip};
+use answer::{OtherReading, Reading};
 use tilth_core::program::cache::OutlineCache;
 use tilth_core::{BloomFilterCache, Walk};
 
@@ -131,6 +133,7 @@ pub(crate) fn file_metadata(path: &Path) -> (u32, SystemTime) {
 /// One search, as either door asks for it.
 pub(crate) struct Query<'a> {
     pub find: Find<'a>,
+    pub door: Door,
     pub walk: Walk<'a>,
     /// The file the caller works in: hits near it rank first.
     pub context: Option<&'a Path>,
@@ -141,6 +144,14 @@ pub(crate) struct Query<'a> {
     /// Tokens the answer may take. Each door supplies its default, and
     /// `u64::MAX` sets no cap.
     pub budget: u64,
+}
+
+/// The door a search came through. An answer that says how to ask again says
+/// it in that door's words.
+#[derive(Clone, Copy)]
+pub(crate) enum Door {
+    Cli,
+    Mcp,
 }
 
 /// What a search looks for.
@@ -247,8 +258,9 @@ fn guessed(
             }
             let (pattern, is_regex) = parse_pattern(path);
             let text = content::search(pattern, walk, is_regex, context, full)?;
-            if text.total_found > 0 || !text.past_line_bound.is_empty() {
-                return show(&text);
+            let other = other_reading(&text, query);
+            if text.total_found > 0 || !text.past_line_bound.is_empty() || other.is_some() {
+                return Ok(fitted(&text, other.as_ref(), query, cache, bloom));
             }
             let missing = walk.scope.join(path);
             Err(if is_denied(&missing) {
@@ -294,6 +306,34 @@ fn guessed(
             nothing(empty, words.first().copied().unwrap_or(phrase))
         }
     }
+}
+
+/// Another way to read a query that `found` nothing, when a search for it over
+/// the same walk finds something: a text or name with a sign of a pattern as
+/// that pattern, and a text that lists names as any of them.
+fn other_reading(found: &SearchResult, query: &Query<'_>) -> Option<OtherReading> {
+    if found.total_found > 0 || matches!(query.find, Find::Regex(_)) {
+        return None;
+    }
+    let text = found.query.as_str();
+    let (reading, pattern) = if shape::has_pattern_sign(text) {
+        (Reading::Pattern, text.to_owned())
+    } else if shape::lists_names(text) {
+        let names: Vec<_> = Names::split(text).map(regex_syntax::escape).collect();
+        (Reading::List, names.join("|"))
+    } else {
+        return None;
+    };
+    // A text that is no valid pattern cannot be read as one.
+    let matches = content::search(&pattern, query.walk, true, None, false)
+        .ok()?
+        .total_found;
+    (matches > 0).then_some(OtherReading {
+        reading,
+        pattern,
+        matches,
+        door: query.door,
+    })
 }
 
 /// One to five distinct names, trimmed, in the order given.
@@ -391,10 +431,22 @@ fn printed(part: &answer::Part<'_>) -> String {
     out
 }
 
-/// The answer to one search: its part, fitted to the budget, and the token
-/// footer.
+/// The answer to one search, with another way to read a query that found
+/// nothing.
 fn single(
     found: &SearchResult,
+    query: &Query<'_>,
+    cache: &OutlineCache,
+    bloom: &BloomFilterCache,
+) -> String {
+    let other = other_reading(found, query);
+    fitted(found, other.as_ref(), query, cache, bloom)
+}
+
+/// One search's part, fitted to the budget, and the token footer.
+fn fitted(
+    found: &SearchResult,
+    other_reading: Option<&OtherReading>,
     query: &Query<'_>,
     cache: &OutlineCache,
     bloom: &BloomFilterCache,
@@ -404,7 +456,10 @@ fn single(
         print::footer(&mut out);
         out
     };
-    let mut parts = vec![enrich::enrich(found, query, cache, bloom)];
+    let mut parts = vec![answer::Part {
+        other_reading,
+        ..enrich::enrich(found, query, cache, bloom)
+    }];
     locations::add(&mut parts);
     let room = crate::fit::bytes(query.budget);
     fit::parts(parts, room, query.budget, |part| with_footer(part).len())
@@ -438,6 +493,7 @@ mod tests {
     fn answer_to(find: Find<'_>, walk: Walk<'_>, expand: usize, budget: u64) -> String {
         let query = Query {
             find,
+            door: Door::Mcp,
             walk,
             context: None,
             full: false,
@@ -2065,6 +2121,58 @@ mod tests {
             let note = format!("0 matches\n\n> 1 file holds {held} past the first 500 KB");
             assert!(out.contains(&note), "{out}");
         }
+    }
+
+    /// Every way the CLI reads a query as text or a name says how to ask for
+    /// the pattern, when the pattern finds something.
+    #[test]
+    fn an_empty_cli_answer_names_the_pattern_that_finds_something() {
+        let dir = folder(&[("m.rs", "use a/b;\nfn probe() {}\nfn other() {}\n")]);
+        for (query, matches) in [
+            ("^use ", "1 match"),
+            ("probe()|other()", "2 matches"),
+            ("^use$|^fn", "2 matches"),
+            ("b;$", "1 match"),
+            ("absent|a/b", "1 match"),
+        ] {
+            let note = format!(
+                "0 matches\n\n> Read as literal text. `/{query}/` reads it as a pattern: {matches}."
+            );
+            let out = cli(query, dir.path()).unwrap();
+            assert!(out.contains(&note), "{out}");
+            let asked = cli(&format!("/{query}/"), dir.path()).unwrap();
+            assert!(asked.contains(&format!("— {matches}\n")), "{asked}");
+        }
+        let nothing = cli("^absent ", dir.path()).unwrap();
+        assert!(nothing.contains("0 matches\n\n("), "{nothing}");
+        assert!(matches!(
+            cli("absent|a/c", dir.path()),
+            Err(Error::NotFound { .. })
+        ));
+    }
+
+    /// The CLI guesses that names with commas between them are a list, and
+    /// each name's header says so. Anything else with a comma is one text.
+    #[test]
+    fn a_cli_comma_splits_names_and_no_text() {
+        let dir = folder(&[("m.rs", "call(res, req);\n// TODO, FIXME: both\n")]);
+        for (query, read) in [
+            ("TODO, FIXME", &["TODO", "FIXME"][..]),
+            ("(res, req)", &["(res, req)"]),
+            ("FIXME: a, b", &["FIXME: a, b"]),
+        ] {
+            let out = cli(query, dir.path()).unwrap();
+            let headers = out.lines().filter(|line| line.starts_with("# Search: "));
+            let names: Vec<_> = headers.map(|h| h.split('"').nth(1).unwrap()).collect();
+            assert_eq!(names, read, "{out}");
+        }
+        let walk = Walk::new(dir.path(), WalkConfig::default());
+        let flags = crate::Flags {
+            callers: true,
+            ..crate::Flags::default()
+        };
+        let out = crate::run("call, res", walk, flags, &OutlineCache::new()).unwrap();
+        assert_eq!(out.matches("# Callers of ").count(), 2, "{out}");
     }
 
     #[test]

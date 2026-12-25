@@ -24,7 +24,6 @@ pub(crate) const IMPORTS: ImportRules = ImportRules {
         max_depth: None,
         read,
     },
-    is_line,
     is_external,
     source_in: source_by_shape,
     resolver: Some(Resolver {
@@ -41,21 +40,6 @@ pub(crate) const IMPORTS: ImportRules = ImportRules {
     }),
     private_names: None,
 };
-
-/// Whether `line` opens an `import` or holds a re-export. `import(…)` and
-/// `import.meta` are expressions, and an `export { a }` that names no module
-/// imports none.
-fn is_line(line: &str) -> bool {
-    if let Some(rest) = line.strip_prefix("import") {
-        return rest.starts_with([' ', '{', '*', '"', '\'']);
-    }
-    line.strip_prefix("export").is_some_and(|rest| {
-        let rest = rest.trim_start();
-        let names = rest.strip_prefix("type ").unwrap_or(rest);
-        let names_module = |rest: &str| rest.trim_start().starts_with(['"', '\'']);
-        names.starts_with(['{', '*']) && names.split("from").skip(1).any(names_module)
-    })
-}
 
 fn is_external(source: &str) -> bool {
     !(source.starts_with('.') || source.starts_with("@/") || source.starts_with("~/"))

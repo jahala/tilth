@@ -67,6 +67,7 @@ pub(super) fn enrich<'a>(
     };
     Part {
         facts: found,
+        other_reading: None,
         overview,
         layout,
         locations: None,
@@ -107,6 +108,7 @@ impl<'r> Reader<'r> {
     pub(super) fn several<'a>(&mut self, found: &'a SearchResult) -> Part<'a> {
         Part {
             facts: found,
+            other_reading: None,
             overview: None,
             layout: Layout::Linear(self.entries(&found.matches.iter().collect::<Vec<_>>())),
             locations: None,

@@ -572,6 +572,7 @@ mod tests {
         };
         Part {
             facts,
+            other_reading: None,
             overview: overview.then(|| crate::search::answer::Overview {
                 path: PathBuf::from("/r/target.rs"),
                 lines: 120,
@@ -717,6 +718,7 @@ mod tests {
         let targets = ["new", "route"];
         let query = crate::search::Query {
             find: crate::search::Find::Text(""),
+            door: crate::search::Door::Mcp,
             walk: Walk::new(&tree.scope, WalkConfig::default()),
             context: None,
             full: true,
