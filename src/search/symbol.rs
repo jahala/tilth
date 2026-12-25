@@ -14,11 +14,11 @@ use tilth_core::program::scope::{
 };
 use tilth_core::program::table::spec;
 use tilth_core::program::treesitter::{
-    declared_name, decorators_start, extract_definition_name, extract_impl_trait,
-    extract_impl_type, extract_implemented_interfaces, is_body_of, is_or_body_of, node_text_simple,
-    rebinds, NodeTextMode, PASS_THROUGH_KINDS, WRAPPER_KINDS,
+    NodeTextMode, PASS_THROUGH_KINDS, WRAPPER_KINDS, declared_name, decorators_start,
+    extract_definition_name, extract_impl_trait, extract_impl_type, extract_implemented_interfaces,
+    is_body_of, is_or_body_of, node_text_simple, rebinds,
 };
-use tilth_core::{detect_file_type_with_content, FileType, Lang, Walk};
+use tilth_core::{FileType, Lang, Walk, detect_file_type_with_content};
 
 use crate::error::{Error, QueryFault};
 use crate::search::rank;
@@ -26,8 +26,8 @@ use crate::types::{
     FileMatches, Hit, HitKind, OtherOwner, SearchResult, Skip, Skipped, UnreadSide, UsagesAre,
 };
 use grep_regex::RegexMatcher;
-use grep_searcher::sinks::UTF8;
 use grep_searcher::Searcher;
+use grep_searcher::sinks::UTF8;
 
 const MAX_MATCHES: usize = 10;
 
@@ -1521,9 +1521,11 @@ Body to end.
         assert!(result.matches[0].path.ends_with("definitions.js"));
         assert!(result.matches[0].is_definition());
         assert!(result.matches[0].weight() < 60);
-        assert!(result.matches[1..]
-            .iter()
-            .all(|m| m.path == docs && m.is_definition()));
+        assert!(
+            result.matches[1..]
+                .iter()
+                .all(|m| m.path == docs && m.is_definition())
+        );
     }
 
     /// What the project's code declares comes before a body in an example or

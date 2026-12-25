@@ -5,8 +5,8 @@
 
 mod resolve;
 
-pub(crate) use resolve::{reached_by_import, resolves_imports, Taken};
-pub use resolve::{resolve_related_files, resolve_units, Unit};
+pub(crate) use resolve::{Taken, reached_by_import, resolves_imports};
+pub use resolve::{Unit, resolve_related_files, resolve_units};
 
 use streaming_iterator::StreamingIterator;
 

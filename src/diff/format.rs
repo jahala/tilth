@@ -4,13 +4,13 @@ use std::path::Path;
 
 use crate::fit::counted;
 use crate::format::{names_phrase, noun, rel, skipped_files_note};
-use crate::types::{estimate_tokens, Skip};
+use crate::types::{Skip, estimate_tokens};
 use tilth_core::program::shown;
 
 use super::fit::{Doc, Item, Part, Section};
 use super::{
-    qualified, Answer, ChangeType, CommitSummary, DiffLineKind, Edit, FileOverlay, FileStatus,
-    Function, Gap, MatchConfidence, Nothing, OtherEnd, Span, SymbolChange, ViewLine, Warning,
+    Answer, ChangeType, CommitSummary, DiffLineKind, Edit, FileOverlay, FileStatus, Function, Gap,
+    MatchConfidence, Nothing, OtherEnd, Span, SymbolChange, ViewLine, Warning, qualified,
 };
 
 // ---------------------------------------------------------------------------
@@ -121,7 +121,14 @@ fn format_overview(
 /// diffs: `3 files; symbols: 2 changed and 1 new`. A move counts once, though
 /// both its files show it.
 fn tally<'a>(diffs: impl IntoIterator<Item = &'a [FileOverlay]>) -> String {
-    let [mut n, mut changed, mut new, mut deleted, mut renamed, mut moved] = [0_usize; 6];
+    let [
+        mut n,
+        mut changed,
+        mut new,
+        mut deleted,
+        mut renamed,
+        mut moved,
+    ] = [0_usize; 6];
     for files in diffs {
         n += files.len();
         let mut moves = HashSet::new();
@@ -1018,7 +1025,9 @@ mod tests {
         assert!(crate::fit::fits(&out, 500), "{out}");
         assert!(out.contains("  +   1| let value"), "{out}");
         assert!(
-            out.ends_with("(budget: 500). Read L42-53 of src/lib.rs with tilth_read, or pass a larger budget."),
+            out.ends_with(
+                "(budget: 500). Read L42-53 of src/lib.rs with tilth_read, or pass a larger budget."
+            ),
             "{out}"
         );
     }
@@ -1510,7 +1519,7 @@ mod tests {
         reason = "by design: the test reads the source it checks"
     )]
     fn the_printer_reads_nothing() {
-        use crate::search::print::tests::{identifiers, READS};
+        use crate::search::print::tests::{READS, identifiers};
         for file in ["format.rs", "fit.rs"] {
             let path = Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("src/diff")

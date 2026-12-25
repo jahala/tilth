@@ -2,8 +2,8 @@
 
 use std::path::{Path, PathBuf};
 
-use tilth_core::program::lang::outline_language;
 use tilth_core::Lang;
+use tilth_core::program::lang::outline_language;
 
 /// A word, a sign or a string of a file's code.
 pub struct Token<'a> {

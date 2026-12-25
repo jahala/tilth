@@ -19,7 +19,7 @@ use std::sync::mpsc;
 use std::time::Duration;
 use tilth_core::program::{canonical, shown};
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 /// What one server run printed: its responses.
 struct Run {
     responses: Vec<Value>,

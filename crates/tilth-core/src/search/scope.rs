@@ -11,7 +11,7 @@ use crate::cache::OutlineCache;
 use crate::lang::definitions::{Definition, Reader, Thing};
 use crate::lang::table::spec;
 use crate::lang::treesitter::{
-    node_text_simple, NodeTextMode, DECORATOR_KINDS, PASS_THROUGH_KINDS, WRAPPER_KINDS,
+    DECORATOR_KINDS, NodeTextMode, PASS_THROUGH_KINDS, WRAPPER_KINDS, node_text_simple,
 };
 use crate::parsed::Parsed;
 use crate::types::Lang;

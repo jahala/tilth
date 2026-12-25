@@ -8,7 +8,7 @@ use tilth_core::program::cache::OutlineCache;
 use tilth_core::program::shown;
 use tilth_core::program::walk::base_walk_builder;
 use tilth_core::{
-    detect_file_type, detect_file_type_with_content, FileType, Outline, OutlineKind, WalkConfig,
+    FileType, Outline, OutlineKind, WalkConfig, detect_file_type, detect_file_type_with_content,
 };
 
 /// Generate a structural codebase map.
@@ -262,7 +262,14 @@ mod tests {
         (
             "main.go",
             tilth_core::program::fixtures::GO_DECLARATIONS_FIXTURE,
-            &["StatusActive", "StatusInactive", "Version", "GlobalCounter", "Server", "NewServer"],
+            &[
+                "StatusActive",
+                "StatusInactive",
+                "Version",
+                "GlobalCounter",
+                "Server",
+                "NewServer",
+            ],
         ),
         (
             "App.java",
@@ -278,14 +285,25 @@ mod tests {
             "shapes.c",
             tilth_core::program::fixtures::C_DEFINITIONS_FIXTURE,
             &[
-                "point", "number", "color", "point_t", "compare_fn", "add", "make", "label",
-                "pick", "origin", "main",
+                "point",
+                "number",
+                "color",
+                "point_t",
+                "compare_fn",
+                "add",
+                "make",
+                "label",
+                "pick",
+                "origin",
+                "main",
             ],
         ),
         (
             "shapes.cpp",
             tilth_core::program::fixtures::CPP_DEFINITIONS_FIXTURE,
-            &["ref", "Shape", "sides", "geo", "biggest", "c_entry", "Size", "Mode"],
+            &[
+                "ref", "Shape", "sides", "geo", "biggest", "c_entry", "Size", "Mode",
+            ],
         ),
         (
             "app.rb",

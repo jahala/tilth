@@ -11,7 +11,7 @@ use super::answer::{
     Body, CallSites, CallerBody, CallerPart, Callers, Entry, Facet, Layout, LeftOut, Locations,
     Part, Site,
 };
-use super::{print, ShownBody};
+use super::{ShownBody, print};
 
 /// One thing a fit keeps or leaves out.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -903,10 +903,12 @@ mod tests {
     fn parts_fit_together_or_hold_only_their_floors_and_each_keeps_its_header() {
         each_several_fit(|whole, room, fitted| {
             assert_eq!(fitted.len(), whole.len());
-            assert!(fitted
-                .iter()
-                .zip(whole)
-                .all(|(f, w)| std::ptr::eq(f.facts, w.facts)));
+            assert!(
+                fitted
+                    .iter()
+                    .zip(whole)
+                    .all(|(f, w)| std::ptr::eq(f.facts, w.facts))
+            );
             let used: usize = fitted.iter().map(len).sum();
             let floors = fitted.iter().all(|p| p.counts() == [0; 4]);
             assert!(used <= room || floors, "{used} bytes in {room}");

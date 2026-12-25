@@ -17,7 +17,7 @@ use std::io::Write as _;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 /// Run `tilth --mcp` from `launch`, with its start-up overview on, send it
 /// `messages`, close its stdin, and return the text of each tool result, by

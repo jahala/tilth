@@ -19,11 +19,7 @@ use crate::read::fit;
 const OUTLINE_CAP: usize = 100; // max outline lines for huge files
 
 pub(crate) fn max_lines(capped: bool) -> usize {
-    if capped {
-        OUTLINE_CAP
-    } else {
-        usize::MAX
-    }
+    if capped { OUTLINE_CAP } else { usize::MAX }
 }
 
 /// The outline of `content`, the file at `path`, by its file type, listing at
@@ -310,7 +306,7 @@ fn with_omission_note(outline: String, max_lines: usize) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{code, shown, with_omission_note, Outline};
+    use super::{Outline, code, shown, with_omission_note};
     use std::fmt::Write as _;
     use std::path::Path;
     use tilth_core::Lang;

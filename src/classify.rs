@@ -1,7 +1,7 @@
 use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 
-use tilth_core::{detect_file_type, FileType};
+use tilth_core::{FileType, detect_file_type};
 
 use crate::error::{Error, QueryFault};
 use crate::search::shape::{is_symbol_name, lists_names};

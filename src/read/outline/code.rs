@@ -164,7 +164,7 @@ fn with_tests<'a>(mut rows: Vec<Row<'a>>, tests: &'a [TestEntry]) -> Vec<Row<'a>
         })
         .collect();
     rows.extend(tests);
-    rows.sort_by_key(|row| row.place().0 .0);
+    rows.sort_by_key(|row| row.place().0.0);
     rows
 }
 

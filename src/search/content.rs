@@ -9,10 +9,10 @@ use crate::search::rank;
 use crate::types::{FacetTotals, FileMatches, Hit, HitKind, SearchResult, Skipped, UsagesAre};
 use grep_matcher::Matcher;
 use grep_regex::RegexMatcher;
-use grep_searcher::sinks::UTF8;
 use grep_searcher::Searcher;
-use tilth_core::program::source::{file_holds, LineBlocks, OpenFile, MAX_LINE_LEN, STREAM_CHUNK};
+use grep_searcher::sinks::UTF8;
 use tilth_core::Walk;
+use tilth_core::program::source::{LineBlocks, MAX_LINE_LEN, OpenFile, STREAM_CHUNK, file_holds};
 
 const MAX_MATCHES: usize = 10;
 const FULL_MAX_MATCHES: usize = 100;

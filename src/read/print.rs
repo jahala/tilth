@@ -5,14 +5,14 @@ use std::borrow::Cow;
 use std::fmt::Write as _;
 use std::path::Path;
 
-use super::fit::{argument, rows, Holds, Lines, Text};
+use super::fit::{Holds, Lines, Text, argument, rows};
 use super::outline;
 use super::{
-    outline_saves_enough, Batch, Block, Body, FileAnswer, Head, Outlined, Related, Show, Whole,
+    Batch, Block, Body, FileAnswer, Head, Outlined, Related, Show, Whole, outline_saves_enough,
 };
 use crate::fit::{bytes, counted, fair_share, left_out, longest};
 use crate::format;
-use crate::types::{estimate_tokens, ViewMode};
+use crate::types::{ViewMode, estimate_tokens};
 use tilth_core::program::shown;
 use tilth_core::{OutlineEntry, Unit};
 
@@ -381,11 +381,7 @@ pub(super) const LOSSY: &str = " (not valid UTF-8; invalid bytes replaced, hash 
 
 impl Head {
     fn warning(&self) -> &'static str {
-        if self.lossy {
-            LOSSY
-        } else {
-            ""
-        }
+        if self.lossy { LOSSY } else { "" }
     }
 
     fn header(&self, mode: ViewMode) -> String {
@@ -553,8 +549,8 @@ fn stripped(head: &Head, text: &str, skip: &std::collections::HashSet<u32>) -> T
 mod tests {
     use std::path::Path;
 
-    use tilth_core::program::lang::outline_language;
     use tilth_core::Lang;
+    use tilth_core::program::lang::outline_language;
 
     /// What the printer may take from the read module: the answer's types,
     /// the fit and outline modules, and the pure rule OGATE shares with the
@@ -640,7 +636,7 @@ mod tests {
     /// resolution of a path or the clock.
     #[test]
     fn the_printer_reads_nothing() {
-        use crate::search::print::tests::{identifiers, READS};
+        use crate::search::print::tests::{READS, identifiers};
         let code = printer_code();
         let names = identifiers(&code);
         let reads: Vec<&str> = READS

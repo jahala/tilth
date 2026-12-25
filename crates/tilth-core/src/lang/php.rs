@@ -6,8 +6,8 @@ use tree_sitter::Node;
 
 use crate::lang::definitions::{Definitions, Row, Thing};
 use crate::lang::import_rules::{
-    ancestors, compact, is_under, join_path, last_name, module_by_stem, source_by_shape, text,
     Binding, Import, ImportRules, Members, Package, Reference, Resolver, Statements, Target,
+    ancestors, compact, is_under, join_path, last_name, module_by_stem, source_by_shape, text,
 };
 use crate::lang::spec::{
     CallForms, EntryRules, LangSpec, NameRule, OutlineWords, StdlibRule, TestRules,

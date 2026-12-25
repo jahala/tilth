@@ -1,7 +1,7 @@
 //! Shared tree-sitter utilities used by symbol search and caller search.
 
-use std::collections::hash_map::Entry;
 use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 use std::sync::{LazyLock, Mutex};
 
 /// Nodes that wrap a declaration to add a modifier: `export`, Python
@@ -531,8 +531,7 @@ mod tests {
 
     #[test]
     fn node_text_mode_controls_multiline_truncation() {
-        let first_line =
-            "pub fn very_long_function_name_with_enough_characters_to_force_truncation_for_outline_test() {";
+        let first_line = "pub fn very_long_function_name_with_enough_characters_to_force_truncation_for_outline_test() {";
         let source = format!("{first_line}\n}}\n");
         let lines: Vec<&str> = source.lines().collect();
         let parsed = Parsed::new(source.clone(), Lang::Rust).expect("rust source should parse");
@@ -551,7 +550,7 @@ mod tests {
         );
     }
     use crate::lang::outline_language;
-    use crate::parsed::{parse, Parsed};
+    use crate::parsed::{Parsed, parse};
     use crate::types::Lang;
 
     /// Depth-first search for the first descendant node of the given kind.

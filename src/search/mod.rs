@@ -19,10 +19,10 @@ use std::fmt::Write;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-use crate::error::{suggest_similar, Error, QueryFault};
+use crate::error::{Error, QueryFault, suggest_similar};
 use crate::format::{
-    self, names_phrase, rel, skipped_files_note, skipped_notes, unread_definitions_note,
-    FILES_SHOWN,
+    self, FILES_SHOWN, names_phrase, rel, skipped_files_note, skipped_notes,
+    unread_definitions_note,
 };
 use crate::scope::is_denied;
 use crate::types::{SearchResult, Skip};
@@ -578,8 +578,8 @@ mod tests {
     use super::spec_tests::lines;
     use super::*;
     use crate::budget::DEFAULT_BUDGET;
-    use tilth_core::program::fixtures::UNREAD_THEIRS_FIXTURE;
     use tilth_core::WalkConfig;
+    use tilth_core::program::fixtures::UNREAD_THEIRS_FIXTURE;
 
     /// The answer to `find` over `walk`, the first `expand` hits with their
     /// source, at `budget`, with no context and the default match cap.
@@ -980,9 +980,15 @@ mod tests {
         for name in NAMES {
             let mut code = format!("pub fn {name}() {{}}\n");
             for i in 0..100 {
-                let _ = write!(code, "\nfn {name}_user_{i}() {{\n    {name}(); // Why this caller makes the call, in a line that is not short.\n");
+                let _ = write!(
+                    code,
+                    "\nfn {name}_user_{i}() {{\n    {name}(); // Why this caller makes the call, in a line that is not short.\n"
+                );
                 for j in 0..30 {
-                    let _ = writeln!(code, "    let {name}_user_{i}_line_{j}_of_a_long_caller_body = {j} + {i} * 1_000;");
+                    let _ = writeln!(
+                        code,
+                        "    let {name}_user_{i}_line_{j}_of_a_long_caller_body = {j} + {i} * 1_000;"
+                    );
                 }
                 code.push_str("}\n");
             }
@@ -1002,9 +1008,11 @@ mod tests {
         let unbudgeted = run(None);
         assert!(crate::fit::fits(&unbudgeted, DEFAULT_BUDGET));
         assert!(unbudgeted.contains("... truncated: "));
-        assert!(NAMES
-            .iter()
-            .all(|name| unbudgeted.contains(&format!("# Search: \"{name}\""))));
+        assert!(
+            NAMES
+                .iter()
+                .all(|name| unbudgeted.contains(&format!("# Search: \"{name}\"")))
+        );
         assert_eq!(unbudgeted, run(Some(DEFAULT_BUDGET)));
     }
 
@@ -2177,8 +2185,7 @@ mod tests {
     /// qualified name, there are none.
     #[test]
     fn a_search_names_the_unread_side_of_a_conflict_that_defines_the_name() {
-        let method =
-            "struct S;\nimpl S {\n<<<<<<< HEAD\n    fn one(&self) {\n        1;\n=======\n    \
+        let method = "struct S;\nimpl S {\n<<<<<<< HEAD\n    fn one(&self) {\n        1;\n=======\n    \
                       fn two(&self) {\n        2;\n>>>>>>> topic\n    }\n}\n";
         let of_trait =
             "trait T {}\n<<<<<<< HEAD\nimpl T for A {\n=======\nimpl T for B {\n>>>>>>> topic\n}\n";

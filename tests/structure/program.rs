@@ -6,7 +6,7 @@
 
 use std::collections::BTreeSet;
 
-use crate::source::{files, leaves, Token};
+use crate::source::{Token, files, leaves};
 
 const LIBRARY: &str = "crates/tilth-core/src/lib.rs";
 const PROGRAM: [&str; 2] = ["src/lib.rs", "src/main.rs"];

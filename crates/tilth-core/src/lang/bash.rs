@@ -4,13 +4,13 @@ use std::path::Path;
 
 use crate::lang::definitions::{Definitions, Difference, Row, Thing};
 use crate::lang::import_rules::{
-    module_by_stem, text, Binding, Import, ImportRules, Reference, Resolver, Statements, Target,
+    Binding, Import, ImportRules, Reference, Resolver, Statements, Target, module_by_stem, text,
 };
 use crate::lang::spec::{
     CallForms, EntryRules, LangSpec, NameRule, OutlineWords, StdlibRule, StripFamily, TestRules,
 };
 use crate::lang::treesitter::{
-    extract_definition_name, in_function, node_text_simple, NodeTextMode,
+    NodeTextMode, extract_definition_name, in_function, node_text_simple,
 };
 use crate::manifests::Manifests;
 use crate::parser;

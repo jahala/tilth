@@ -4,8 +4,8 @@ use tree_sitter::Node;
 
 use crate::lang::definitions::{Definitions, Row, Thing};
 use crate::lang::import_rules::{
-    compact, last_name, module_by_stem, source_by_shape, Binding, Import, ImportRules, Members,
-    Package, Reference, Statements,
+    Binding, Import, ImportRules, Members, Package, Reference, Statements, compact, last_name,
+    module_by_stem, source_by_shape,
 };
 use crate::lang::spec::{
     CallForms, EntryRules, LangSpec, NameRule, OutlineWords, OwnObject, SiblingRules, StdlibRule,
@@ -41,8 +41,7 @@ fn callee_is_call(node: &Node, _content: &[u8]) -> bool {
     false
 }
 
-const SIBLING_QUERY: &str =
-    "(navigation_expression target: (self_expression) suffix: (navigation_suffix suffix: (simple_identifier) @ref))\n";
+const SIBLING_QUERY: &str = "(navigation_expression target: (self_expression) suffix: (navigation_suffix suffix: (simple_identifier) @ref))\n";
 
 const DEFINES: Definitions = Definitions::by_kind(&[
     Row::new("function_declaration", Thing::Function),

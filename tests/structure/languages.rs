@@ -8,10 +8,10 @@
 
 use std::path::Path;
 
-use tilth_core::program::table::spec;
 use tilth_core::Lang;
+use tilth_core::program::table::spec;
 
-use crate::source::{files, production, File, Token};
+use crate::source::{File, Token, files, production};
 
 /// The root file of each crate: the program's library and binary, and
 /// `tilth-core`.

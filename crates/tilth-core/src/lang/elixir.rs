@@ -7,13 +7,13 @@
 use crate::lang::definitions::{Definitions, Difference, Row, Thing};
 use crate::lang::entries::header;
 use crate::lang::import_rules::{
-    compact, join_path, last_name, module_by_stem, text, Binding, Import, ImportRules, Reference,
-    Statements,
+    Binding, Import, ImportRules, Reference, Statements, compact, join_path, last_name,
+    module_by_stem, text,
 };
 use crate::lang::spec::{
     CallForms, EntryRules, LangSpec, NameRule, OutlineWords, StdlibRule, TestRules,
 };
-use crate::lang::treesitter::{first_line, has_child, node_text_simple, NodeTextMode};
+use crate::lang::treesitter::{NodeTextMode, first_line, has_child, node_text_simple};
 use crate::types::OutlineKind;
 
 const CALLEE_QUERY: &str = concat!(

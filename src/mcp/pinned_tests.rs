@@ -12,14 +12,14 @@ use std::collections::HashSet;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use tilth_core::program::shown;
 
-use super::{dispatch_tool, Services};
-use crate::config::{env_var, Config};
+use super::{Services, dispatch_tool};
+use crate::config::{Config, env_var};
 use crate::scope::ServerRoot;
-use crate::search::spec_tests::{cli, Query, Tree};
 use crate::search::Kind;
+use crate::search::spec_tests::{Query, Tree, cli};
 
 mod definitions;
 mod deps;

@@ -3,7 +3,7 @@
 
 use std::path::Path;
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use tilth_core::program::{canonical, shown};
 
 use super::{assert_pinned, tool_answer};

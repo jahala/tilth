@@ -15,7 +15,7 @@ use tilth_core::program::manifests::{cargo_members, npm_members};
 use tilth_core::program::shown;
 use tilth_core::program::table::spec;
 use tilth_core::program::walk::{base_walk_builder, narrow};
-use tilth_core::{detect_file_type, FileType, Lang, WalkConfig};
+use tilth_core::{FileType, Lang, WalkConfig, detect_file_type};
 
 /// How many directories the `dirs:` line lists before it counts the rest.
 const DIRS_SHOWN: usize = 10;

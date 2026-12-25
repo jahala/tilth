@@ -250,8 +250,8 @@ mod tests {
     use std::path::PathBuf;
 
     use super::super::tests::print_within;
-    use super::super::{answer, print, read, Answer, Related, Request, Show, View};
-    use super::{bytes, Holds, Lines, Text};
+    use super::super::{Answer, Related, Request, Show, View, answer, print, read};
+    use super::{Holds, Lines, Text, bytes};
     use crate::fit::fits;
     use tilth_core::program::cache::OutlineCache;
     use tilth_core::program::shown;

@@ -12,13 +12,13 @@ use clap::error::ErrorKind;
 use clap::parser::ValueSource;
 use clap::{CommandFactory, FromArgMatches, Parser};
 use clap_complete::Shell;
-use tilth::config::{env_var, launch_dir, Config};
+use tilth::config::{Config, env_var, launch_dir};
 use tilth::diff::DiffError;
 use tilth::error::Error;
 use tilth::exit::Exit;
 use tilth::install::InstallError;
 use tilth::scope::ScopeError;
-use tilth::{diag, scope, Kind};
+use tilth::{Kind, diag, scope};
 use tilth_core::program::cache::OutlineCache;
 use tilth_core::{BloomFilterCache, WalkConfig};
 

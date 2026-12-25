@@ -16,7 +16,7 @@ use tree_sitter::Node;
 
 use crate::error::TilthError;
 use crate::imports::{
-    is_external, reached_by_import, references, resolves_imports, written_out, Taken, Unit,
+    Taken, Unit, is_external, reached_by_import, references, resolves_imports, written_out,
 };
 use crate::lang::import_rules::{Binding, CommonJsExport, ImportRules, Members, Reference, Takes};
 use crate::lang::table::spec;
@@ -24,14 +24,14 @@ use crate::lang::{
     detect_file_type, detect_file_type_with_content, is_test_file, manifest_root, refine_lang,
 };
 use crate::manifests::Manifests;
-use crate::outline::{outline_entries, UNNAMED};
+use crate::outline::{UNNAMED, outline_entries};
 use crate::parsed::Parsed;
-use crate::search::callers::{call_sites_at, walk_naming, CallerMatch};
-use crate::search::scope::{is_word_char, receiver, Caller};
+use crate::search::callers::{CallerMatch, call_sites_at, walk_naming};
+use crate::search::scope::{Caller, is_word_char, receiver};
 use crate::search::walk::{Walk, WalkConfig};
 use crate::source::{file_mentions, mentions};
 use crate::types::{FileType, Lang, OutlineEntry, OutlineKind};
-use names::{parts, Exports, Meaning};
+use names::{Exports, Meaning, parts};
 use taken::{User, Uses};
 
 /// How many of a file's names the call-site search looks for. Each name
@@ -667,11 +667,7 @@ fn link(
         Binding::Member { name, .. } => name == head,
         Binding::Glob => m.qualifier.is_none() || top_level.contains(head),
     });
-    if bound {
-        Link::Imports
-    } else {
-        Link::ByName
-    }
+    if bound { Link::Imports } else { Link::ByName }
 }
 
 /// A file found to import one of the files it was searched for.
@@ -1287,8 +1283,7 @@ mod tests {
 
     #[test]
     fn a_ruby_file_uses_the_gems_it_requires_and_no_standard_library() {
-        let content =
-            "require 'json'\nrequire 'net/http'\nrequire 'net/ssh'\nrequire 'rack/test'\n\
+        let content = "require 'json'\nrequire 'net/http'\nrequire 'net/ssh'\nrequire 'rack/test'\n\
                        require './gone'\nrequire 'set'\nrequire 'settings'\n";
         assert_eq!(
             externals_of("a.rb", content),
@@ -1512,7 +1507,11 @@ mod tests {
     fn a_scope_through_a_symlink_gives_the_same_dependents() {
         let tmp = tempfile::tempdir().unwrap();
         let real = canonical::path(tmp.path()).unwrap().join("real");
-        write(&real, "src/service.ts", "export function serve() { return 1; }\nexport function twice() { return serve() + serve(); }\n");
+        write(
+            &real,
+            "src/service.ts",
+            "export function serve() { return 1; }\nexport function twice() { return serve() + serve(); }\n",
+        );
         write(&real, "src/index.ts", "export * from \"./service\";\n");
         write(
             &real,
@@ -3398,7 +3397,10 @@ mod tests {
     #[test]
     fn a_call_bound_through_a_re_export_is_imported_beside_a_direct_import() {
         let python = [
-            ("pkg/__init__.py", "from .mod import Route, Router, helper\n"),
+            (
+                "pkg/__init__.py",
+                "from .mod import Route, Router, helper\n",
+            ),
             (
                 "pkg/mod.py",
                 "class Route:\n    pass\n\nclass Router:\n    pass\n\ndef helper():\n    pass\n",
@@ -3547,7 +3549,10 @@ mod tests {
                 "src/lib.rs",
                 "mod search;\nmod user;\nfn go() {\n    let search = make();\n    search.run();\n    search::run();\n}\n",
             ),
-            ("src/search.rs", "pub static ALL: All = All;\npub fn run() {}\n"),
+            (
+                "src/search.rs",
+                "pub static ALL: All = All;\npub fn run() {}\n",
+            ),
             (
                 "src/user.rs",
                 "use crate::search::{self, ALL};\nuse crate::search as find;\nfn go(search: S, find: S) {\n    search.run();\n    find.run();\n    find::run();\n    ALL.run();\n}\n",
@@ -3595,7 +3600,10 @@ mod tests {
     fn a_rust_call_by_its_whole_path_needs_no_import() {
         let files = [
             ("src/lib.rs", "mod classify;\nmod other;\nmod user;\n"),
-            ("src/classify.rs", "pub fn classify() {}\npub struct Kind;\nimpl Kind {\n    pub fn all() {}\n}\n"),
+            (
+                "src/classify.rs",
+                "pub fn classify() {}\npub struct Kind;\nimpl Kind {\n    pub fn all() {}\n}\n",
+            ),
             ("src/other.rs", "pub fn classify() {}\n"),
             (
                 "src/user.rs",

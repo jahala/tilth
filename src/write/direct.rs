@@ -32,7 +32,7 @@
 use std::path::Path;
 use std::{fs, io};
 
-use super::place::{crossed, Place};
+use super::place::{Place, crossed};
 use super::{Asked, Call, Diff, Echo, Lines, Outcome, Said, Size, Tail, WriteError};
 
 /// Overwrite the file at `place`, which the call names `path` and gave as

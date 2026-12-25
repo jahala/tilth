@@ -122,7 +122,7 @@ mod tests {
     use std::time::SystemTime;
 
     use super::*;
-    use crate::diff::{diff, Ask, Request};
+    use crate::diff::{Ask, Request, diff};
     use crate::git::tests::{git, git_stderr, repo};
 
     /// What a door is given, by the name of the argument.

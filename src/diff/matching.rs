@@ -62,8 +62,9 @@ fn pair_overloads(
         let twin = new_indices
             .iter()
             .enumerate()
-            .find(|(slot, &ni)| !new_used[*slot] && old[oi].content_hash == new[ni].content_hash);
-        if let Some((slot, &ni)) = twin {
+            .map(|(slot, &ni)| (slot, ni))
+            .find(|&(slot, ni)| !new_used[slot] && old[oi].content_hash == new[ni].content_hash);
+        if let Some((slot, ni)) = twin {
             new_used[slot] = true;
             pairs.push((oi, ni));
         } else {
@@ -1555,12 +1556,16 @@ mod tests {
             None,
         )];
         let changes = match_symbols(&old, &new);
-        assert!(changes
-            .iter()
-            .any(|c| matches!(c.change, ChangeType::Deleted) && c.name == "old_fn"));
-        assert!(changes
-            .iter()
-            .any(|c| matches!(c.change, ChangeType::Added) && c.name == "new_fn"));
+        assert!(
+            changes
+                .iter()
+                .any(|c| matches!(c.change, ChangeType::Deleted) && c.name == "old_fn")
+        );
+        assert!(
+            changes
+                .iter()
+                .any(|c| matches!(c.change, ChangeType::Added) && c.name == "new_fn")
+        );
     }
 
     // 14. empty_inputs

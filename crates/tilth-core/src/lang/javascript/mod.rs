@@ -9,7 +9,7 @@ use crate::lang::spec::{
     CallForms, EntryRules, LangSpec, NameRule, OutlineWords, OwnObject, SiblingRules, StdlibRule,
     StripFamily, TestRules,
 };
-use crate::lang::treesitter::{extract_definition_name, node_text_simple, NodeTextMode};
+use crate::lang::treesitter::{NodeTextMode, extract_definition_name, node_text_simple};
 
 /// Callee query shared by JavaScript, TypeScript, and TSX.
 pub(crate) const CALLEE_QUERY: &str = concat!(

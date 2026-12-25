@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex};
 use streaming_iterator::StreamingIterator;
 
 use crate::error::TilthError;
-use crate::lang::treesitter::{compiled_query, FUNCTION_KINDS};
+use crate::lang::treesitter::{FUNCTION_KINDS, compiled_query};
 use crate::lang::{detect_file_type, detect_file_type_with_content, outline_language};
 use crate::parsed::Parsed;
 use crate::search::scope::Caller;
@@ -839,8 +839,14 @@ mod tests {
                 "function e(s: string) {\n  s = s.replace(/`/g, \"\");\n  return fzz(s);\n}\n",
             ),
             ("lib.rb", "def fzz(s)\n  s\nend\n"),
-            ("a.rb", "def m1(s)\n  s = s.gsub(/'/, \"\")\n  fzz(s)\nend\n"),
-            ("b.rb", "def m2(s)\n  s = s.gsub(%r{\"}, \"\")\n  fzz(s)\nend\n"),
+            (
+                "a.rb",
+                "def m1(s)\n  s = s.gsub(/'/, \"\")\n  fzz(s)\nend\n",
+            ),
+            (
+                "b.rb",
+                "def m2(s)\n  s = s.gsub(%r{\"}, \"\")\n  fzz(s)\nend\n",
+            ),
             (
                 "b.ex",
                 "defmodule B do\n  def m(s) do\n    s = Regex.replace(~r/'/, s, \"\")\n    A.fzz(s)\n  end\nend\n",

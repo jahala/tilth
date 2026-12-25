@@ -14,8 +14,8 @@ use globset::GlobMatcher;
 use ignore::{DirEntry, WalkState};
 
 use crate::error::Error;
-use tilth_core::program::walk::{walk_builder, ParallelWalk};
 use tilth_core::Walk;
+use tilth_core::program::walk::{ParallelWalk, walk_builder};
 
 /// Files the flat list shows at most; it counts the rest.
 const MAX_FILES: usize = 20;
@@ -266,7 +266,7 @@ fn preview(path: &Path) -> Option<Preview> {
 /// not binary.
 fn is_binary_file(path: &Path) -> bool {
     use tilth_core::program::detection::read_prefix;
-    use tilth_core::program::source::{is_binary, BINARY_WINDOW};
+    use tilth_core::program::source::{BINARY_WINDOW, is_binary};
     let Ok(Some(mut file)) = tilth_core::program::source::OpenFile::open(path) else {
         return false;
     };

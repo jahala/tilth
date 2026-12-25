@@ -443,7 +443,9 @@ mod signature_tests {
         let rust = "pub fn multiline_handler(\n    request: &str,\n    retries: u8,\n) -> Result<usize, &'static str> {\n    Ok(1)\n}\n";
         assert_eq!(
             signature_of(rust, Lang::Rust, "multiline_handler").as_deref(),
-            Some("pub fn multiline_handler(request: &str, retries: u8) -> Result<usize, &'static str>")
+            Some(
+                "pub fn multiline_handler(request: &str, retries: u8) -> Result<usize, &'static str>"
+            )
         );
         let where_clause = "fn f<T>(x: T) -> T\nwhere\n    T: Clone,\n{\n    x\n}\n";
         assert_eq!(
@@ -526,7 +528,12 @@ mod signature_tests {
     )]
     fn a_signature_ends_where_the_body_starts() {
         let cases: &[(Lang, &str, &str, &str)] = &[
-            (Lang::Rust, "fn f(a: u8) -> u8 { a }\n", "f", "fn f(a: u8) -> u8"),
+            (
+                Lang::Rust,
+                "fn f(a: u8) -> u8 { a }\n",
+                "f",
+                "fn f(a: u8) -> u8",
+            ),
             (
                 Lang::Rust,
                 "fn f(a: [u8; { 1 }]) -> [u8; { 2 }] { a }\n",
@@ -696,8 +703,18 @@ mod signature_tests {
                 "run",
                 "def run(o = {})",
             ),
-            (Lang::Ruby, "def bare a:, b:\n  a\nend\n", "bare", "def bare a:, b:"),
-            (Lang::Ruby, "def app=(base)\n  @app = base\nend\n", "app=", "def app=(base)"),
+            (
+                Lang::Ruby,
+                "def bare a:, b:\n  a\nend\n",
+                "bare",
+                "def bare a:, b:",
+            ),
+            (
+                Lang::Ruby,
+                "def app=(base)\n  @app = base\nend\n",
+                "app=",
+                "def app=(base)",
+            ),
             (Lang::Ruby, "def none; end\n", "none", "def none"),
             (Lang::Ruby, "def sum(a) = a + 1\n", "sum", "def sum(a)"),
             (

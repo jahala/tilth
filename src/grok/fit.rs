@@ -130,8 +130,8 @@ pub(super) mod tests {
     use crate::types::estimate_tokens;
     use tilth_core::program::callees::ResolvedCallee;
     use tilth_core::{
-        find_callers_batch, BloomFilterCache, Caller, CallerMatch, OutlineKind, SymbolPath, Walk,
-        WalkConfig,
+        BloomFilterCache, Caller, CallerMatch, OutlineKind, SymbolPath, Walk, WalkConfig,
+        find_callers_batch,
     };
 
     /// The answer for `f`, a function nothing is known of but its lines.

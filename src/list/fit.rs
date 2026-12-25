@@ -2,7 +2,7 @@
 //! can show, in the order they are taken, and the fit keeps the most first
 //! steps that print within the budget. It prints only to measure.
 
-use super::{print, Files, Tree};
+use super::{Files, Tree, print};
 use crate::fit::{fits, prefix};
 
 /// So many folders and files.
@@ -94,8 +94,8 @@ mod tests {
     use std::path::{Path, PathBuf};
 
     use super::*;
-    use crate::list::tests::tree_of;
     use crate::list::MAX_FILES;
+    use crate::list::tests::tree_of;
 
     /// Files at four depths, each with its size, in path order: some names
     /// and sizes as short as they get, some long, folders that hold only

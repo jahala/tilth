@@ -2,13 +2,13 @@ use std::path::Path;
 use std::time::SystemTime;
 
 use serde_json::Value;
-use tilth_core::program::shown;
 use tilth_core::WalkConfig;
+use tilth_core::program::shown;
 
 use crate::diff::{self, Ask, Source};
 
 use super::args::Args;
-use crate::scope::{anchor_path, default_dir, ScopeError, ServerRoot};
+use crate::scope::{ScopeError, ServerRoot, anchor_path, default_dir};
 
 /// What a `tilth_diff` call asks for, read from its arguments.
 pub(super) struct Request<'a> {

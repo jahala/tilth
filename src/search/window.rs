@@ -266,9 +266,11 @@ mod tests {
         let shown = cut(window(&text, Some(&literal("needle")), 20));
         assert_eq!(shown.text(), "xxxxxxxneedlexxxxxxx");
         assert_eq!(shown.more_hits, 2);
-        assert!(window(&text, Some(&literal("needle")), 20)
-            .to_string()
-            .ends_with(" [918 chars, 2 more matches]"));
+        assert!(
+            window(&text, Some(&literal("needle")), 20)
+                .to_string()
+                .ends_with(" [918 chars, 2 more matches]")
+        );
     }
 
     #[test]

@@ -7,9 +7,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use grep_regex::RegexMatcher;
+use tilth_core::Caller;
 use tilth_core::program::callees::ResolvedCalleeNode;
 use tilth_core::program::siblings::ResolvedSibling;
-use tilth_core::Caller;
 
 use super::Door;
 use crate::types::{FacetKind, FileMatches, Hit, SearchResult};

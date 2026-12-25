@@ -125,8 +125,7 @@ mod tests {
         let in_function = format!("fun spec() {{\n{braces}}}\n");
         let ruby = "describe 'till' do\n  it \"opens\" do\n    run\n  end\nend\n";
         let elixir = "describe \"till\" do\n  test \"opens\" do\n    run()\n  end\nend\n";
-        let php =
-            "<?php\ndescribe('till', function () {\n  it('opens', function () {\n    run();\n  });\n});\n";
+        let php = "<?php\ndescribe('till', function () {\n  it('opens', function () {\n    run();\n  });\n});\n";
         for (lang, source, first) in [
             (Lang::JavaScript, javascript, 1),
             (Lang::TypeScript, javascript, 1),

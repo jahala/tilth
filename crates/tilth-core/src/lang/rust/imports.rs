@@ -6,9 +6,9 @@ use std::path::{Path, PathBuf};
 use tree_sitter::Node;
 
 use crate::lang::import_rules::{
-    compact, join_path, last_name, line_of, module_by_directory, module_by_stem, source_by_shape,
-    spelled_exactly, text, unquote, Binding, Import, ImportRules, ModDecl, Origin, Outside,
-    Reference, Resolver, Statements, Target,
+    Binding, Import, ImportRules, ModDecl, Origin, Outside, Reference, Resolver, Statements,
+    Target, compact, join_path, last_name, line_of, module_by_directory, module_by_stem,
+    source_by_shape, spelled_exactly, text, unquote,
 };
 use crate::manifests::Manifests;
 
@@ -637,7 +637,10 @@ mod tests {
                 ("src/b.rs", ""),
                 ("src/c.rs", ""),
                 ("src/d.rs", ""),
-                ("src/lib.rs", "mod a;\nmod tests {\n    use super::c::Y;\n}\n"),
+                (
+                    "src/lib.rs",
+                    "mod a;\nmod tests {\n    use super::c::Y;\n}\n",
+                ),
                 ("src/x/mod.rs", "use super::d::W;\nuse self::e::V;\n"),
                 ("src/x/e.rs", ""),
             ],

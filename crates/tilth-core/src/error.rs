@@ -31,7 +31,7 @@ mod tests {
     use std::path::Path;
 
     use super::*;
-    use crate::{analyze_deps, BloomFilterCache, Walk, WalkConfig};
+    use crate::{BloomFilterCache, Walk, WalkConfig, analyze_deps};
 
     #[test]
     fn a_glob_that_does_not_parse_is_an_invalid_query() {

@@ -15,7 +15,7 @@ use tilth_core::program::cache::OutlineCache;
 use tilth_core::program::lang::outline_language;
 use tilth_core::program::scope::enclosing_definition_at;
 use tilth_core::program::table::spec;
-use tilth_core::{outline_entries, Lang, OutlineEntry, Parsed, Walk, WalkConfig};
+use tilth_core::{Lang, OutlineEntry, Parsed, Walk, WalkConfig, outline_entries};
 
 use super::{assert_pinned, write_files};
 use crate::search::symbol;

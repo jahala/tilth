@@ -8,8 +8,8 @@ use tree_sitter::Node;
 use crate::lang::definitions::{Definitions, Row, Thing};
 use crate::lang::entries::{header, signature_of};
 use crate::lang::import_rules::{
-    after_include, header_name, line_of, module_by_stem, source_by_shape, text, Binding, Import,
-    ImportRules, Reference, Resolver, Statements, Target,
+    Binding, Import, ImportRules, Reference, Resolver, Statements, Target, after_include,
+    header_name, line_of, module_by_stem, source_by_shape, text,
 };
 use crate::lang::spec::{
     CallForms, EntryRules, LangSpec, NameRule, OutlineWords, StdlibRule, StripFamily, TestRules,

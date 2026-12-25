@@ -4,8 +4,8 @@ use tree_sitter::Node;
 
 use crate::lang::definitions::{Definitions, Row, Thing};
 use crate::lang::import_rules::{
-    ancestors, compact, is_under, module_by_stem, source_by_shape, text, Binding, Import,
-    ImportRules, Members, Package, Reference, Statements,
+    Binding, Import, ImportRules, Members, Package, Reference, Statements, ancestors, compact,
+    is_under, module_by_stem, source_by_shape, text,
 };
 use crate::lang::spec::{
     CallForms, EntryRules, LangSpec, NameRule, OutlineWords, OwnObject, SiblingRules, StdlibRule,

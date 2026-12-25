@@ -16,7 +16,7 @@ use std::io::Write as _;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 /// Deeper than any walk by recursion reached on a thread's stack.
 const LEVELS: usize = 20_000;
@@ -204,7 +204,7 @@ fn a_deeply_nested_file_does_not_end_the_server() {
 #[test]
 fn the_deepest_tree_a_file_gets_fits_every_walk() {
     use tilth_core::program::outline;
-    use tilth_core::{detect_file_type, FileType};
+    use tilth_core::{FileType, detect_file_type};
 
     assert_answers(|nest| {
         let has_tree = |levels: usize| {

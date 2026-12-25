@@ -7,7 +7,7 @@ use std::sync::Arc;
 use tree_sitter::Node;
 
 use crate::canonical::normalize_path;
-use crate::manifests::{entries, subdirectories, Bundle};
+use crate::manifests::{Bundle, entries, subdirectories};
 use crate::parser::{self, plain_text};
 use crate::source::read_source;
 

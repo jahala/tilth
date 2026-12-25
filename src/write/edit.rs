@@ -9,12 +9,12 @@ use std::sync::{Arc, LazyLock, Mutex};
 use dashmap::DashMap;
 use rayon::prelude::*;
 
-use super::place::{crossed, FileKey, Place};
+use super::place::{FileKey, Place, crossed};
 use super::{
-    parse_check, Asked, Call, Diff, Echo, Hunk, Lines, Mismatch, Outcome, Said, Size, Span,
-    WriteError,
+    Asked, Call, Diff, Echo, Hunk, Lines, Mismatch, Outcome, Said, Size, Span, WriteError,
+    parse_check,
 };
-use crate::blast::{blast_query, blast_within, BlastQuery};
+use crate::blast::{BlastQuery, blast_query, blast_within};
 use crate::error::Error;
 use crate::format;
 use crate::timeout::TimeLimit;
@@ -46,8 +46,7 @@ fn file_guard(place: &Place) -> Arc<Mutex<()>> {
 }
 
 /// Why a hash edit refuses a file that is not UTF-8.
-const NOT_UTF8: &str =
-    "holds bytes that are not UTF-8, which a hash edit would rewrite as U+FFFD; nothing was written";
+const NOT_UTF8: &str = "holds bytes that are not UTF-8, which a hash edit would rewrite as U+FFFD; nothing was written";
 
 /// A single edit operation targeting a line range by hash anchors.
 #[derive(Debug, Clone)]
@@ -447,9 +446,9 @@ fn apply_one(file: &FileEdits, call: &Call) -> (Outcome, Option<BlastQuery>) {
 )]
 mod tests {
     use super::*;
+    use crate::write::Report;
     use crate::write::place::Boundary;
     use crate::write::print::print;
-    use crate::write::Report;
     use tilth_core::program::canonical;
 
     /// [`apply_edits`] to the file at `path`, bounded by its folder.

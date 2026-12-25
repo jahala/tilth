@@ -17,12 +17,12 @@ use super::answer::{
 };
 use super::callers::called_name;
 use super::symbol::word_pattern;
-use super::{format_token_count, other_owners_note, unsearched_note, window, Door};
+use super::{Door, format_token_count, other_owners_note, unsearched_note, window};
 use crate::format::{
-    self, calls_by_name_note, capped_list, elsewhere_note, names_phrase, noun, rel,
-    skipped_files_note, FILES_SHOWN,
+    self, FILES_SHOWN, calls_by_name_note, capped_list, elsewhere_note, names_phrase, noun, rel,
+    skipped_files_note,
 };
-use crate::types::{estimate_tokens, FacetKind, Hit, HitKind, SearchResult, Skip, UsagesAre};
+use crate::types::{FacetKind, Hit, HitKind, SearchResult, Skip, UsagesAre, estimate_tokens};
 
 /// What a search calls its hits, and a caller search its own, singular and
 /// plural.

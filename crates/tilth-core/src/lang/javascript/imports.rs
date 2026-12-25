@@ -6,8 +6,8 @@ use std::path::{Path, PathBuf};
 use tree_sitter::Node;
 
 use crate::lang::import_rules::{
-    module_by_directory, source_by_shape, text, unquote, Binding, CommonJsExport, Import,
-    ImportRules, Origin, Outside, ReExports, Reference, Resolver, Statements, Takes, Target,
+    Binding, CommonJsExport, Import, ImportRules, Origin, Outside, ReExports, Reference, Resolver,
+    Statements, Takes, Target, module_by_directory, source_by_shape, text, unquote,
 };
 use crate::manifests::Manifests;
 

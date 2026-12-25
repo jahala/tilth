@@ -7,9 +7,9 @@ use std::sync::Arc;
 use tree_sitter::Node;
 
 use crate::lang::import_rules::{
-    compact, module_by_directory, module_by_stem, source_by_shape, spelled_exactly, text, Binding,
-    Import, ImportRules, Origin, Outside, ReExports, Reference, Resolver, Statements, Takes,
-    Target,
+    Binding, Import, ImportRules, Origin, Outside, ReExports, Reference, Resolver, Statements,
+    Takes, Target, compact, module_by_directory, module_by_stem, source_by_shape, spelled_exactly,
+    text,
 };
 use crate::manifests::Manifests;
 use crate::source::read_source;
