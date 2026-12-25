@@ -68,6 +68,13 @@ impl Parsed {
     pub(crate) fn root(&self) -> tree_sitter::Node<'_> {
         self.tree.root_node()
     }
+
+    /// The node of `part`, a slice of its text.
+    pub(crate) fn node_of(&self, part: &str) -> Option<tree_sitter::Node<'_>> {
+        let start = part.as_ptr() as usize - self.text.as_ptr() as usize;
+        let end = start + part.len();
+        self.root().descendant_for_byte_range(start, end)
+    }
 }
 
 /// How many times [`Parsed::new`] parsed each text, for tests that hold an

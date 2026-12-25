@@ -7,8 +7,8 @@ use tree_sitter::Node;
 
 use crate::lang::import_rules::{
     compact, join_path, last_name, line_of, module_by_directory, module_by_stem, source_by_shape,
-    text, unquote, Binding, Import, ImportRules, ModDecl, Origin, Outside, Reference, Resolver,
-    Statements, Target,
+    spelled_exactly, text, unquote, Binding, Import, ImportRules, ModDecl, Origin, Outside,
+    Reference, Resolver, Statements, Target,
 };
 use crate::manifests::Manifests;
 
@@ -428,24 +428,6 @@ fn try_path<'s>(base: &Path, path: &'s str) -> Option<(PathBuf, &'s str)> {
         }
     }
     None
-}
-
-/// Whether each component of `path` below `base` is the name of an entry
-/// of its directory as spelled, which `exists` does not tell on a file
-/// system that ignores case.
-fn spelled_exactly(base: &Path, path: &Path) -> bool {
-    path.ancestors()
-        .take_while(|ancestor| *ancestor != base)
-        .all(|entry| {
-            let (Some(dir), Some(name)) = (entry.parent(), entry.file_name()) else {
-                return false;
-            };
-            std::fs::read_dir(dir)
-                .into_iter()
-                .flatten()
-                .flatten()
-                .any(|found| found.file_name() == name)
-        })
 }
 
 fn try_module(base: &Path) -> Option<PathBuf> {

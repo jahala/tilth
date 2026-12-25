@@ -7,8 +7,9 @@ use std::sync::Arc;
 use tree_sitter::Node;
 
 use crate::lang::import_rules::{
-    compact, module_by_directory, module_by_stem, source_by_shape, text, Binding, Import,
-    ImportRules, Origin, Outside, ReExports, Reference, Resolver, Statements, Takes, Target,
+    compact, module_by_directory, module_by_stem, source_by_shape, spelled_exactly, text, Binding,
+    Import, ImportRules, Origin, Outside, ReExports, Reference, Resolver, Statements, Takes,
+    Target,
 };
 use crate::manifests::Manifests;
 use crate::source::read_source;
@@ -168,16 +169,17 @@ fn module_file(dir: &Path, source: &str) -> Option<PathBuf> {
         let init = base.join("__init__.py");
         return if init.exists() { Some(init) } else { None };
     }
-    let rel = module_part.replace('.', "/");
-    let as_file = base.join(format!("{rel}.py"));
-    if as_file.exists() {
-        return Some(as_file);
-    }
-    let as_pkg = base.join(&rel).join("__init__.py");
-    if as_pkg.exists() {
-        return Some(as_pkg);
-    }
-    None
+    file_under(&base, &module_part.split('.').collect::<PathBuf>())
+}
+
+/// The file of the module at `rel` below `base`: `rel.py` or
+/// `rel/__init__.py`. Python takes a module's name as it is spelled, on a file
+/// system that ignores case too: `from app import Security` is no import of
+/// `app/security/`.
+fn file_under(base: &Path, rel: &Path) -> Option<PathBuf> {
+    let module = base.join(rel);
+    let mut files = [module.with_extension("py"), module.join("__init__.py")].into_iter();
+    files.find(|file| file.is_file() && spelled_exactly(base, file))
 }
 
 /// `a.b.c` as Python finds it from a file in `dir`: `a/b/c.py` or
@@ -219,12 +221,7 @@ fn absolute_module_file(dir: &Path, source: &str) -> Option<PathBuf> {
             if !top.is_dir() && !top.with_extension("py").is_file() {
                 return None;
             }
-            let as_file = base.join(&rel).with_extension("py");
-            if as_file.is_file() {
-                return Some(as_file);
-            }
-            let as_pkg = base.join(&rel).join("__init__.py");
-            as_pkg.is_file().then_some(as_pkg)
+            file_under(&base, &rel)
         })
 }
 
@@ -319,6 +316,35 @@ mod tests {
             related(&root, "pkg/b.py"),
             ["pkg/sub/mod.py", "pkg/sub/__init__.py"]
         );
+    }
+
+    /// `from pkg import Security` is the class the package passes on, and not
+    /// the folder `security` beside it, which a file system that ignores case
+    /// finds by either spelling.
+    #[test]
+    fn a_python_import_names_a_module_by_its_exact_spelling() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = canonical::path(tmp.path()).unwrap();
+        write_tree(
+            &root,
+            &[
+                (
+                    "pkg/__init__.py",
+                    "from .params import Security\nfrom .Params import Security\n",
+                ),
+                ("pkg/params.py", "class Security: pass\n"),
+                ("pkg/security/__init__.py", ""),
+                (
+                    "app.py",
+                    "from pkg import Security\nfrom pkg import security\nimport Pkg\n",
+                ),
+            ],
+        );
+        assert_eq!(
+            related(&root, "app.py"),
+            ["pkg/__init__.py", "pkg/security/__init__.py"]
+        );
+        assert_eq!(related(&root, "pkg/__init__.py"), ["pkg/params.py"]);
     }
 
     /// Python 3 puts a script's directory on the path, and for a module in

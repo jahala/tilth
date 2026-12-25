@@ -12,8 +12,12 @@ use std::path::{Path, PathBuf};
 
 use std::sync::Mutex;
 
+use tree_sitter::Node;
+
 use crate::error::TilthError;
-use crate::imports::{is_external, reached_by_import, references, resolves_imports, Unit};
+use crate::imports::{
+    is_external, reached_by_import, references, resolves_imports, written_out, Taken, Unit,
+};
 use crate::lang::import_rules::{Binding, CommonJsExport, ImportRules, Members, Reference, Takes};
 use crate::lang::table::spec;
 use crate::lang::{
@@ -22,12 +26,12 @@ use crate::lang::{
 use crate::manifests::Manifests;
 use crate::outline::{outline_entries, UNNAMED};
 use crate::parsed::Parsed;
-use crate::search::callers::{call_sites, walk_naming, CallerMatch};
-use crate::search::scope::Caller;
+use crate::search::callers::{call_sites_at, walk_naming, CallerMatch};
+use crate::search::scope::{is_word_char, receiver, Caller};
 use crate::search::walk::{Walk, WalkConfig};
 use crate::source::{file_mentions, mentions};
 use crate::types::{FileType, Lang, OutlineEntry, OutlineKind};
-use names::{Exports, Meaning};
+use names::{parts, Exports, Meaning};
 use taken::{User, Uses};
 
 /// How many of a file's names the call-site search looks for. Each name
@@ -251,6 +255,7 @@ pub fn analyze_deps(
         &searched,
         &importers,
         walk,
+        manifests,
         bloom,
         &mut skipped_large,
     )?;
@@ -364,29 +369,37 @@ impl<'a> Target<'a> {
         parsed: &Parsed,
         searched: &HashSet<String>,
         importer: Option<&Importer>,
+        manifests: &Manifests,
         scope: &Path,
     ) -> Option<Found> {
         if path == self.path {
             return None;
         }
-        let sites = call_sites(path, searched, parsed);
+        let (names, sites): (Vec<_>, Vec<_>) = call_sites_at(path, searched, parsed)
+            .into_iter()
+            .map(|(node, name, site)| (node, (name, site)))
+            .unzip();
         let bindings = importer.map_or(&[][..], |importer| &importer.bindings);
         let exports = self.exports.as_ref();
         let reading = exports.and_then(|exports| exports.read(path, parsed, &sites, bindings));
         // A file that declares the target as its module (through `#[path]`)
         // is of its build package, whatever its place.
-        let declares_target = importer.is_some_and(|i| i.via.is_none() && !i.modules.is_empty());
+        let declares_target = importer.is_some_and(|i| i.via.is_none() && i.declares);
         let other_package = !self.private_names.is_empty()
             && !declares_target
             && manifest_root(path, self.lang.as_slice()) != self.build_package;
         let reading = reading.unwrap_or_default();
         let meanings = reading.calls.into_iter().map(Some);
-        let calls = sites
+        let calls = names
             .into_iter()
+            .zip(sites)
             .zip(meanings.chain(std::iter::repeat(None)))
-            .filter(|((name, _), _)| !(other_package && self.private_names.contains(name)))
-            .filter_map(|((name, m), meaning)| {
-                let mut link = link(&m, importer, &self.top_level);
+            .filter(|((_, (name, _)), _)| !(other_package && self.private_names.contains(name)))
+            .filter_map(|((node, (name, m)), meaning)| {
+                let mut link = link(node, parsed, &m, importer, &self.top_level);
+                if link != Link::Imports && self.is_at_the_path_of(node, path, parsed, manifests) {
+                    link = Link::Imports;
+                }
                 if let Some(Meaning::Target(said)) = meaning {
                     link = link.min(said);
                 }
@@ -416,6 +429,28 @@ impl<'a> Target<'a> {
             if_program_wide: calls_of(loose),
             is_program_wide: reading.is_program_wide,
         })
+    }
+
+    /// Whether the call of `callee` in `parsed`, the file at `path`, says by a
+    /// path from a word of the language's own that this file defines what it
+    /// calls: Rust's `crate::classify::classify()`.
+    fn is_at_the_path_of(
+        &self,
+        callee: Node,
+        path: &Path,
+        parsed: &Parsed,
+        manifests: &Manifests,
+    ) -> bool {
+        let (text, lang) = (parsed.text(), parsed.lang());
+        let first = receiver(callee, text).and_then(|path| path.split(|c| !is_word_char(c)).next());
+        let start = first
+            .filter(|first| !first.is_empty())
+            .and_then(|first| parsed.node_of(first));
+        let written = start.map_or_else(Vec::new, |start| written_out(start, text, lang));
+        let mut files = written
+            .iter()
+            .flat_map(|reference| reference.resolve(path, lang, manifests));
+        files.any(|file| canonical::path(&file).is_ok_and(|file| file == self.path))
     }
 }
 
@@ -451,6 +486,7 @@ fn callers_of(
     searched: &HashSet<String>,
     importers: &[Importer],
     walk: Walk<'_>,
+    manifests: &Manifests,
     bloom: &crate::index::bloom::BloomFilterCache,
     skipped_large: &mut Vec<PathBuf>,
 ) -> Result<HashMap<PathBuf, Dependent>, TilthError> {
@@ -475,7 +511,7 @@ fn callers_of(
         bloom,
         |path, parsed, _| {
             let importer = importer_of.get(path).copied();
-            target.dependent(path, parsed, searched, importer, walk.scope)
+            target.dependent(path, parsed, searched, importer, manifests, walk.scope)
         },
     )?;
     if let Some(word) = program_wide.filter(|_| is_only_that) {
@@ -603,20 +639,35 @@ fn uses(path: &Path, parsed: &Parsed, manifests: &Manifests) -> (Vec<LocalDep>, 
 }
 
 /// How the file's imports of the target, as `importer` found them, tie its
-/// call `m`: an import binds the first name the call is written with (the
-/// called name, in a bare call), or a `mod` declares the module the call
-/// is written through, or an import binds every name of the target and the
-/// call is bare or written through one of its `top_level` names.
-fn link(m: &CallerMatch, importer: Option<&Importer>, top_level: &HashSet<&str>) -> Link {
+/// call `m` of `callee` in `parsed`: an import binds the first name the call is
+/// written with (the called name, in a bare call) or the module it is written
+/// through, or an import binds every name of the target and the call is bare or
+/// written through one of its `top_level` names. Where a dot follows a value
+/// alone, as in Rust, a call is written through a module by `::`.
+fn link(
+    callee: Node,
+    parsed: &Parsed,
+    m: &CallerMatch,
+    importer: Option<&Importer>,
+    top_level: &HashSet<&str>,
+) -> Link {
     let (Some(importer), Some(head)) = (importer, m.head.as_deref()) else {
         return Link::ByName;
     };
+    let text = parsed.text();
+    let is_scoped = text[..callee.start_byte()].trim_end().ends_with("::");
+    let can_name_module = is_scoped || !spec(parsed.lang()).call_forms.dot_follows_value;
+    let mut written = parts(receiver(callee, text).unwrap_or_default());
+    written.push(text[callee.byte_range()].to_string());
     let bound = importer.bindings.iter().any(|binding| match binding {
-        Binding::Source { name } | Binding::Member { name, .. } => name == head,
+        Binding::Source { name } => {
+            let module = parts(name);
+            can_name_module && !module.is_empty() && written.starts_with(&module)
+        }
+        Binding::Member { name, .. } => name == head,
         Binding::Glob => m.qualifier.is_none() || top_level.contains(head),
     });
-    let through_module = m.qualifier.is_some() && importer.modules.iter().any(|name| name == head);
-    if bound || through_module {
+    if bound {
         Link::Imports
     } else {
         Link::ByName
@@ -630,11 +681,10 @@ struct Importer {
     lines: Vec<u32>,
     /// The text of those statements, which names what the file imports.
     statements: String,
-    /// What those statements bind in the file.
+    /// What those statements take from it.
     bindings: Vec<Binding>,
-    /// The modules among them a Rust `mod name;` declares, which a call is
-    /// written through and never calls.
-    modules: Vec<String>,
+    /// A Rust `mod name;` among them declares it.
+    declares: bool,
     /// The re-exporting file the import goes through, `None` for the target.
     via: Option<PathBuf>,
     /// What the file passes on of what it imports to its own importers.
@@ -955,7 +1005,7 @@ fn importer_from(file: &Path, wanted: &Wanted<'_>, search: Search<'_>) -> Option
     let content = parsed.text();
     let mut lines = Vec::new();
     let mut statements = String::new();
-    let (mut bindings, mut modules) = (Vec::new(), Vec::new());
+    let (mut bindings, mut declares) = (Vec::new(), false);
     let mut via = None;
     let reexports = spec(lang).imports.reexports.as_ref();
     let barrel_file = reexports.is_some_and(|rules| (rules.is_barrel)(file));
@@ -966,15 +1016,18 @@ fn importer_from(file: &Path, wanted: &Wanted<'_>, search: Search<'_>) -> Option
     };
     let own_path = canonical::path(file).ok()?;
     for reference in references(&parsed) {
-        let target = reference
-            .resolve(file, lang, manifests)
-            .into_iter()
-            .filter(|r| r.file_name().is_some_and(|n| names.contains(n)))
-            .map(|r| canonical::path(&r).unwrap_or(r))
-            .find(|r| targets.contains(r) && *r != own_path);
-        let Some(resolved) = target else {
+        let mut taken = reference.takes(file, lang, manifests);
+        let wanted = |taken: &Taken| {
+            let files = taken.files.iter();
+            let mut files = files
+                .filter(|r| r.file_name().is_some_and(|n| names.contains(n)))
+                .map(|r| canonical::path(r).unwrap_or_else(|_| r.clone()));
+            files.find(|r| targets.contains(r) && *r != own_path)
+        };
+        let Some(resolved) = taken.iter().find_map(wanted) else {
             continue;
         };
+        taken.retain(|taken| wanted(taken).as_ref() == Some(&resolved));
         let (start_line, end_line) = reference.lines();
         let statement = content
             .lines()
@@ -1008,10 +1061,8 @@ fn importer_from(file: &Path, wanted: &Wanted<'_>, search: Search<'_>) -> Option
         passes_on = passes_on.max(passes);
         statements.push_str(&statement);
         statements.push('\n');
-        match &reference {
-            Reference::Import { import, .. } => bindings.extend(import.bindings.iter().cloned()),
-            Reference::Mod(decl) => modules.push(decl.name.clone()),
-        }
+        bindings.extend(taken.into_iter().flat_map(|taken| taken.bindings));
+        declares |= matches!(reference, Reference::Mod(_));
     }
     if lines.is_empty() {
         return None;
@@ -1023,7 +1074,7 @@ fn importer_from(file: &Path, wanted: &Wanted<'_>, search: Search<'_>) -> Option
         lines,
         statements,
         bindings,
-        modules,
+        declares,
         via,
         passes_on,
     })
@@ -3482,6 +3533,82 @@ mod tests {
                 ("src/main.rs", 7, "run", Link::Imports),
                 ("src/main.rs", 8, "Searcher", Link::ByName),
                 ("src/main.rs", 9, "search", Link::Imports),
+            ])
+        );
+    }
+
+    /// What a dot follows in Rust is a value, and a module is none: `search`
+    /// in `search.run()` is the variable, whatever brings the module in. An
+    /// imported static is a value.
+    #[test]
+    fn a_rust_module_is_reached_by_a_path_and_never_by_a_dot() {
+        let files = [
+            (
+                "src/lib.rs",
+                "mod search;\nmod user;\nfn go() {\n    let search = make();\n    search.run();\n    search::run();\n}\n",
+            ),
+            ("src/search.rs", "pub static ALL: All = All;\npub fn run() {}\n"),
+            (
+                "src/user.rs",
+                "use crate::search::{self, ALL};\nuse crate::search as find;\nfn go(search: S, find: S) {\n    search.run();\n    find.run();\n    find::run();\n    ALL.run();\n}\n",
+            ),
+        ];
+        assert_eq!(
+            calls_of(&files, "src/search.rs"),
+            owned(&[
+                ("src/lib.rs", 5, "run", Link::ByName),
+                ("src/lib.rs", 6, "run", Link::Imports),
+                ("src/user.rs", 4, "run", Link::ByName),
+                ("src/user.rs", 5, "run", Link::ByName),
+                ("src/user.rs", 6, "run", Link::Imports),
+                ("src/user.rs", 7, "run", Link::Imports),
+            ])
+        );
+    }
+
+    /// `import shop.cart` binds `shop`, and only a call through `shop.cart` is
+    /// one of the module it names.
+    #[test]
+    fn a_python_call_is_tied_by_the_whole_module_it_is_written_through() {
+        let files = [
+            ("shop/__init__.py", ""),
+            ("shop/cart.py", "def add():\n    pass\n"),
+            ("shop/till.py", "def add():\n    pass\n"),
+            (
+                "app.py",
+                "import shop.cart\nimport shop.till\n\ndef go():\n    shop.cart.add()\n    shop.till.add()\n",
+            ),
+        ];
+        assert_eq!(
+            calls_of(&files, "shop/cart.py"),
+            owned(&[
+                ("app.py", 5, "add", Link::Imports),
+                ("app.py", 6, "add", Link::ByName),
+            ])
+        );
+    }
+
+    /// A Rust path from `crate`, `self` or `super` says its file without an
+    /// import. One to another file's definition of the name does not say this
+    /// one's.
+    #[test]
+    fn a_rust_call_by_its_whole_path_needs_no_import() {
+        let files = [
+            ("src/lib.rs", "mod classify;\nmod other;\nmod user;\n"),
+            ("src/classify.rs", "pub fn classify() {}\npub struct Kind;\nimpl Kind {\n    pub fn all() {}\n}\n"),
+            ("src/other.rs", "pub fn classify() {}\n"),
+            (
+                "src/user.rs",
+                "fn go() {\n    crate::classify::classify();\n    super::classify::Kind::all();\n    crate::other::classify();\n    self::classify();\n}\nfn classify() {}\n",
+            ),
+        ];
+        assert_eq!(
+            calls_of(&files, "src/classify.rs"),
+            owned(&[
+                ("src/user.rs", 2, "classify", Link::Imports),
+                ("src/user.rs", 3, "all", Link::Imports),
+                ("src/user.rs", 4, "classify", Link::ByName),
+                ("src/user.rs", 5, "classify", Link::ByName),
             ])
         );
     }

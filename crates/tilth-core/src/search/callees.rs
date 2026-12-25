@@ -209,15 +209,13 @@ fn through<'t>(callee: Node<'t>, parsed: &'t Parsed) -> Through<'t> {
     let Some(first) = names.first() else {
         return Through::Nothing;
     };
-    let start = first.as_ptr() as usize - text.as_ptr() as usize;
-    let start = parsed
-        .root()
-        .descendant_for_byte_range(start, start + first.len());
-    start.map_or(Through::Value, |start| Through::Path {
-        start,
-        names,
-        is_scoped: before.ends_with("::"),
-    })
+    parsed
+        .node_of(first)
+        .map_or(Through::Value, |start| Through::Path {
+            start,
+            names,
+            is_scoped: before.ends_with("::"),
+        })
 }
 
 /// What the calls on some lines of a file can reach.
@@ -617,7 +615,7 @@ pub fn resolve_callees(
     for word in calls.iter().filter_map(Call::word) {
         // A path that starts with a word of the language's own, such as
         // Rust's `crate`, needs no import.
-        if word.path.len() > 1 && word.node.kind() == word.path[0] {
+        if word.path.len() > 1 {
             let written = written_out(word.node, source.text(), lang);
             let taken = written
                 .iter()

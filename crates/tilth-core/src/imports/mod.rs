@@ -105,10 +105,14 @@ pub(crate) fn statements(parsed: &Parsed) -> Vec<(tree_sitter::Node<'_>, Vec<Ref
     statements
 }
 
-/// What the path of `lang` that starts at `node`, a word of the language's own,
-/// names without an import: Rust's `crate::a::b`.
+/// What the path of `lang` that starts at `node` names without an import:
+/// Rust's `crate::a::b`. Nothing, unless `node` is a word of the language's
+/// own, whose kind is the word.
 pub(crate) fn written_out(node: tree_sitter::Node, content: &str, lang: Lang) -> Vec<Reference> {
     let mut out = Vec::new();
+    if content[node.byte_range()] != *node.kind() {
+        return out;
+    }
     if let Statements::Tree { read, .. } = spec(lang).imports.statements {
         read(node, content, &mut out);
     }

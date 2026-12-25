@@ -1254,8 +1254,10 @@ machinery:
   `json.API.Marshal()`, the called name in a bare call), or binds every
   name of the target and the call is bare or written through one of the
   target's top-level names; `SamePackage` in the target's package; else
-  `ByName`. A Rust `mod foo;` binds `foo` for a path through it
-  (`foo::run()`), never for a bare call, which reaches a function. A
+  `ByName`. A path from `crate`, `self` or `super` to the target ties
+  the call without an import. A Rust module binds its name for a path
+  through it (`foo::run()`), never for a bare call, which reaches a
+  function, nor for `foo.run()`, where `foo` is a value. A
   Rust name no item declares `pub` (trait members, and the names a
   `pub use` binds, count as `pub`) is not searched in files of another
   Cargo package, the nearest directory above a file with a `Cargo.toml`,
