@@ -3,10 +3,9 @@
 //! file it writes. For an edit of any lines of any text:
 //!
 //! - every line the edit does not replace keeps its bytes, ending included;
-//! - the file begins with a byte-order mark after the edit when it had one
-//!   before or its new first line, as the content or the file gives it,
-//!   begins with one; and never when the edit leaves it empty, as deleting
-//!   every line of a file with no final break does (see #538);
+//! - the file begins with a byte-order mark after the edit exactly when it
+//!   had one before or its new first line, as the content or the file gives
+//!   it, begins with one;
 //! - the edit followed by its inverse, the replaced lines put back in place
 //!   of the new ones, restores the file's bytes, and keeps a mark the edit
 //!   brought in, as a hash edit never takes a mark out. That holds where the
@@ -88,10 +87,9 @@ fuzz_target!(|input: (String, u16, u16, String)| {
     } else {
         None
     };
-    let emptied = start == 1 && end == total && added == 0 && open_end;
     assert_eq!(
         marked(&edited),
-        !emptied && (marked(&text) || new_first.is_some_and(marked)),
+        marked(&text) || new_first.is_some_and(marked),
         "lines {start}-{end} of {text:?} with {content:?} gave {edited:?}"
     );
     if let Some(restored) = restored {
@@ -138,8 +136,6 @@ fn run(
 }
 
 /// This process's directory for the file of one input, removed with it.
-/// One path per process: the engine keeps a write guard per path it has
-/// edited for the life of the process.
 struct Scratch(PathBuf);
 
 impl Scratch {

@@ -1,6 +1,5 @@
 //! Hash edits: lines of a file replaced at anchors that must still match.
 
-use std::borrow::Cow;
 use std::io;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -134,11 +133,7 @@ fn apply_edits(path: &Path, place: &Place, edits: &[Edit]) -> Result<Edited, Wri
         .iter()
         .map(|edit| numbered(&lines, edit.rows()))
         .collect();
-    let new = splice(&content, lines, edits);
-    let output: String = new
-        .iter()
-        .flat_map(|line| [line.text(), line.end])
-        .collect();
+    let output = splice(&content, lines, &by_line);
     let changed = output != content;
     if changed {
         // Only while the file still holds what the anchors were checked
@@ -164,6 +159,7 @@ fn apply_edits(path: &Path, place: &Place, edits: &[Edit]) -> Result<Edited, Wri
         }
     }
 
+    let new = Line::split(&output);
     let mut hunks = Vec::with_capacity(edits.len());
     let mut context = Vec::with_capacity(edits.len());
     // How far the edits before this one moved its lines.
@@ -176,9 +172,9 @@ fn apply_edits(path: &Path, place: &Place, edits: &[Edit]) -> Result<Edited, Wri
             old,
             new: numbered(&new, start..start + count),
         });
-        let around = start.saturating_sub(5)..(start + count + 5).min(new.len());
-        if !around.is_empty() {
-            context.push(numbered(&new, around));
+        let around = numbered(&new, start.saturating_sub(5)..start + count + 5);
+        if !around.text.is_empty() {
+            context.push(around);
         }
     }
     Ok(Edited {
@@ -219,11 +215,11 @@ fn mismatch(edit: &Edit, lines: &[Line]) -> Option<Mismatch> {
     };
     checked.iter().find_map(|&expected| {
         let at = expected.line as usize - 1;
-        let got = LineHash::of(lines[at].text());
+        let got = LineHash::of(lines[at].text);
         (got != expected.hash).then(|| Mismatch::Stale {
             expected,
             got,
-            near: numbered(lines, at.saturating_sub(2)..(at + 3).min(total)),
+            near: numbered(lines, at.saturating_sub(2)..at + 3),
         })
     })
 }
@@ -241,9 +237,10 @@ fn refuse_overlap(by_line: &[&Edit]) -> Result<(), WriteError> {
 }
 
 /// The lines of `lines` at the places `at`, counted from 0, with their
-/// numbers.
+/// numbers. A place past the last line holds none.
 fn numbered(lines: &[Line], at: Range<usize>) -> Lines {
-    Lines::numbered(at.start as u32 + 1, lines[at].iter().map(Line::text))
+    let held = lines.iter().skip(at.start).take(at.len());
+    Lines::numbered(at.start as u32 + 1, held.map(|line| line.text))
 }
 
 /// A file's text before and after an edit.
@@ -260,8 +257,7 @@ struct Change {
 /// byte.
 #[derive(Debug)]
 struct Line<'a> {
-    /// Owned only for a first line given back the file's byte-order mark.
-    text: Cow<'a, str>,
+    text: &'a str,
     end: &'a str,
 }
 
@@ -276,16 +272,9 @@ impl<'a> Line<'a> {
                     .strip_suffix('\n')
                     .map_or(piece, |body| body.strip_suffix('\r').unwrap_or(body));
                 let (text, end) = piece.split_at(body.len());
-                Line {
-                    text: Cow::Borrowed(text),
-                    end,
-                }
+                Line { text, end }
             })
             .collect()
-    }
-
-    fn text(&self) -> &str {
-        &self.text
     }
 
     /// The line break that lines put in place of `lines[idx]` end with: its
@@ -302,24 +291,24 @@ impl<'a> Line<'a> {
     }
 }
 
-/// `lines`, the lines of the file `content`, with each edit's lines put in
-/// place of those it replaces. The new lines take the break of the first
-/// line they replace ([`Line::break_at`]); the endings content sends
-/// between them are dropped, as an agent on any platform sends `\n`. The
-/// file keeps its byte-order mark, and whether it ends in a line break.
-fn splice<'a>(content: &'a str, mut lines: Vec<Line<'a>>, edits: &'a [Edit]) -> Vec<Line<'a>> {
+/// The file `content`, whose lines are `lines`, with the lines of each of
+/// `edits`, given in line order, put in place of those it replaces. The new
+/// lines take the break of the first line they replace
+/// ([`Line::break_at`]); the endings content sends between them are dropped,
+/// as an agent on any platform sends `\n`.
+///
+/// The file keeps its byte-order mark, and whether it ends in a line break,
+/// also when every line is deleted. An empty last line is the one exception:
+/// only the break before it can show it, so a file with no final break then
+/// ends in that one.
+fn splice<'a>(content: &'a str, mut lines: Vec<Line<'a>>, edits: &[&'a Edit]) -> String {
     let ends_open = lines.last().is_none_or(|line| line.end.is_empty());
     let first_break = Line::break_at(&lines, 0);
-    let mut by_start: Vec<&Edit> = edits.iter().collect();
     // Last first, so the line numbers of the edits still to apply hold.
-    by_start.sort_by_key(|edit| std::cmp::Reverse(edit.start.line));
-    for edit in by_start {
+    for edit in edits.iter().rev() {
         let rows = edit.rows();
         let end = Line::break_at(&lines, rows.start);
-        let new = edit.lines().into_iter().map(|text| Line {
-            text: Cow::Borrowed(text),
-            end,
-        });
+        let new = edit.lines().into_iter().map(|text| Line { text, end });
         lines.splice(rows, new);
     }
     match lines.last_mut() {
@@ -327,20 +316,23 @@ fn splice<'a>(content: &'a str, mut lines: Vec<Line<'a>>, edits: &'a [Edit]) -> 
         // With every line deleted, a file that ended in a line break holds
         // one empty line, as it always has.
         None if !ends_open => lines.push(Line {
-            text: Cow::Borrowed(""),
+            text: "",
             end: first_break,
         }),
         _ => {}
     }
+    let text: String = lines
+        .iter()
+        .flat_map(|line| [line.text, line.end])
+        .collect();
     // The mark is invisible in the line an agent reads, so content put in
     // place of the first line rarely holds it.
     let mark = &content[..content.len() - tilth_core::program::source::strip_bom(content).len()];
-    if let Some(first) = lines.first_mut()
-        && !first.text.starts_with(mark)
-    {
-        first.text = Cow::Owned(format!("{mark}{}", first.text));
+    if text.starts_with(mark) {
+        text
+    } else {
+        format!("{mark}{text}")
     }
-    lines
 }
 
 /// What `edits` replaced where, in line order.
@@ -1307,6 +1299,8 @@ was
             ("\u{feff}a\nb\n", (1, 1, "\u{feff}A"), "\u{feff}A\nb\n"),
             ("\u{feff}a\nb\n", (1, 1, ""), "\u{feff}b\n"),
             ("\u{feff}a\nb\n", (2, 2, "B"), "\u{feff}a\nB\n"),
+            ("\u{feff}a\n", (1, 1, ""), "\u{feff}\n"),
+            ("\u{feff}a", (1, 1, ""), "\u{feff}"),
         ] {
             let (start, end, content) = edit;
             assert_eq!(
@@ -1327,6 +1321,31 @@ was
         std::fs::write(&path, text).unwrap();
         let edited = edit_file(&path, &[edit_line(text, 1, "A")]).unwrap();
         assert_eq!(numbers(&edited.context[0]), (1, vec!["\u{feff}A", "b"]));
+    }
+
+    /// The lines an edit answers with are the file's as it was written, so
+    /// each anchor names a line the next edit finds: also where the content
+    /// ends an open file in an empty line, or a line in a lone `\r`.
+    #[test]
+    fn the_context_and_the_diff_hold_the_lines_the_file_holds() {
+        for (text, content) in [
+            ("a\nb", "x\n\n"),
+            ("a\nb", "\n"),
+            ("a\nb\n", "x\r\r\ny"),
+            ("a\nb\n", ""),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("f.txt");
+            std::fs::write(&path, text).unwrap();
+            let edited = edit_file(&path, &[edit_line(text, 2, content)]).unwrap();
+            let after = std::fs::read_to_string(&path).unwrap();
+            let new = edited.hunks.iter().map(|hunk| &hunk.new);
+            for lines in edited.context.iter().chain(new) {
+                let held = after.lines().skip(lines.first as usize - 1);
+                let held: Vec<&str> = held.take(lines.text.len()).collect();
+                assert_eq!(lines.text, held, "{text:?} with {content:?}: {after:?}");
+            }
+        }
     }
 
     /// Every file of one to five lines, each ending in `\n` or `\r\n`, with
