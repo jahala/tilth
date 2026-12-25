@@ -5,8 +5,8 @@ use std::fmt::Write;
 use std::path::Path;
 
 use crate::fit::counted;
-use crate::format::{names_phrase, noun, rel, skipped_files_note, span};
-use crate::types::{Skip, estimate_tokens};
+use crate::format::{elsewhere_note, lower_bound, noun, rel, span, unread_calls_notes};
+use crate::types::estimate_tokens;
 use tilth_core::LineRange;
 
 use super::answer::{Answer, CommitSummary, Function, Nothing};
@@ -633,8 +633,7 @@ fn gap_words(gap: &Gap) -> String {
 fn warnings_section(warnings: &[Warning]) -> Option<Section> {
     let lines: Vec<String> = warnings
         .iter()
-        .filter_map(warning_line)
-        .map(|w| format!("⚠ {w}"))
+        .map(|warning| format!("⚠ {}", warning_line(warning)))
         .collect();
     (!lines.is_empty()).then(|| Section {
         heading: "\n".to_string(),
@@ -644,9 +643,9 @@ fn warnings_section(warnings: &[Warning]) -> Option<Section> {
     })
 }
 
-/// One warning's line; none for a skip note with no file to name.
-fn warning_line(warning: &Warning) -> Option<String> {
-    Some(match warning {
+/// One warning's line.
+fn warning_line(warning: &Warning) -> String {
+    match warning {
         Warning::SignatureInMany { name, count } => {
             format!("warning: `{name}` signature changed in {count} locations — check callers")
         }
@@ -654,25 +653,31 @@ fn warning_line(warning: &Warning) -> Option<String> {
             name,
             callers,
             at_least,
+            elsewhere,
         } => format!(
-            "blast: `{name}` signature changed — {}{callers} {} may need updating",
-            if *at_least { "at least " } else { "" },
-            noun(*callers, "caller", "callers")
+            "blast: `{name}` signature changed — {} {} may need updating{}",
+            lower_bound(*callers, *at_least),
+            noun(*callers, "caller", "callers"),
+            elsewhere_note(*elsewhere, [name.as_str()])
+                .map_or_else(String::new, |note| format!(". {note}"))
         ),
         Warning::BlastSkipped {
-            files,
+            skipped,
             names,
             under,
         } => {
-            let held = names_phrase(names.iter().map(String::as_str));
-            let note = skipped_files_note(Skip::TooLarge, files, &held, under)?;
-            format!("blast: {note}")
+            let notes = unread_calls_notes(skipped, names.iter().map(String::as_str), under);
+            format!("blast: {}", notes.collect::<Vec<_>>().join(". "))
         }
+        Warning::BlastNotCounted(wide) => format!(
+            "blast: callers not counted: the scope's repository is {wide}, which is searched \
+             only when a call starts from it"
+        ),
         Warning::UntrackedLeftOut(n) => format!(
             "{n} more untracked {} not shown; narrow with scope",
             noun(*n, "file", "files")
         ),
-    })
+    }
 }
 
 /// Format a duration in seconds as a human-readable age string.
@@ -1201,6 +1206,7 @@ mod tests {
                 name,
                 callers: 2,
                 at_least: false,
+                elsewhere: 0,
             })
             .collect()
     }

@@ -333,6 +333,7 @@ mod tests {
         let path = Path::new("/dev/null");
         let call = Call {
             boundary: crate::write::place::Boundary::of(Some(path), None),
+            callers_in: Ok(path.to_path_buf()),
             server_root: None,
             diff: false,
         };

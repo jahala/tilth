@@ -32,21 +32,22 @@ impl Boundary {
         }
     }
 
+    /// The directory, canonical, where there is one.
+    pub(crate) fn dir(&self) -> Option<&Path> {
+        self.dir.as_deref().ok()
+    }
+
     /// Where `path`, which is absolute, lands, else why nothing is written
     /// there. A link that leads nowhere yet can lead on once another file of
     /// the call is written, so each path is judged when its turn comes.
-    pub(super) fn admit(&self, path: &Path) -> Result<Place<'_>, WriteError> {
+    pub(super) fn admit(&self, path: &Path) -> Result<Place, WriteError> {
         let dir = self
             .dir
             .as_deref()
             .map_err(|why| WriteError::NoBoundary(why.clone()))?;
         let (name, file) = resolve(path);
         if file.starts_with(dir) {
-            Ok(Place {
-                name,
-                file,
-                boundary: dir,
-            })
+            Ok(Place { name, file })
         } else {
             Err(WriteError::Outside {
                 dir: dir.to_path_buf(),
@@ -58,13 +59,12 @@ impl Boundary {
 
 /// Where an entry's write lands. Only [`Boundary::admit`] makes one, so a
 /// write that takes a place is inside the call's boundary.
-pub(super) struct Place<'a> {
+pub(super) struct Place {
     name: PathBuf,
     file: PathBuf,
-    boundary: &'a Path,
 }
 
-impl Place<'_> {
+impl Place {
     /// The path with its folder resolved and its last name as given: what an
     /// overwrite or an append opens, which refuses a link there.
     pub(super) fn name(&self) -> &Path {
@@ -85,11 +85,6 @@ impl Place<'_> {
             FileType::Code(_) => &self.name,
             _ => &self.file,
         }
-    }
-
-    /// The call's boundary, which holds the file.
-    pub(super) const fn boundary(&self) -> &Path {
-        self.boundary
     }
 
     pub(super) fn key(&self) -> FileKey {
@@ -176,7 +171,7 @@ impl Named {
     /// `place`, where the entry `index` lands, unless another entry names
     /// its file: each was made for the file as it is now, so one of them
     /// would work on what the other left.
-    pub(super) fn once<'a>(&self, index: usize, place: Place<'a>) -> Result<Place<'a>, WriteError> {
+    pub(super) fn once(&self, index: usize, place: Place) -> Result<Place, WriteError> {
         let key = place.key();
         let other = self.0.iter().enumerate().find_map(|(i, named)| {
             let (other, given) = named.as_ref()?;

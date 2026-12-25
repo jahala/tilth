@@ -10,11 +10,10 @@ use super::{Answer, Body, Request};
 use crate::fit::DEFAULT_BUDGET;
 use crate::fit::{counted, left_out};
 use crate::format::{
-    BY_NAME, and_more, calls_by_name_note, elsewhere_note, more_by_name, names_phrase, noun, rel,
-    skipped_files_note, unread_definitions_note,
+    BY_NAME, and_more, calls_by_name_note, elsewhere_note, more_by_name, noun, rel,
+    unread_calls_notes, unread_definitions_note,
 };
 use crate::search::window;
-use crate::types::Skip;
 
 /// Print `answer`, the answer to `request`, as compact markdown, its paths
 /// relative to the scope's directory.
@@ -54,24 +53,24 @@ impl Page<'_> {
             let _ = write!(out, "{fallback}");
         }
         // The walk looked for the target's bare name, whatever qualified it.
-        let held = names_phrase([self.answer.target.name.as_str()]);
-        let skipped = &self.answer.skipped_large;
-        let skipped = skipped_files_note(Skip::TooLarge, skipped, &held, self.scope());
-        // With no caller to show, the file that may hold one comes first.
+        let name = [self.answer.target.name.as_str()];
+        let mut skipped = String::new();
+        for note in unread_calls_notes(&self.answer.skipped, name, self.scope()) {
+            let _ = write!(skipped, "\n> {note}\n");
+        }
+        // With no caller to show, what may hold one comes first.
         let (first, last) =
             if self.answer.callers.rows.is_empty() && self.answer.tests.rows.is_empty() {
-                (skipped, None)
+                (skipped, String::new())
             } else {
-                (None, skipped)
+                (String::new(), skipped)
             };
-        self.definition(&mut out, first.as_deref());
+        self.definition(&mut out, &first);
         self.callees(&mut out);
         self.callers(&mut out);
         self.siblings(&mut out);
         self.tests(&mut out);
-        if let Some(note) = last {
-            let _ = writeln!(out, "\n\n> {note}");
-        }
+        out.push_str(&last);
         if !self.left.is_empty() {
             let _ = write!(out, "\n{}", self.left_out(budget));
         }
@@ -89,10 +88,10 @@ impl Page<'_> {
         (shown, held + self.answer.capped(step))
     }
 
-    /// The header, the `skipped` files' note, the notes on ambiguity and on
+    /// The header, the `skipped` notes, the notes on ambiguity and on
     /// unread sides of merge conflicts, the signature, the first line of the
     /// doc and the bodies.
-    fn definition(&self, out: &mut String, skipped: Option<&str>) {
+    fn definition(&self, out: &mut String, skipped: &str) {
         let target = &self.answer.target;
         let path = rel(&target.path, self.scope());
         let _ = writeln!(
@@ -101,9 +100,7 @@ impl Page<'_> {
             target.name,
             target.lines.first()
         );
-        if let Some(note) = skipped {
-            let _ = writeln!(out, "\n> {note}");
-        }
+        out.push_str(skipped);
         let others = target.other_def_count;
         if others > 0 {
             let _ = writeln!(
@@ -210,7 +207,7 @@ impl Page<'_> {
         }
         self.counted_heading(out, Step::Caller, answer.callers_matched_by_name);
         if let Some(note) = elsewhere {
-            let _ = writeln!(out, "{note}");
+            let _ = writeln!(out, "> {note}");
         }
         let kept = &answer.callers.rows[..count(self.kept, Step::Caller)];
         self.by_file(
@@ -384,7 +381,7 @@ mod tests {
     fn a_skipped_file_leads_when_no_caller_or_test_was_found() {
         let note = "> 1 file over 500 KB contains `f` and was not searched: huge.rs\n";
         let mut alone = bare();
-        alone.skipped_large = vec!["/r/huge.rs".into()];
+        alone.skipped.too_large = vec!["/r/huge.rs".into()];
         let out = print(&alone, &request(1));
         assert!(
             out.starts_with(&format!("# grok: f [a.rs:1]\n\n{note}")),

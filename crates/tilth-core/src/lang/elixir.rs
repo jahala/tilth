@@ -20,7 +20,8 @@ const CALLEE_QUERY: &str = concat!(
     "(call target: (dot right: (identifier) @callee))\n",
 );
 
-/// Drop the `@callee` of a function head. A definition is a `call` whose
+/// Drop the `@callee` of a keyword, which only a call through a module
+/// (`Repo.import()`) is not, and of a function head. A definition is a `call` whose
 /// first argument is the head, and the head of `def build(attrs)` is a
 /// `build(attrs)` call, so the query's first pattern matches it although
 /// nothing calls `build` there. A guard wraps the head as the left operand
@@ -31,7 +32,7 @@ fn callee_is_call(node: &tree_sitter::Node, source: &[u8]) -> bool {
     let Some(call) = node.parent().filter(|p| p.kind() == "call") else {
         return true;
     };
-    !is_function_head(call, source)
+    !node.utf8_text(source).is_ok_and(is_keyword) && !is_function_head(call, source)
 }
 
 /// Whether `call` is the head of a function definition.
@@ -349,7 +350,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     line_comment: "#",
     strip_family: None,
     callee_filter: Some(callee_is_call),
-    is_callee_keyword: is_keyword,
+    calls_into: &[],
     call_forms: CallForms::PLAIN,
     tests: TESTS,
     words: OutlineWords::COMMON,

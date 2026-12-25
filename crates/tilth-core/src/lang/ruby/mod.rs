@@ -219,7 +219,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     line_comment: "#",
     strip_family: None,
     callee_filter: Some(callee_is_call),
-    is_callee_keyword: |_| false,
+    calls_into: &[],
     call_forms: CallForms {
         members_bare: true,
         ..CallForms::PLAIN

@@ -8,7 +8,6 @@ mod names;
 pub(super) mod taken;
 
 use crate::canonical;
-use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
@@ -607,7 +606,7 @@ fn callers_of(
     let (found, mut skipped) = walk_naming(
         |path| {
             let is_importer = every.len() > searched.len() && importer_of.contains_key(path);
-            Cow::Borrowed(if is_importer { every } else { &words })
+            if is_importer { every } else { &words }
         },
         walk,
         |_| {},

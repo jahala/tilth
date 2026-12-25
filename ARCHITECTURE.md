@@ -871,7 +871,9 @@ bounds it to its `depth` and runs it in parallel through
 `ParallelWalk::collect` builds a visitor per thread, gives it each file,
 and returns what the visitors found, each with its file, in path order. So
 no caller shares a lock between threads to gather the files' results, or
-can forget to sort them. A visitor that breaks ends the walk. What a
+can forget to sort them. A visitor that breaks ends the walk, wherever the
+threads are by then. A walk whose answer must not depend on that takes its
+files from `rounds`, in path order, and reads each round with `read_each`. What a
 caller walk adds up across files (the top N sites of each lead, the
 openings of a name) is still merged under a lock as they arrive: a call
 site holds its file's text, and only the kept ones may stay in memory.
@@ -1131,9 +1133,12 @@ machinery:
   target of the query, and grok, the write's blast radius and the 2nd hop
   with their own set. The walk runs to the end
   unless the caller passes `limits`, a number of call sites per target;
-  only the two blast paths do (see Blast). A target that reaches its limit is retired: the walk stops
-  looking for it, goes on for the others, and ends once every target is
-  retired. It hands each file's call
+  only the two blast paths do (see Blast). A target that reaches its limit
+  is retired: the walk stops looking for it, goes on for the others, and
+  ends once every target is retired. Such a walk reads the files in path
+  order, `walk::ROUND` at a time, and retires a target only between two
+  rounds, so what it counted by then is the same on any number of threads.
+  It hands each file's call
   sites, in line order, to a function the caller passes, and returns
   that function's results in path order. Each caller counts there and
   keeps what it shows, merged into a running top N under a total
@@ -1142,7 +1147,10 @@ machinery:
   tree (each `CallerMatch` holds its
   file's text). A capped answer lists where every site is. Code files
   over `MAX_FILE_SIZE` are not parsed; the walk lists the ones whose
-  text names a target, and callers, grok and deps name them in a note. Each caller is annotated with its enclosing scope via
+  text names a target, and callers, grok and deps name them in a note. Of a
+  merge conflict that the grammar cannot read as it stands, one side is
+  parsed; a side that was left out and calls a target is an `UnreadSide`,
+  named in the same places (`format::unread_calls_notes`). Each caller is annotated with its enclosing scope via
   `scope::walk_to_enclosing_definition` so the user sees
   `[caller: foo]` instead of just a line number. A site's `Caller` is
   `Caller::Definition` with the `SymbolPath` of the nearest enclosing
@@ -1170,7 +1178,10 @@ machinery:
   or through its module, so `c.New()` leaves a `New` of package `m`
   open and `m.New()` does not. grok judges its callers and its tests
   apart, and notes each section. The 2nd hop looks for the bare names of
-  these labels. It leaves out a caller that is a variable, which nothing
+  these labels, and counts a call only where it can mean one of those
+  callers (`Sought::known`): in a language that calls into theirs
+  (`LangSpec::calls_into`), and, for a type, written with no value before
+  it, as `x.data()` calls a member and never the type `data`. It leaves out a caller that is a variable, which nothing
   calls (`CallerMatch::caller_is_callable`): the call in
   `app = make_app()` runs once, there. A variable whose function holds the
   call is followed, as in `const send = () => target()`. A call names a
@@ -1187,9 +1198,9 @@ machinery:
   direct callers" (indirect dispatch, dead code, framework
   registration). Each target's part names only the skipped files that hold
   its own name. A target with no call site and such a file gets that note
-  and the text search that reads the file, and none of those causes. The
-  second hop's total says `at least` when its walk skipped a file that
-  holds a caller's name.
+  and the text search that reads the file, and none of those causes. When
+  the second hop's walk did not read all that holds a caller's name, a note
+  says so and each of its counts reads `at least`.
 - **Leads** (`leads.rs`, `tilth-core`). A call is found by the name it
   calls, and `errors.New()` is no call of the project's `New` when the file
   imports the `errors` of Go's own library. One rule leaves such a call out
@@ -1213,8 +1224,10 @@ machinery:
     a trait's function (`PathBuf::from_engine()`), or a member that is set
     (`flag.Usage = Usage`). `Openings` collects these on the same walk, so
     whether a lead rules a call out is asked when it ends
-    (`Leads::lead_away`). A name the walk stopped looking for, one the
-    project does not define, or a file too large to read keeps the calls.
+    (`Leads::lead_away`). A name the project does not define, or a file too
+    large to read, keeps the calls. A walk that stopped looking for a name
+    cannot tell where such a lead goes (`Leads::is_unknown`), so its lower
+    bound counts the open calls alone.
   - What is left out is counted in one line (`format::elsewhere_note`).
 - **Callees** (`callees.rs`) — resolve outgoing calls inside a
   definition body. Drives the `-- calls --` footer under each
@@ -1427,8 +1440,9 @@ machinery:
   A symbol whose production callers include one its holder's syntax
   leaves open (see callers above) gets the same `By name:` line
   as caller search and grok, and the calls its imports lead elsewhere
-  (see Leads) are counted in the same line. `tilth_diff --blast` counts
-  every call of the name.
+  (see Leads) are counted in the same line. `tilth_diff --blast` counts by
+  the same rules, but for tests and calls in the changed files, which it
+  counts with the others.
 
 ### List (`src/list/`)
 
@@ -1441,7 +1455,8 @@ budget). `Ask::Files` is the CLI's glob query: one pattern, and
 which no MCP tool offers: the tree of every file up to four levels down,
 where a code file's line also gives the names its outline lists, members
 after their holder, with imports and the bindings of a `require` left
-out. A line shows 80 characters of names and counts the rest. A map has
+out, and says where a side of a merge conflict holds more. A line shows 80
+characters of names and counts the rest. A map has
 no default budget. One parallel walk serves all three: it bounds
 itself by `depth`, matches each file's name and its path from the scope
 against the patterns, and returns the matches in path order with every
@@ -2208,8 +2223,9 @@ again after deleting the repository it came from, and another fails if
     each whole, if `--search` was passed.
 11. **Blast radius** (`warnings::compute_blast`) — for each symbol whose signature
     changed, moved, renamed or neither, count its callers, gated on `--blast`
-    (`Warning::Blast`, and `Warning::BlastSkipped` for files too large to
-    search).
+    (`Warning::Blast`, and `Warning::BlastSkipped` for what was not read).
+    `Warning::BlastNotCounted` says that the scope's repository is the home
+    folder, which is not searched.
 12. **Conflict detection** — where the new side is the working tree,
     `conflicts::detect_conflicts` reads each tracked file the answer keeps
     for merge conflicts (`tilth_core::program::conflict::find`), into its
@@ -2329,8 +2345,10 @@ file's errors before and after, so errors already there stay silent.
 `blast::blast_query` for each file it wrote from the text before
 and after, then walks them all with `blast_within` and puts each `Blast`
 in its file's outcome. It searches the file's package, or, for a file
-outside any package, the call's write boundary (its `scope`, else its
-`root`, else the server's root). Only that walk is bounded by the call's
+outside any package, the folder `Call::callers_in` holds: the call's
+`scope`, else its `root`, else the server's root. A server's root that is
+the file system's or the home folder is not searched, nor is a package
+there (`scope::package_of`), and the section says so. Only that walk is bounded by the call's
 time limit; a walk that runs out of time is left behind, and the section
 says the callers were not checked. The check runs on every successful
 edit in MCP; the `diff: true` argument controls whether the per-edit
