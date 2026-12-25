@@ -179,7 +179,7 @@ fn read_go_module(dir: &Path) -> ControlFlow<Option<Arc<GoModule>>> {
     let path = crate::source::read_source(&manifest)
         .ok()
         .flatten()
-        .and_then(|text| module_directive(&text));
+        .and_then(|text| go_module_path(&text));
     ControlFlow::Break(path.map(|path| {
         Arc::new(GoModule {
             root: dir.to_path_buf(),
@@ -190,7 +190,8 @@ fn read_go_module(dir: &Path) -> ControlFlow<Option<Arc<GoModule>>> {
 
 /// The module path of a `go.mod`'s `module` directive, which may be quoted
 /// and followed by a comment.
-fn module_directive(go_mod: &str) -> Option<String> {
+#[must_use]
+pub fn go_module_path(go_mod: &str) -> Option<String> {
     go_mod.lines().find_map(|line| {
         let line = line.split_once("//").map_or(line, |(code, _)| code);
         let path = line
@@ -405,13 +406,13 @@ mod tests {
     #[test]
     fn a_module_directive_may_be_quoted_and_commented() {
         assert_eq!(
-            module_directive("// header\nmodule example.com/m // the module\n\ngo 1.22\n"),
+            go_module_path("// header\nmodule example.com/m // the module\n\ngo 1.22\n"),
             Some("example.com/m".to_string())
         );
         assert_eq!(
-            module_directive("module \"example.com/q\"\n"),
+            go_module_path("module \"example.com/q\"\n"),
             Some("example.com/q".to_string())
         );
-        assert_eq!(module_directive("modules x\ngo 1.22\n"), None);
+        assert_eq!(go_module_path("modules x\ngo 1.22\n"), None);
     }
 }
