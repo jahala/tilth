@@ -1,12 +1,70 @@
+//! The text of a unified diff, read into files, hunks and lines.
+
 use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 use std::str::Lines;
 
-use super::{DiffLine, DiffLineKind, FileDiff, FileStatus, Hunk, ModeChange};
 use tilth_core::program::detection::is_generated_by_name;
 
+#[derive(Debug)]
+pub(crate) struct FileDiff {
+    pub path: PathBuf,
+    /// The old side's path, when the patch names it apart from `path`: a
+    /// rename, or a file of a pair outside git.
+    pub old_path: Option<PathBuf>,
+    pub status: FileStatus,
+    pub mode: Option<ModeChange>,
+    pub hunks: Vec<Hunk>,
+    pub is_generated: bool,
+    pub is_binary: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FileStatus {
+    Added,
+    Modified,
+    Deleted,
+    Renamed,
+    Copied,
+    /// Git does not track the file yet, so a diff shows it as added.
+    Untracked,
+}
+
+/// A file's mode on both sides, when they differ: `0o100755` runs, and
+/// `0o100644` does not.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ModeChange {
+    pub old: u32,
+    pub new: u32,
+}
+
+#[derive(Debug)]
+pub(crate) struct Hunk {
+    pub old_start: u32,
+    pub old_count: u32,
+    pub new_start: u32,
+    pub new_count: u32,
+    pub lines: Vec<DiffLine>,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct DiffLine {
+    pub kind: DiffLineKind,
+    /// The line's number in the old file for a removed line, in the new file
+    /// otherwise.
+    pub line: u32,
+    pub content: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DiffLineKind {
+    Context,
+    Added,
+    Removed,
+}
+
 /// A lockfile or other file a tool writes, by its name.
-pub(crate) fn is_generated(path: &Path) -> bool {
+pub(super) fn is_generated(path: &Path) -> bool {
     path.file_name()
         .and_then(|n| n.to_str())
         .is_some_and(is_generated_by_name)
@@ -440,14 +498,11 @@ fn parse_range_spec(spec: &str) -> Option<(u32, u32)> {
     }
 }
 
-// ── Tests ────────────────────────────────────────────────────────────────────
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::path::Path;
 
-    // ── 1. Basic modified file ────────────────────────────────────────────────
     #[test]
     fn test_basic_modified_file() {
         let raw = "\
@@ -480,7 +535,6 @@ index abc..def 100644
         assert_eq!(h.lines[4].kind, DiffLineKind::Context);
     }
 
-    // ── 2. Added file ─────────────────────────────────────────────────────────
     #[test]
     fn test_added_file() {
         let raw = "\
@@ -504,7 +558,6 @@ new file mode 100644
         );
     }
 
-    // ── 3. Deleted file ───────────────────────────────────────────────────────
     #[test]
     fn test_deleted_file() {
         let raw = "\
@@ -528,7 +581,6 @@ deleted file mode 100644
         );
     }
 
-    // ── 4. Renamed file ───────────────────────────────────────────────────────
     #[test]
     fn test_renamed_file() {
         let raw = "\
@@ -637,7 +689,6 @@ index 1b39008..846ab66 100644
         assert_eq!(diffs[0].path, PathBuf::from("d2/x.rs"));
     }
 
-    // ── 5. Binary file ────────────────────────────────────────────────────────
     #[test]
     fn test_binary_file() {
         let raw = "\
@@ -652,7 +703,6 @@ Binary files a/image.png and b/image.png differ
         assert!(f.hunks.is_empty());
     }
 
-    // ── 6. Multi-file diff ────────────────────────────────────────────────────
     #[test]
     fn test_multi_file_diff() {
         let raw = "\
@@ -683,7 +733,6 @@ diff --git a/c.rs b/c.rs
         assert!(paths.contains(&"c.rs"));
     }
 
-    // ── 7. Multiple hunks ─────────────────────────────────────────────────────
     #[test]
     fn test_multiple_hunks() {
         let raw = "\
@@ -711,7 +760,6 @@ diff --git a/foo.rs b/foo.rs
         assert_eq!(f.hunks[1].old_count, 3);
     }
 
-    // ── 7b. Line numbers ──────────────────────────────────────────────────────
     #[test]
     fn lines_carry_their_file_line_numbers() {
         use DiffLineKind::{Added, Context, Removed};
@@ -746,14 +794,12 @@ diff --git a/foo.rs b/foo.rs
         );
     }
 
-    // ── 8. Empty input ────────────────────────────────────────────────────────
     #[test]
     fn test_empty_input() {
         let diffs = parse_unified_diff("");
         assert!(diffs.is_empty());
     }
 
-    // ── 9. Omitted hunk count defaults to 1 ──────────────────────────────────
     #[test]
     fn test_hunk_omitted_count() {
         // `@@ -5 +5 @@` — no comma → count defaults to 1
@@ -774,7 +820,6 @@ diff --git a/x.rs b/x.rs
         assert_eq!(h.new_count, 1);
     }
 
-    // ── 10. No-newline marker skipped ─────────────────────────────────────────
     #[test]
     fn test_no_newline_marker_skipped() {
         let raw = "\
@@ -797,7 +842,6 @@ diff --git a/y.rs b/y.rs
         assert!(lines.iter().all(|l| !l.content.starts_with('\\')));
     }
 
-    // ── 11. Generated file ────────────────────────────────────────────────────
     #[test]
     fn test_generated_file() {
         let raw = "\
@@ -813,7 +857,6 @@ diff --git a/package-lock.json b/package-lock.json
         assert!(diffs[0].is_generated);
     }
 
-    // ── 12. Context lines ─────────────────────────────────────────────────────
     #[test]
     fn test_context_lines() {
         let raw = "\
@@ -835,7 +878,6 @@ diff --git a/ctx.rs b/ctx.rs
         assert_eq!(lines[3].content, "after");
     }
 
-    // ── 13. Hunk trailing context text ignored ────────────────────────────────
     #[test]
     fn test_hunk_trailing_context() {
         let raw = "\
@@ -859,7 +901,6 @@ diff --git a/lib.rs b/lib.rs
         assert_eq!(h.lines.len(), 4);
     }
 
-    // ── 14. Malformed hunk start skipped ─────────────────────────────────────
     #[test]
     fn test_malformed_hunk_skipped() {
         // A hunk header with a non-numeric start must be skipped entirely
@@ -882,7 +923,6 @@ diff --git a/z.rs b/z.rs
         );
     }
 
-    // ── 15. Lines that look like file headers inside a hunk ──────────────────
     #[test]
     fn hunk_lines_that_look_like_file_headers_are_content() {
         // A removed SQL or Lua comment `-- x` reads `--- x` in the patch, and
@@ -921,7 +961,6 @@ diff --git a/q.sql b/q.sql
         );
     }
 
-    // ── 16. Patches without a `diff --git` line ──────────────────────────────
     #[test]
     fn a_plain_unified_diff_is_read() {
         // `diff -u o.rs n.rs` writes no `diff --git` line, and a tab and a
