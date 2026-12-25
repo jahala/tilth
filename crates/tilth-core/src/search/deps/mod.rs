@@ -2063,6 +2063,25 @@ mod tests {
         }
     }
 
+    /// Python sets a submodule on its package when any file imports it, and the
+    /// package's own `__init__.py` is one that every user of the package runs.
+    #[test]
+    fn a_python_submodule_is_reached_through_the_package_that_imports_it() {
+        let files = [
+            ("pkg/errors.py", "class Failure(Exception):\n    pass\n"),
+            ("pkg/__init__.py", "from .errors import Failure as Failed\n"),
+            ("app.py", "import pkg\n\nraise pkg.errors.Failure()\n"),
+            ("other.py", "import pkg as p\n\nraise p.errors.Failure()\n"),
+        ];
+        assert_eq!(
+            calls_of(&files, "pkg/errors.py"),
+            owned(&[
+                ("app.py", 3, "Failure", Link::Imports),
+                ("other.py", 3, "Failure", Link::Imports),
+            ])
+        );
+    }
+
     /// Cargo makes a member of every package below the workspace that another
     /// takes from a directory, unless the workspace excludes it.
     #[test]

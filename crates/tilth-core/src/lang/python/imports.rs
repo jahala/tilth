@@ -7,7 +7,7 @@ use std::sync::Arc;
 use tree_sitter::Node;
 
 use crate::lang::import_rules::{
-    Around, Binding, Import, ImportRules, Origin, Outside, ReExports, Reference, Resolver,
+    Around, Binding, Import, ImportRules, Origin, Outside, Passes, ReExports, Reference, Resolver,
     Statements, Target, compact, module_by_directory, module_by_stem, source_by_shape,
     spelled_exactly, text,
 };
@@ -71,8 +71,19 @@ fn read(node: Node, src: &str, out: &mut Vec<Reference>) {
     match node.kind() {
         "import_from_statement" => {
             if let Some(module) = node.child_by_field_name("module_name") {
-                let bindings = from_bindings(node, src);
-                out.push(Import::new(node, module, compact(module, src), bindings).into());
+                let source = compact(module, src);
+                // An import of a submodule sets it on its package, whose names
+                // are those of `__init__.py`: `from .errors import Failure`.
+                let below = source.strip_prefix('.').filter(|name| !name.is_empty());
+                let submodule = below.filter(|name| !name.starts_with('.'));
+                out.push(Reference::Import {
+                    import: Import::new(node, module, source.clone(), from_bindings(node, src)),
+                    within: Vec::new(),
+                    modules: Vec::new(),
+                    passes: submodule.map_or(Passes::Nothing, |name| {
+                        Passes::Names(vec![Binding::source(name)])
+                    }),
+                });
             }
         }
         "future_import_statement" => {

@@ -1284,7 +1284,9 @@ machinery:
   imports resolve where Python 3 looks: the importer's directories that
   are not packages, up to the project root, and their `src/`; without a
   root, only the nearest. `from pkg import mod` resolves to the
-  submodule `pkg/mod.py` when there is one. A JavaScript or TypeScript
+  submodule `pkg/mod.py` when there is one. `from .errors import Failure`
+  also passes on `errors`, which Python sets on the package, so
+  `pkg.errors.Failure()` after `import pkg` is tied. A JavaScript or TypeScript
   `require("m")` call of one string literal, at any depth, is an
   import of `m` like an ES `import`, unless the file declares a
   function `require` in a scope around it. A specifier naming a
