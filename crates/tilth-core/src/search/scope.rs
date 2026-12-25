@@ -7,7 +7,6 @@
 use std::fmt;
 use std::path::Path;
 
-use crate::cache::OutlineCache;
 use crate::lang::definitions::{Definition, Reader, Thing};
 use crate::lang::table::spec;
 use crate::lang::treesitter::{
@@ -604,26 +603,17 @@ fn wrapped_on<'t>(
     })
 }
 
-/// Find the nearest enclosing definition for `(path, line)` by re-parsing
-/// the file with tree-sitter (cached on `OutlineCache`). AST-correct across
-/// every language tilth supports — replaces parsing the rendered outline
-/// string back into structured data.
+/// Find the nearest definition of `parsed` that encloses `line`.
 ///
 /// A line that starts a definition is in it, one a wrapper opens too: Go's
 /// `var app = make()`, C++'s `template <class T> class Crate {`.
 ///
-/// Returns `None` if the file isn't a code file, the parse fails, or `line`
-/// sits at the top level outside any definition.
+/// Returns `None` if `line` sits at the top level outside any definition.
 #[must_use]
-pub fn enclosing_definition_at(
-    path: &Path,
-    line: u32,
-    cache: &OutlineCache,
-) -> Option<EnclosingScope> {
+pub fn enclosing_definition_at(parsed: &Parsed, line: u32) -> Option<EnclosingScope> {
     if line == 0 {
         return None;
     }
-    let parsed = cache.parsed(path)?;
     let lines = parsed.lines();
     let row = (line - 1) as usize;
     if row >= lines.len() {
@@ -652,14 +642,6 @@ pub fn enclosing_definition_at(
 mod tests {
     use super::*;
     use crate::parsed::parse;
-    use std::fs;
-    use std::path::PathBuf;
-
-    fn write(dir: &Path, name: &str, content: &str) -> PathBuf {
-        let p = dir.join(name);
-        fs::write(&p, content).unwrap();
-        p
-    }
 
     fn path(owner: Option<&str>, name: &str) -> SymbolPath {
         SymbolPath {
@@ -732,10 +714,8 @@ mod tests {
 
     #[test]
     fn enclosing_at_rust_top_level_function() {
-        let tmp = tempfile::tempdir().unwrap();
-        let p = write(tmp.path(), "a.rs", "fn foo() {\n    let x = 1;\n}\n");
-        let cache = OutlineCache::new();
-        let scope = enclosing_definition_at(&p, 2, &cache).unwrap();
+        let parsed = parse("fn foo() {\n    let x = 1;\n}\n", Lang::Rust);
+        let scope = enclosing_definition_at(&parsed, 2).unwrap();
         assert_eq!(scope.kind, "function");
         assert_eq!(scope.path, path(None, "foo"));
     }
@@ -744,144 +724,102 @@ mod tests {
     fn enclosing_at_rust_method_inside_mod() {
         // mod_item has a name field; impl_item does not, so the qualifier path
         // exercised here is mod-name → method-name.
-        let tmp = tempfile::tempdir().unwrap();
-        let p = write(
-            tmp.path(),
-            "a.rs",
+        let parsed = parse(
             "mod outer {\n    fn helper() {\n        let x = 1;\n    }\n}\n",
+            Lang::Rust,
         );
-        let cache = OutlineCache::new();
-        let scope = enclosing_definition_at(&p, 3, &cache).unwrap();
+        let scope = enclosing_definition_at(&parsed, 3).unwrap();
         assert_eq!(scope.kind, "function");
         assert_eq!(scope.path, path(Some("outer"), "helper"));
     }
 
     #[test]
     fn enclosing_at_typescript_method_qualifies_with_class() {
-        let tmp = tempfile::tempdir().unwrap();
-        let p = write(
-            tmp.path(),
-            "a.ts",
+        let parsed = parse(
             "class Foo {\n  bar() {\n    const x = 1;\n  }\n}\n",
+            Lang::TypeScript,
         );
-        let cache = OutlineCache::new();
-        let scope = enclosing_definition_at(&p, 3, &cache).unwrap();
+        let scope = enclosing_definition_at(&parsed, 3).unwrap();
         assert_eq!(scope.kind, "function");
         assert_eq!(scope.path, path(Some("Foo"), "bar"));
     }
 
     #[test]
     fn enclosing_at_python_method_qualifies_with_class() {
-        let tmp = tempfile::tempdir().unwrap();
-        let p = write(
-            tmp.path(),
-            "a.py",
+        let parsed = parse(
             "class Foo:\n    def bar(self):\n        x = 1\n",
+            Lang::Python,
         );
-        let cache = OutlineCache::new();
-        let scope = enclosing_definition_at(&p, 3, &cache).unwrap();
+        let scope = enclosing_definition_at(&parsed, 3).unwrap();
         assert_eq!(scope.kind, "function");
         assert_eq!(scope.path, path(Some("Foo"), "bar"));
     }
 
     #[test]
     fn enclosing_at_elixir_def_qualifies_with_module() {
-        let tmp = tempfile::tempdir().unwrap();
-        let p = write(
-            tmp.path(),
-            "a.ex",
+        let parsed = parse(
             "defmodule Foo do\n  def bar do\n    :ok\n  end\nend\n",
+            Lang::Elixir,
         );
-        let cache = OutlineCache::new();
-        let scope = enclosing_definition_at(&p, 3, &cache).unwrap();
+        let scope = enclosing_definition_at(&parsed, 3).unwrap();
         assert_eq!(scope.kind, "function");
         assert_eq!(scope.path, path(Some("Foo"), "bar"));
     }
 
     #[test]
     fn enclosing_at_elixir_defmodule_kind_is_module() {
-        let tmp = tempfile::tempdir().unwrap();
-        let p = write(
-            tmp.path(),
-            "a.ex",
-            "defmodule Foo do\n  @moduledoc \"hi\"\nend\n",
-        );
-        let cache = OutlineCache::new();
-        let scope = enclosing_definition_at(&p, 2, &cache).unwrap();
+        let parsed = parse("defmodule Foo do\n  @moduledoc \"hi\"\nend\n", Lang::Elixir);
+        let scope = enclosing_definition_at(&parsed, 2).unwrap();
         assert_eq!(scope.kind, "module");
         assert_eq!(scope.path, path(None, "Foo"));
     }
 
     #[test]
     fn enclosing_at_top_level_returns_none() {
-        let tmp = tempfile::tempdir().unwrap();
-        let p = write(tmp.path(), "a.rs", "// just a comment\nfn foo() {}\n");
-        let cache = OutlineCache::new();
-        assert!(enclosing_definition_at(&p, 1, &cache).is_none());
+        let parsed = parse("// just a comment\nfn foo() {}\n", Lang::Rust);
+        assert!(enclosing_definition_at(&parsed, 1).is_none());
     }
 
     #[test]
     fn enclosing_at_zero_line_returns_none() {
-        let tmp = tempfile::tempdir().unwrap();
-        let p = write(tmp.path(), "a.rs", "fn foo() {}\n");
-        let cache = OutlineCache::new();
-        assert!(enclosing_definition_at(&p, 0, &cache).is_none());
-    }
-
-    #[test]
-    fn enclosing_at_non_code_returns_none() {
-        let tmp = tempfile::tempdir().unwrap();
-        let p = write(tmp.path(), "a.md", "# heading\n\nsome text\n");
-        let cache = OutlineCache::new();
-        assert!(enclosing_definition_at(&p, 3, &cache).is_none());
-    }
-
-    #[test]
-    fn enclosing_at_caches_parse_across_calls() {
-        // Two calls into the same file should reuse the cached parse —
-        // observable indirectly by mutating the file between calls without
-        // touching mtime: the first parse wins, the second sees stale data
-        // because the mtime didn't change. (Test only asserts the cache hit
-        // path returns the first-parse result.)
-        let tmp = tempfile::tempdir().unwrap();
-        let p = write(tmp.path(), "a.rs", "fn foo() { let x = 1; }\n");
-        let cache = OutlineCache::new();
-        let a = enclosing_definition_at(&p, 1, &cache).unwrap();
-        let b = enclosing_definition_at(&p, 1, &cache).unwrap();
-        assert_eq!(a.path, b.path);
-        assert_eq!(a.kind, b.kind);
+        let parsed = parse("fn foo() {}\n", Lang::Rust);
+        assert!(enclosing_definition_at(&parsed, 0).is_none());
     }
 
     #[test]
     fn enclosing_at_kind_labels_for_common_definition_kinds() {
         // The labels beyond `function` and `module` that most code meets.
-        let cases: &[(&str, &str, u32, &str, &str)] = &[
-            ("a.rs", "struct Foo { x: u32 }\n", 1, "struct", "Foo"),
-            ("b.rs", "enum Color { Red, Blue }\n", 1, "enum", "Color"),
+        let cases: &[(Lang, &str, u32, &str, &str)] = &[
+            (Lang::Rust, "struct Foo { x: u32 }\n", 1, "struct", "Foo"),
+            (Lang::Rust, "enum Color { Red, Blue }\n", 1, "enum", "Color"),
             (
-                "c.rs",
+                Lang::Rust,
                 "trait Greeter { fn hi(&self); }\n",
                 1,
                 "trait",
                 "Greeter",
             ),
             (
-                "d.ts",
+                Lang::TypeScript,
                 "interface Shape { area(): number; }\n",
                 1,
                 "interface",
                 "Shape",
             ),
-            ("e.ts", "class Widget { x = 1; }\n", 1, "class", "Widget"),
+            (
+                Lang::TypeScript,
+                "class Widget { x = 1; }\n",
+                1,
+                "class",
+                "Widget",
+            ),
         ];
-        let cache = OutlineCache::new();
-        for (filename, content, line, kind, name) in cases {
-            let tmp = tempfile::tempdir().unwrap();
-            let p = write(tmp.path(), filename, content);
-            let scope = enclosing_definition_at(&p, *line, &cache)
-                .unwrap_or_else(|| panic!("no scope returned for {filename}"));
-            assert_eq!(scope.kind, *kind, "kind mismatch for {filename}");
-            assert_eq!(scope.path, path(None, name), "name mismatch for {filename}");
+        for (lang, content, line, kind, name) in cases {
+            let parsed = parse(content, *lang);
+            let scope = enclosing_definition_at(&parsed, *line)
+                .unwrap_or_else(|| panic!("no scope returned for {lang:?}"));
+            assert_eq!(scope.kind, *kind, "kind mismatch for {lang:?}");
+            assert_eq!(scope.path, path(None, name), "name mismatch for {lang:?}");
         }
     }
 
@@ -891,14 +829,11 @@ mod tests {
         // a `name`. A method inside `impl Foo {...}` is still `Foo.bar`, the
         // way a TypeScript method is `Class.method`, so a label can be passed
         // back to grok as a qualified name.
-        let tmp = tempfile::tempdir().unwrap();
-        let p = write(
-            tmp.path(),
-            "a.rs",
+        let parsed = parse(
             "struct Foo;\nimpl Foo {\n    fn bar(&self) {\n        let x = 1;\n    }\n}\n",
+            Lang::Rust,
         );
-        let cache = OutlineCache::new();
-        let scope = enclosing_definition_at(&p, 4, &cache).unwrap();
+        let scope = enclosing_definition_at(&parsed, 4).unwrap();
         assert_eq!(scope.kind, "function");
         assert_eq!(scope.path, path(Some("Foo"), "bar"));
     }
@@ -906,10 +841,8 @@ mod tests {
     #[test]
     fn enclosing_at_c_function_is_its_bare_name() {
         // Line 12 sits in the body of `int add(int a, int b)`.
-        let tmp = tempfile::tempdir().unwrap();
-        let p = write(tmp.path(), "a.c", crate::lang::c::C_DEFINITIONS_FIXTURE);
-        let cache = OutlineCache::new();
-        let scope = enclosing_definition_at(&p, 12, &cache).unwrap();
+        let parsed = parse(crate::lang::c::C_DEFINITIONS_FIXTURE, Lang::C);
+        let scope = enclosing_definition_at(&parsed, 12).unwrap();
         assert_eq!(scope.kind, "function");
         assert_eq!(scope.path, path(None, "add"));
     }
@@ -918,15 +851,12 @@ mod tests {
     fn enclosing_at_cpp_method_qualifies_with_class() {
         // A method body inside a class, and inside a struct in a namespace,
         // is qualified with its type, the same way a TypeScript method is.
-        let tmp = tempfile::tempdir().unwrap();
-        let p = write(
-            tmp.path(),
-            "a.cpp",
+        let parsed = parse(
             "class Shape {\n  int area() {\n    return 0;\n  }\n};\nnamespace geo {\nstruct Box {\n  int volume() {\n    return 1;\n  }\n};\n}\n",
+            Lang::Cpp,
         );
-        let cache = OutlineCache::new();
         for (line, owner, name) in [(3, "Shape", "area"), (9, "Box", "volume")] {
-            let scope = enclosing_definition_at(&p, line, &cache).unwrap();
+            let scope = enclosing_definition_at(&parsed, line).unwrap();
             assert_eq!(scope.kind, "function", "line {line}");
             assert_eq!(scope.path, path(Some(owner), name), "line {line}");
         }
@@ -936,15 +866,12 @@ mod tests {
     fn a_cpp_member_returning_a_reference_names_its_class() {
         // `const std::string& B::name()` wraps the qualified name in a
         // reference declarator, as `int* B::ptr()` wraps it in a pointer one.
-        let tmp = tempfile::tempdir().unwrap();
-        let p = write(
-            tmp.path(),
-            "b.cpp",
+        let parsed = parse(
             "const std::string& B::name() {\n  return s;\n}\nint* B::ptr() {\n  return 0;\n}\n",
+            Lang::Cpp,
         );
-        let cache = OutlineCache::new();
         for (line, name) in [(2, "name"), (5, "ptr")] {
-            let scope = enclosing_definition_at(&p, line, &cache).unwrap();
+            let scope = enclosing_definition_at(&parsed, line).unwrap();
             assert_eq!(scope.path, path(Some("B"), name), "line {line}");
         }
     }

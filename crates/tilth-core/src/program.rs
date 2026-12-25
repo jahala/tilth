@@ -49,7 +49,7 @@ pub mod outline {
     };
 }
 pub mod parser {
-    pub use crate::parser::{tree, tree_as_written, unread_sides};
+    pub use crate::parser::{tree, tree_as_written};
 }
 pub mod scope {
     pub use crate::search::scope::{

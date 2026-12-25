@@ -35,7 +35,7 @@ crates/tilth-core/src/
     leads.rs           The call sites of a name, each with where the imports of its file lead it: find_callers(), Lead. Leads::lead_away() says when that is to none of the definitions looked for.
     bloom_walk.rs      Shared file-prefilter for relational queries (callers/callees/deps): size gate + bloom-filter pre-check before a full parse.
   index/
-    bloom.rs           Bloom filter cache for fast "file contains symbol?" pre-check.
+    bloom.rs           Bloom filter cache for fast "file contains symbol?" pre-check. A filter answers only for the text it was built from.
   imports/             The part of reading imports that is the same for every language; it asks the language's ImportRules and never which language it reads.
     mod.rs             Imports as data, one Import per module a statement names, with the names it binds: extract_imports(). Also extract_import_source(), is_external().
     resolve.rs         From references to the files and packages they name: resolve_related_files(), resolve_units(), Unit.
@@ -46,7 +46,8 @@ crates/tilth-core/src/
   parser.rs            The one parser every parse goes through (tree(), tree_as_written()): a text and a grammar, of no language it knows. It gives no tree past a bound of work (#584) or of 1,000 levels, which every recursive walk fits its stack at (#607). A text with merge conflicts is parsed without their markers where its grammar cannot read it as it stands; tree_as_written() keeps them, for the parse check after an edit. unread_sides() gives the tree and lines of the side of each conflict that tree() left out. clippy.toml forbids tree_sitter::Parser::new elsewhere.
   conflict.rs          Merge conflicts in a text: find(), the one place their markers are recognised, the ranges a parse reads without them, and the side it left out.
   source.rs            OpenFile, the one way a file is opened to read, and into_text(), the one rule for text and binary (is_binary()). read_source() is the text of a file for parsing or search.
-  cache.rs             OutlineCache — text outlines by (path, line cap) and parses (Parsed) by path, each checked by mtime, and code outlines (Outline) by path, checked by the text they were made from. Shared across tools.
+  cache.rs             OutlineCache — for each file, what was made of one text of it: the parse (Parsed), the code outline (Outline) and the text outlines by line cap. Answers only for that text, which the caller hands in; it reads no file. Shared across tools.
+  fingerprint.rs       Fingerprint: which text a cached thing was made from, the one rule cache.rs and index/bloom.rs check an entry by. Never a file's modification time.
   canonical.rs         canonical::path(), the one way a path is resolved on disk (normalize_path() collapses `.` and `..` by the text alone): on Windows it spells `\\?\C:\…` as `C:\…` wherever that names the same file. clippy.toml forbids fs::canonicalize and Path::canonicalize elsewhere.
   shown.rs             shown::path(), the one way a path becomes text: quotes and escapes a name holding a control character. clippy.toml forbids Path::display and to_string_lossy elsewhere.
   lines.rs             LineRange: a range of lines, first and last, from 1, both included. line_of(), lines_of() and lines_between() take a node's or two points' lines, and hold the rule for one that ends at column 0; lines_through() goes on to the line the end is on, for the definitions of search, call sites and the diff's look-up.

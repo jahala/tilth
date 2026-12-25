@@ -44,7 +44,7 @@ const PROGRAM: Order = &[
 const LIBRARY: Order = &[
     // Lines and ranges of them, which the plain data is told in.
     &["lines"],
-    &["types", "canonical", "shown", "conflict"],
+    &["types", "canonical", "shown", "conflict", "fingerprint"],
     &["error", "source"],
     // A text and a grammar give a tree.
     &["parser"],
