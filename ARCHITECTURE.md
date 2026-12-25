@@ -1384,7 +1384,7 @@ adds the local imports the related hint names. `print`
 writes it and reads nothing: `read/print.rs` has a test that fails if
 it or `read/fit.rs` names a read, another that fails if either takes from
 the read module anything but the answer's types, the fit and outline
-modules and OGATE's rule,
+modules and `outline_saves_enough`,
 and a test in `src/mcp/pinned_tests/read.rs` prints every kind of
 answer again after deleting the tree it was read from. A line range
 holds its lines; the printer numbers them or adds their hash anchors.
@@ -1427,8 +1427,11 @@ line on (`[start of file]`), cut and closed as any lines are
 
 A small file gets its outline (`FileAnswer::add_outline`) only when the
 read, or the batch, does not fit its budget whole, so a small file that fits
-is never parsed. The decision tree `answer_file` follows, in order (`full_cap` is
-`Some(cap)` for a full read and bounds it at `cap` bytes):
+is never parsed. `answer_file` reads a file in three steps, each a function
+whose type says what it settles and what it leaves: `by_header` (step 5
+below), `by_ends` (step 6) and `read_whole_file` (steps 7 to 9). The whole
+order (`full_cap` is `Some(cap)` for a full read and bounds it at `cap`
+bytes):
 
 1. `metadata` and open errors → typed `Error::NotFound` /
    `PermissionDenied` / `Io` (`Error::from_io`, one mapping
@@ -1473,8 +1476,8 @@ is never parsed. The decision tree `answer_file` follows, in order (`full_cap` i
    into `ends::EndsCollector`, so only the lines shown are held, each
    once. A file with no more lines than the view shows is then held
    whole by that pass, and goes on to step 7 without a second read. A
-   file whose outline OGATE rejects goes on to step 7 too, which reads
-   it whole.
+   file whose outline saves too little (`outline_saves_enough`) goes on to
+   step 7 too, which reads it whole.
 7. **Full mode + oversized.** This guards `--full` on huge files. Caps
    at `Config::full_size_cap` (`TILTH_FULL_SIZE_CAP`, 2 MB by default),
    which reaches `answer_file` as its `full_cap` argument; above
@@ -1491,8 +1494,8 @@ is never parsed. The decision tree `answer_file` follows, in order (`full_cap` i
    or text for anything else, cached in
    `OutlineCache::text_outline` under its line cap. A test file's suites
    and tests are rows among its entries. A code file with neither shows as
-   above. OGATE returns the full view instead when the outline
-   at full detail saves too little. `outline::shown` then shows a code
+   above. The full view shows instead when the outline at full detail
+   saves too little (`outline_saves_enough`). `outline::shown` then shows a code
    outline with docs and signatures while they fit 15% of the file
    (`SHARE_PERCENT`) and the budget, then with names alone, cut to the
    budget by whole entries from the end. Any other outline is cut by

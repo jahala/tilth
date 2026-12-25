@@ -341,7 +341,7 @@ mod tests {
         // alias equivalence observable, not a trivial small-file match where
         // auto and full coincide. Functions have large bodies so the outline
         // (signatures only) is a small fraction of the full-file token cost,
-        // ensuring OGATE does not fire and auto != full.
+        // so the outline saves enough to show and auto != full.
         let mut src = String::from("// header comment\n");
         for i in 0..80 {
             let _ = writeln!(src, "fn f_{i}() {{");

@@ -357,8 +357,8 @@ fn view(answer: &FileAnswer) -> Printed<'_> {
         | Body::Unoutlined(whole) => whole_or_start(head, whole),
         Body::Large { outline, whole } => {
             let outline = outline_view(head, outline);
-            // OGATE, only when the full view fits the budget, though: cut to
-            // fit, it would show the first lines and hide everything after
+            // An outline that saves too little gives way to the full view, but
+            // only where that fits the budget: cut to fit, it would show the first lines and hide everything after
             // them, where the outline names them all.
             let saves = outline_saves_enough(outline.outline.text(), estimate_tokens(head.bytes));
             match whole {
@@ -553,8 +553,8 @@ mod tests {
     use tilth_core::program::lang::outline_language;
 
     /// What the printer may take from the read module: the answer's types,
-    /// the fit and outline modules, and the pure rule OGATE shares with the
-    /// answer. Anything else of `super` may read.
+    /// the fit and outline modules, and the pure rule of when an outline saves
+    /// enough, which the answer asks too. Anything else of `super` may read.
     const FROM_READ: [&str; 12] = [
         "Batch",
         "Block",
