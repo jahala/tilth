@@ -47,15 +47,15 @@ A search looks at every file, also those that Git ignores, and skips common buil
 
 ## Speed
 
-Median of 15 runs of the release build (main after v0.10.1) on an Apple M5 Pro. Each time includes starting the program, which an MCP server does once.
+Median of 15 runs of the 0.18.0 release build on an Apple M5 Pro. Each time includes starting the program, which an MCP server does once.
 
 | Operation | Gin (130 files) | FastAPI (2,700 files) |
 |-----------|-----------------|-----------------------|
-| File read | 3 ms | 3 ms |
-| Glob | 5 ms | 9 ms |
-| Callers | 13 ms | 64 ms |
-| Deps | 17 ms | 28 ms |
-| Symbol search | 20 ms | 77 ms |
-| Content search | 37 ms | 80 ms |
-| Grok | 37 ms | 91 ms |
-| Map | 52 ms | 184 ms |
+| File read | 4 ms | 4 ms |
+| Glob | 6 ms | 11 ms |
+| Content search | 11 ms | 43 ms |
+| Map | 29 ms | 97 ms |
+| Symbol search | 30 ms | 51 ms |
+| Grok | 40 ms | 114 ms |
+| Deps | 41 ms | 151 ms |
+| Callers | 42 ms | 63 ms |
