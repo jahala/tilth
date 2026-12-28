@@ -157,6 +157,18 @@ mod tests {
     }
 
     #[test]
+    fn rovo_uses_an_explicit_stdio_transport() {
+        let host = hosts::find("rovo").unwrap();
+        let server = server_command(true);
+        let text = config::with_tilth("{}", &host.format, &server).unwrap();
+        let config: serde_json::Value = serde_json::from_str(&text).unwrap();
+        let entry = &config["mcpServers"]["tilth"];
+        assert_eq!(entry["transport"], "stdio");
+        assert_eq!(entry["command"], server.command);
+        assert_eq!(entry["args"], serde_json::json!(server.args));
+    }
+
+    #[test]
     fn a_config_tilth_cannot_read_stays_as_it_is() {
         let folder = tempfile::tempdir().unwrap();
         let path = folder.path().join("config.json");

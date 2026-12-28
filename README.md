@@ -63,7 +63,7 @@ The [command-line guide](./guide/cli.md) covers the options, exit codes and igno
 tilth install claude-code
 ```
 
-This registers the MCP server with the agent. It supports 23 agents, among them Claude Code, Cursor, VS Code, Codex, Gemini CLI and Zed. Add `--edit` to give the agent an edit tool that refuses to replace lines that changed since the agent read them.
+This registers the MCP server with the agent. It supports 24 agents, among them Claude Code, Cursor, VS Code, Codex, Gemini CLI and Zed. Add `--edit` to give the agent an edit tool that refuses to replace lines that changed since the agent read them.
 
 The [agent guide](./guide/agents.md) lists every supported agent, and how to set up any other.
 
