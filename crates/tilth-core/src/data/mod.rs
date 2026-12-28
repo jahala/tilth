@@ -502,6 +502,61 @@ lto = { fat = true }
     }
 
     #[test]
+    fn toml_reads_a_multiline_inline_table_with_a_trailing_comma() {
+        let text = "[a.b]\nx = {\n  value = 3,\n}\n[a]\ndotted.one = 1\ndotted.two = 2\n";
+        assert_eq!(
+            told(text, DataFormat::Toml),
+            [
+                "1-7 a",
+                "1-4 a.b",
+                "2-4 a.b.x",
+                "3-3 a.b.x.value = 3",
+                "6-7 a.dotted",
+                "6-6 a.dotted.one = 1",
+                "7-7 a.dotted.two = 2",
+            ]
+        );
+        assert_eq!(unread(text, DataFormat::Toml), []);
+    }
+
+    #[test]
+    fn toml_inline_tables_keep_nested_values_and_comments_out_of_the_outline() {
+        let text = concat!(
+            "x = { # {ignored}\r\n",
+            "  list = [\r\n",
+            "    { z = '#,}', a = 0xFF, },\r\n",
+            "  ],\r\n",
+            "  empty = { # empty\r\n",
+            "  },\r\n",
+            "}\r\n",
+            "y = {z = 2,}\r\n",
+        );
+        assert_eq!(
+            told(text, DataFormat::Toml),
+            [
+                "1-7 x",
+                "2-4 x.list",
+                "3-3 x.list[0] = { z = '#,}', a = 0xFF, }",
+                "3-3 x.list[0].z = '#,}'",
+                "3-3 x.list[0].a = 0xFF",
+                "5-6 x.empty",
+                "8-8 y = {z = 2,}",
+                "8-8 y.z = 2",
+            ]
+        );
+        assert_eq!(unread(text, DataFormat::Toml), []);
+    }
+
+    #[test]
+    fn toml_does_not_hide_malformed_inline_tables() {
+        let text = "ok = 1\nbad = { value = , }\nafter = 2\n";
+        let entries = told(text, DataFormat::Toml);
+        assert_eq!(entries.first().map(String::as_str), Some("1-1 ok = 1"));
+        assert_eq!(entries.last().map(String::as_str), Some("3-3 after = 2"));
+        assert_eq!(unread(text, DataFormat::Toml), [(2, 2)]);
+    }
+
+    #[test]
     fn a_toml_text_of_several_lines_shows_without_its_quotes() {
         let text = "a = \"\"\"\none\"\"\"\nb = '''\none\ntwo'''\n";
         let shown = ["1-2 a = one", "3-5 b = one..."];

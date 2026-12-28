@@ -2,19 +2,112 @@
 
 use std::collections::HashMap;
 
-use tree_sitter::Node;
+use toml_parser::Source;
+use toml_parser::parser::{EventKind, RecursionGuard, ValidateWhitespace, parse_document};
+use tree_sitter::{Node, Point, Range};
 
 use super::{DataEntry, DataKey, DataOutline, in_order, members, short, unquoted, unread_lines};
 use crate::lines::{LineRange, line_of, lines_of};
-use crate::parser::tree;
+use crate::parser::{tree, tree_of};
 
 /// See [`DataOutline::of`].
 pub(super) fn outline(text: &str) -> Option<DataOutline> {
-    let tree = tree(&tree_sitter_toml_ng::LANGUAGE.into(), text)?;
+    let grammar = tree_sitter_toml_ng::LANGUAGE.into();
+    let tree = tree(&grammar, text)?;
+    if tree.root_node().has_error() && text.contains('{') {
+        let ranges = inline_table_ranges(text);
+        if !ranges.is_empty()
+            && let Some(modern) = tree_of(&grammar, text, &ranges)
+            && !modern.root_node().has_error()
+        {
+            return Some(DataOutline {
+                entries: gathered(held(modern.root_node(), text)),
+                unread: Vec::new(),
+            });
+        }
+    }
     Some(DataOutline {
         entries: gathered(held(tree.root_node(), text)),
         unread: in_order(unread_lines(&tree, text)),
     })
+}
+
+/// A view of TOML 1.1 without the newlines, comments and trailing commas
+/// that the tree-sitter grammar rejects inside inline tables. Keep original
+/// positions so that all value and line spans survive.
+fn inline_table_ranges(text: &str) -> Vec<Range> {
+    let source = Source::new(text);
+    let tokens = source.lex().into_vec();
+    let mut events = Vec::new();
+    let mut receiver = ValidateWhitespace::new(&mut events, source);
+    let mut error = None;
+    parse_document(
+        &tokens,
+        &mut RecursionGuard::new(&mut receiver, 80),
+        &mut error,
+    );
+    if error.is_some() {
+        return Vec::new();
+    }
+
+    let mut containers = Vec::new();
+    let mut next = None;
+    let skipped: Vec<_> = events
+        .into_iter()
+        .rev()
+        .filter_map(|event| {
+            let kind = event.kind();
+            match kind {
+                EventKind::InlineTableClose | EventKind::ArrayClose => containers.push(kind),
+                EventKind::InlineTableOpen | EventKind::ArrayOpen => {
+                    containers.pop();
+                }
+                EventKind::Newline | EventKind::Comment => {
+                    return (containers.last() == Some(&EventKind::InlineTableClose))
+                        .then(|| event.span());
+                }
+                EventKind::Whitespace => return None,
+                _ => {}
+            }
+            let trailing = kind == EventKind::ValueSep && next == Some(EventKind::InlineTableClose);
+            next = Some(kind);
+            trailing.then(|| event.span())
+        })
+        .collect();
+    if skipped.is_empty() {
+        return Vec::new();
+    }
+
+    let mut newlines = memchr::memchr_iter(b'\n', text.as_bytes()).peekable();
+    let (mut row, mut line_start) = (0, 0);
+    let mut point_at = |byte| {
+        while let Some(newline) = newlines.next_if(|&newline| newline < byte) {
+            line_start = newline + 1;
+            row += 1;
+        }
+        Point::new(row, byte - line_start)
+    };
+
+    let mut ranges = Vec::new();
+    let (mut start_byte, mut start_point) = (0, Point::default());
+    let spans = skipped
+        .into_iter()
+        .rev()
+        .map(|span| (span.start(), span.end()));
+    for (before, after) in spans.chain([(text.len(), text.len())]) {
+        let end_point = point_at(before);
+        if start_byte < before {
+            ranges.push(Range {
+                start_byte,
+                start_point,
+                end_byte: before,
+                end_point,
+            });
+        }
+        start_byte = after;
+        start_point = point_at(after);
+    }
+    ranges
 }
 
 /// What `node`, the text, a table or an array, holds, as written.

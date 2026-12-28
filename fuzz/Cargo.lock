@@ -836,6 +836,7 @@ dependencies = [
  "streaming-iterator",
  "thiserror",
  "toml",
+ "toml_parser",
  "tree-sitter",
  "tree-sitter-bash",
  "tree-sitter-c",
