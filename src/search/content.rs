@@ -3,6 +3,7 @@
 
 use std::ops::ControlFlow;
 use std::path::Path;
+use std::sync::OnceLock;
 
 use super::{file_metadata, match_cap};
 
@@ -13,6 +14,7 @@ use grep_matcher::Matcher;
 use grep_regex::RegexMatcher;
 use grep_searcher::Searcher;
 use grep_searcher::sinks::UTF8;
+use regex_automata::{Input, meta::Regex, util::syntax};
 use tilth_core::Walk;
 use tilth_core::program::source::{LineBlocks, MAX_LINE_LEN, OpenFile, STREAM_CHUNK, file_holds};
 
@@ -39,15 +41,36 @@ fn search_capped(
     max_matches: usize,
     per_file_cap: usize,
 ) -> Result<SearchResult, Error> {
-    let matcher = if is_regex {
-        RegexMatcher::new(pattern)
+    let escaped;
+    let expression = if is_regex {
+        pattern
     } else {
-        RegexMatcher::new(&regex_syntax::escape(pattern))
-    }
-    .map_err(|e| Error::InvalidQuery {
+        escaped = regex_syntax::escape(pattern);
+        &escaped
+    };
+    let invalid = |reason| Error::InvalidQuery {
         query: pattern.to_string(),
-        reason: QueryFault::Syntax(e.to_string()),
-    })?;
+        reason: QueryFault::Syntax(reason),
+    };
+    let matcher = RegexMatcher::new(expression).map_err(|e| invalid(e.to_string()))?;
+    let bounded = OnceLock::new();
+    let matches_through = |input: Input<'_>| {
+        bounded
+            .get_or_init(|| {
+                // Match the grep matcher syntax and limits, but permit an input span.
+                Regex::builder()
+                    .syntax(syntax::Config::new().utf8(false).nest_limit(250))
+                    .configure(
+                        Regex::config()
+                            .utf8_empty(false)
+                            .nfa_size_limit(Some(100 << 20)),
+                    )
+                    .build(expression)
+                    .map_err(|e| e.to_string())
+            })
+            .as_ref()
+            .is_ok_and(|regex| regex.is_match(input))
+    };
 
     // One clock for the per-file bound and the final sort, so both rank by
     // the same scores.
@@ -62,11 +85,20 @@ fn search_capped(
     };
     let files = tilth_core::program::walk::walker(walk)?.collect(|| {
         let mut blocks = LineBlocks::new();
-        let (matcher, keep_best) = (&matcher, &keep_best);
+        let (matcher, matches_through, keep_best) = (&matcher, &matches_through, &keep_best);
         move |path: &Path| {
-            ControlFlow::Continue(hits_in_file(path, matcher, &mut blocks, keep_best))
+            ControlFlow::Continue(hits_in_file(
+                path,
+                matcher,
+                matches_through,
+                &mut blocks,
+                keep_best,
+            ))
         }
     });
+    if let Some(Err(reason)) = bounded.get() {
+        return Err(invalid(reason.clone()));
+    }
 
     let (mut matches, mut places) = (Vec::new(), Vec::new());
     let mut past_line_bound = Vec::new();
@@ -121,6 +153,7 @@ struct FileHits {
 fn hits_in_file(
     path: &Path,
     matcher: &RegexMatcher,
+    matches_through: impl Fn(Input<'_>) -> bool,
     blocks: &mut LineBlocks,
     keep_best: impl Fn(&mut Vec<Hit>),
 ) -> Option<FileHits> {
@@ -132,35 +165,37 @@ fn hits_in_file(
     let mut lines = Vec::new();
     let mut searcher = Searcher::new();
 
-    // The file streams in blocks of whole lines, so a file of any size costs
-    // a block of memory, and a binary one has no text. A minified bundle is
-    // one long line: it is searched like any other, and the renderer shows a
-    // window of the matched line. A read error ends the file's search with
-    // the matches so far.
-    let _ = blocks.read(reader, |lines_before, text| {
-        // The sink fails only on a line that is not UTF-8, and the text holds
-        // none, so the search cannot fail.
-        let _ = searcher.search_slice(
-            matcher,
-            text.as_bytes(),
-            UTF8(|line_num, line| {
-                let line_num = (lines_before as u64 + line_num) as u32;
-                lines.push(line_num);
-                let mut hit = Hit::new(path, line_num, line, file_lines, mtime, HitKind::Usage);
-                hit.cut = line.trim_end_matches('\n').len() >= MAX_LINE_LEN;
-                best.push(hit);
-                Ok(true)
-            }),
-        );
+    // Whole lines still go to the searcher in blocks. A cut line is searched
+    // separately so assertions can see what follows the bound.
+    let _ = blocks.read_with_context(reader, |lines_before, text, bound| {
+        let mut record = |line_num, line: &str, cut| {
+            lines.push(line_num);
+            let mut hit = Hit::new(path, line_num, line, file_lines, mtime, HitKind::Usage);
+            hit.cut = cut;
+            best.push(hit);
+        };
+        if let Some(end) = bound {
+            if matches_through(Input::new(text).span(0..end)) {
+                record(
+                    (lines_before + 1) as u32,
+                    &text[..text.floor_char_boundary(end)],
+                    true,
+                );
+            }
+        } else {
+            let _ = searcher.search_slice(
+                matcher,
+                text.as_bytes(),
+                UTF8(|line_num, line| {
+                    record((lines_before as u64 + line_num) as u32, line, false);
+                    Ok(true)
+                }),
+            );
+        }
         // After each block, so one file holds at most a block's hits.
         keep_best(&mut best);
         ControlFlow::Continue(())
     });
-
-    // A line of exactly the bound's length was read whole.
-    for hit in &mut best {
-        hit.cut &= blocks.cut_a_line();
-    }
     let is_past_line_bound = blocks.cut_a_line() && hit_past_bound(path, matcher);
     (is_past_line_bound || !lines.is_empty()).then_some(FileHits {
         best,
@@ -405,6 +440,44 @@ mod completeness_tests {
         assert!(long.starts_with(text.as_str()));
         assert_eq!(found[1], (long_line + 1, &"needle_after".to_string()));
         assert!(result.skipped.is_empty(), "{:?}", result.skipped);
+    }
+
+    #[test]
+    fn regex_end_anchor_uses_the_real_line_end() {
+        let d = tempfile::tempdir().unwrap();
+        let pad = "a".repeat(MAX_LINE_LEN - "edge".len());
+        let body = format!("{pad}edgex\n{pad}edge\nedge\nsecond line\n");
+        std::fs::write(d.path().join("edge.txt"), body).unwrap();
+
+        let walk = Walk::new(d.path(), WalkConfig::default());
+        let result = search(r"edge$|second line", walk, true, None, false).unwrap();
+        let mut found: Vec<_> = result.matches.iter().map(|m| (m.line, m.cut)).collect();
+        found.sort_unstable();
+        assert_eq!(result.total_found, 3);
+        assert_eq!(found, [(2, false), (3, false), (4, false)]);
+        assert_eq!(result.past_line_bound, [] as [std::path::PathBuf; 0]);
+    }
+
+    #[test]
+    fn regex_word_boundary_uses_the_character_past_the_cut() {
+        let d = tempfile::tempdir().unwrap();
+        let pad = "a".repeat(MAX_LINE_LEN - "edge".len());
+        let short = &pad[1..];
+        let body = format!("{pad}edgex\n{pad}edgeé\n{pad}edge.\n{short}edgeé\n{pad}edge\n");
+        std::fs::write(d.path().join("edge.txt"), body).unwrap();
+
+        for (pattern, expected) in [
+            (r"edge\b", vec![(3, true), (5, false)]),
+            (r"edge\B", vec![(1, true), (2, true), (4, true)]),
+        ] {
+            let walk = Walk::new(d.path(), WalkConfig::default());
+            let result = search(pattern, walk, true, None, false).unwrap();
+            let mut found: Vec<_> = result.matches.iter().map(|m| (m.line, m.cut)).collect();
+            found.sort_unstable();
+            assert_eq!(result.total_found, expected.len(), "{pattern}");
+            assert_eq!(found, expected, "{pattern}");
+            assert!(result.past_line_bound.is_empty(), "{pattern}");
+        }
     }
 
     /// A file is binary when a NUL byte falls in its first 512 bytes, the

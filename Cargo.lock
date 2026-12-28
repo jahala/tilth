@@ -870,6 +870,7 @@ dependencies = [
  "memchr",
  "percent-encoding",
  "rayon",
+ "regex-automata",
  "regex-syntax",
  "rustix",
  "serde",

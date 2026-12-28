@@ -394,6 +394,39 @@ impl LineBlocks {
         reader: impl Read,
         mut each: impl FnMut(usize, &str) -> ControlFlow<()>,
     ) -> io::Result<()> {
+        self.read_blocks(reader, MAX_LINE_LEN, |before, block, _| {
+            each(before, &decode_block(before, block))
+        })
+    }
+
+    /// Like [`Self::read`], but hand over each cut line separately, with
+    /// enough text past the cut to decide a regex assertion. The extra
+    /// argument is the byte offset of the cut in the decoded text.
+    ///
+    /// # Errors
+    ///
+    /// Returns the reader's I/O error.
+    pub fn read_with_context(
+        &mut self,
+        reader: impl Read,
+        mut each: impl FnMut(usize, &str, Option<usize>) -> ControlFlow<()>,
+    ) -> io::Result<()> {
+        // One UTF-8 code point of context, including when the cut splits it.
+        self.read_blocks(reader, MAX_LINE_LEN + 4, |before, block, cut| {
+            if cut {
+                hand_over_cut_lines(before, block, &mut each)
+            } else {
+                each(before, &decode_block(before, block), None)
+            }
+        })
+    }
+
+    fn read_blocks(
+        &mut self,
+        reader: impl Read,
+        limit: usize,
+        mut each: impl FnMut(usize, &[u8], bool) -> ControlFlow<()>,
+    ) -> io::Result<()> {
         let Self {
             buf,
             block,
@@ -406,19 +439,19 @@ impl LineBlocks {
         let mut lines_before = None;
         let mut flow = ControlFlow::Continue(());
         read_chunks(reader, buf, |chunk| {
-            *cut |= keep_lines(block, line_len, chunk);
+            *cut |= keep_lines(block, line_len, chunk, limit);
             if block.len() < LINE_BLOCK {
                 return ControlFlow::Continue(());
             }
             let Some(end) = memchr::memrchr(b'\n', block).map(|at| at + 1) else {
                 return ControlFlow::Continue(());
             };
-            flow = hand_over(&block[..end], &mut lines_before, &mut each);
+            flow = hand_over(&block[..end], &mut lines_before, *cut, &mut each);
             block.drain(..end);
             flow
         })?;
         if flow.is_continue() && !block.is_empty() {
-            let _ = hand_over(block, &mut lines_before, &mut each);
+            let _ = hand_over(block, &mut lines_before, *cut, &mut each);
         }
         Ok(())
     }
@@ -431,49 +464,119 @@ impl LineBlocks {
     }
 }
 
-/// Add `chunk` to `block`, cutting the open line at [`MAX_LINE_LEN`], and
-/// say whether it cut. Every line between the chunk's first and last
-/// newline lies inside the chunk, so it is no longer than [`STREAM_CHUNK`]
-/// and is kept whole.
-fn keep_lines(block: &mut Vec<u8>, line_len: &mut usize, chunk: &[u8]) -> bool {
+/// Add `chunk` to `block`, cutting the open line at `limit`, and say
+/// whether a line crossed [`MAX_LINE_LEN`]. Every line between the chunk's
+/// first and last newline fits in one chunk and is kept whole.
+fn keep_lines(block: &mut Vec<u8>, line_len: &mut usize, chunk: &[u8], limit: usize) -> bool {
     let (Some(first), Some(last)) = (memchr::memchr(b'\n', chunk), memchr::memrchr(b'\n', chunk))
     else {
-        return keep_open_line(block, line_len, chunk);
+        return keep_open_line(block, line_len, chunk, limit);
     };
-    let cut = keep_open_line(block, line_len, &chunk[..first]);
+    let cut = keep_open_line(block, line_len, &chunk[..first], limit);
     block.extend_from_slice(&chunk[first..=last]);
     *line_len = 0;
-    keep_open_line(block, line_len, &chunk[last + 1..]) || cut
+    keep_open_line(block, line_len, &chunk[last + 1..], limit) || cut
 }
 
-/// Add `part`, a piece of the open line, to `block`, up to the line's
-/// [`MAX_LINE_LEN`], and say whether any of it was left out.
-fn keep_open_line(block: &mut Vec<u8>, line_len: &mut usize, part: &[u8]) -> bool {
-    let kept = part.len().min(MAX_LINE_LEN - *line_len);
+/// Add `part` to the open line, and say whether it went past the line bound.
+fn keep_open_line(block: &mut Vec<u8>, line_len: &mut usize, part: &[u8], limit: usize) -> bool {
+    let kept = part.len().min(limit - *line_len);
     block.extend_from_slice(&part[..kept]);
     *line_len += kept;
-    kept < part.len()
+    kept < part.len() || *line_len > MAX_LINE_LEN
 }
 
-/// Hand one block of whole lines to `each` as text. `lines_before` is
-/// `None` before the first block, which settles whether the input is
-/// binary and drops the byte-order mark.
+/// Hand over whole lines in runs, with each cut line between its own runs.
+fn hand_over_cut_lines(
+    before: usize,
+    block: &[u8],
+    each: &mut impl FnMut(usize, &str, Option<usize>) -> ControlFlow<()>,
+) -> ControlFlow<()> {
+    let (mut start, mut run, mut before_run) = (0, 0, before);
+    let ends = memchr::memchr_iter(b'\n', block)
+        .map(|at| at + 1)
+        .chain(std::iter::once(block.len()));
+    for (index, end) in ends.enumerate() {
+        let row = before + index;
+        let raw = &block[start..end];
+        let line = raw.strip_suffix(b"\n").unwrap_or(raw);
+        if line.len() > MAX_LINE_LEN {
+            if run < start {
+                each(
+                    before_run,
+                    &decode_block(before_run, &block[run..start]),
+                    None,
+                )?;
+            }
+            let bytes = text_bytes(row, line);
+            let bom_len = line.len() - bytes.len();
+            let bound = decoded_bound(bytes, MAX_LINE_LEN - bom_len);
+            each(row, &decode_block(row, line), Some(bound))?;
+            run = end;
+            before_run = row + 1;
+        }
+        start = end;
+    }
+    if run < block.len() {
+        each(before_run, &decode_block(before_run, &block[run..]), None)?;
+    }
+    ControlFlow::Continue(())
+}
+
+/// Map the raw byte bound to the decoded text. A replacement character
+/// for an invalid sequence straddling the cut is context, not a match.
+fn decoded_bound(bytes: &[u8], mut left: usize) -> usize {
+    let mut end = 0;
+    for chunk in bytes.utf8_chunks() {
+        let valid = chunk.valid();
+        if left < valid.len() {
+            return end + left;
+        }
+        left -= valid.len();
+        end += valid.len();
+        let invalid = chunk.invalid().len();
+        if left < invalid {
+            return end;
+        }
+        left -= invalid;
+        if invalid != 0 {
+            end += '\u{fffd}'.len_utf8();
+        }
+    }
+    end
+}
+
+fn text_bytes(before: usize, block: &[u8]) -> &[u8] {
+    if before == 0 {
+        strip_bom_bytes(block)
+    } else {
+        block
+    }
+}
+
 #[expect(
     clippy::disallowed_methods,
     reason = "by design: the rule of `into_text`, applied block by block"
 )]
+fn decode_block(before: usize, block: &[u8]) -> std::borrow::Cow<'_, str> {
+    String::from_utf8_lossy(text_bytes(before, block))
+}
+
+/// Hand over the raw block and count its lines. The first block decides
+/// whether the file is binary.
 fn hand_over(
     block: &[u8],
     lines_before: &mut Option<usize>,
-    each: &mut impl FnMut(usize, &str) -> ControlFlow<()>,
+    cut: bool,
+    each: &mut impl FnMut(usize, &[u8], bool) -> ControlFlow<()>,
 ) -> ControlFlow<()> {
-    let (before, block) = match *lines_before {
-        Some(before) => (before, block),
+    let before = match *lines_before {
+        Some(before) => before,
         None if is_binary(block) => return ControlFlow::Break(()),
-        None => (0, strip_bom_bytes(block)),
+        None => 0,
     };
     *lines_before = Some(before + memchr::memchr_iter(b'\n', block).count());
-    each(before, &String::from_utf8_lossy(block))
+    each(before, block, cut)
 }
 
 /// `text` holds `word` as a whole identifier: no ASCII letter, digit, `_`
