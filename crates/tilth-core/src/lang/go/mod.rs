@@ -21,14 +21,55 @@ const CALLEE_QUERY: &str = concat!(
     // parses as an index, and with one argument after it (`f[T](x)`) the call
     // parses as a conversion to a generic type: without the types the grammar
     // cannot tell them apart, just as it reads `MyInt(x)` as a call. An index
-    // no type could be (`fns[0]()`) calls an element, so it is left out;
-    // `fns[i]()` looks exactly like `f[T]()` and still counts. Every other
-    // type argument (`f[[]T]()`, `f[pkg.T]()`, `f[A, B]()`) parses as
+    // no type could be (`fns[0]()`, `fns[*new(int)]()`) calls an element, so
+    // it is left out; `fns[i]()` looks exactly like `f[T]()` and still counts.
+    // Other type arguments (`f[[]T]()`, `f[pkg.T]()`, `f[A, B]()`) parse as
     // `type_arguments` beside a plain `function`, which the two patterns above
     // already match.
-    "(call_expression function: (index_expression operand: [(identifier) @callee (selector_expression field: (field_identifier) @callee)] index: [(identifier) (unary_expression operator: \"*\")]))\n",
+    "(call_expression function: (index_expression operand: [(identifier) @callee (selector_expression field: (field_identifier) @callee)] index: [(identifier) (unary_expression operator: \"*\") (parenthesized_expression)]))\n",
     "(type_conversion_expression type: (generic_type type: [(type_identifier) @callee (qualified_type name: (type_identifier) @callee)]))\n",
 );
+
+fn callee_is_call(node: &Node, _content: &[u8]) -> bool {
+    let holder = node.parent().and_then(|parent| {
+        if parent.kind() == "selector_expression" {
+            parent.parent()
+        } else {
+            Some(parent)
+        }
+    });
+    holder
+        .filter(|holder| holder.kind() == "index_expression")
+        .and_then(|index| index.child_by_field_name("index"))
+        .is_none_or(index_could_be_type)
+}
+
+/// In an index parsed as an expression, only type-shaped syntax is ambiguous.
+fn index_could_be_type(index: Node) -> bool {
+    let mut next = Some(index);
+    while let Some(node) = next {
+        next = match node.kind() {
+            "selector_expression" => {
+                return node
+                    .child_by_field_name("operand")
+                    .is_some_and(|operand| could_name_type(operand.kind()));
+            }
+            "unary_expression" if has_child(node, "*") => node.child_by_field_name("operand"),
+            "parenthesized_expression" => {
+                let mut cursor = node.walk();
+                node.named_children(&mut cursor)
+                    .find(|child| !child.is_extra())
+            }
+            kind => return could_name_type(kind),
+        };
+    }
+    false
+}
+
+fn could_name_type(kind: &str) -> bool {
+    // A declaration can shadow a predeclared name the grammar treats specially.
+    matches!(kind, "identifier" | "nil" | "true" | "false" | "iota")
+}
 
 const SIBLING_QUERY: &str =
     "(selector_expression operand: (identifier) @obj field: (field_identifier) @ref)\n";
@@ -180,7 +221,7 @@ pub(crate) const SPEC: LangSpec = LangSpec {
     names: NameRule::PLAIN,
     line_comment: "//",
     strip_family: Some(StripFamily::Go),
-    callee_filter: None,
+    callee_filter: Some(callee_is_call),
     calls_into: &[Lang::C],
     call_forms: CallForms::PLAIN,
     tests: TESTS,

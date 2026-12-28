@@ -124,6 +124,20 @@ func serve() {}
     );
 }
 
+#[test]
+fn go_dereferenced_value_indexes_do_not_name_callees() {
+    let source = r"package main
+
+func run(fns []func(), slots []*int) {
+    fns[*new(int)]()
+    fns[*slots[0]]()
+    f[*int]()
+}
+";
+    let parsed = Parsed::new(source.to_owned(), Lang::Go).unwrap();
+    assert_eq!(extract_callee_names(&parsed, None), ["f", "new"]);
+}
+
 /// `other.rs`, which the file declares, defines a function for the macro
 /// `format!` and for `Vec::new` and `all.len()` (#314).
 #[test]
