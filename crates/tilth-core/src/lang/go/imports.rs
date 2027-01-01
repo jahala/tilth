@@ -23,6 +23,7 @@ pub(crate) const IMPORTS: ImportRules = ImportRules {
     resolver: Some(Resolver {
         target,
         reached_by_import,
+        written_out: None,
         outside: Some(Outside {
             origin,
             held_at,

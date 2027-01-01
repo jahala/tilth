@@ -30,6 +30,7 @@ pub(crate) const IMPORTS: ImportRules = ImportRules {
     resolver: Some(Resolver {
         target,
         reached_by_import: |_, _| true,
+        written_out: Some(written_out),
         outside: Some(Outside {
             origin,
             held_at,
@@ -68,31 +69,46 @@ fn has_modules(file: &Path, manifests: &Manifests) -> bool {
     module_dir(file, manifests).is_some_and(|dir| dir.is_dir())
 }
 
+/// The path in the code that starts at `node`, which names a module as an
+/// import does and binds nothing: `crate::a::b`, or `shop::a::b` from the name
+/// of a library.
+fn written_out(node: Node, src: &str) -> Option<Reference> {
+    let starts_path = match node.kind() {
+        // `pub(in crate::till)` uses nothing of the module.
+        "crate" | "self" | "super" => {
+            !ancestors(node).any(|around| around.kind() == "visibility_modifier")
+        }
+        "identifier" => src[node.end_byte()..].starts_with("::"),
+        _ => false,
+    };
+    if !starts_path {
+        return None;
+    }
+    let path = &src[node.start_byte()..];
+    let goes_on = |at: usize, c: char| match c {
+        // `crate::r#type`
+        '#' => path[..at].ends_with("::r") || &path[..at] == "r",
+        _ => c.is_alphanumeric() || matches!(c, '_' | ':'),
+    };
+    let mut chars = path.char_indices();
+    let end = chars.find(|&(at, c)| !goes_on(at, c));
+    let end = end.map_or(path.len(), |(at, _)| at);
+    let path = path[..end].trim_end_matches(':').to_string();
+    Some(Reference::Import {
+        modules: declared_beside(node, &path, src),
+        import: Import::new(node, node, path, Vec::new()),
+        within: inline_modules(node, src),
+        passes: Passes::Nothing,
+    })
+}
+
 /// Read a `use` declaration or a `mod` item, with the inline modules it
-/// sits in, or a path in the code that starts at `node`: `crate::a::b`, which
-/// names a module as an import does and binds nothing.
+/// sits in.
 fn read(node: Node, src: &str, out: &mut Vec<Reference>) {
     let imports = match node.kind() {
         "mod_item" => {
             out.extend(mod_declaration(node, src).map(Reference::Mod));
             return;
-        }
-        "crate" | "self" | "super" => {
-            // `pub(in crate::till)` uses nothing of the module.
-            if ancestors(node).any(|around| around.kind() == "visibility_modifier") {
-                return;
-            }
-            let path = &src[node.start_byte()..];
-            let goes_on = |at: usize, c: char| match c {
-                // `crate::r#type`
-                '#' => path[..at].ends_with("::r"),
-                _ => c.is_alphanumeric() || matches!(c, '_' | ':'),
-            };
-            let mut chars = path.char_indices();
-            let end = chars.find(|&(at, c)| !goes_on(at, c));
-            let end = end.map_or(path.len(), |(at, _)| at);
-            let path = path[..end].trim_end_matches(':');
-            vec![Import::new(node, node, path.to_string(), Vec::new())]
         }
         _ => used_paths(node, src),
     };

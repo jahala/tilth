@@ -198,6 +198,32 @@ fn is_word(s: &str) -> bool {
     !s.is_empty() && s.chars().all(is_word_char)
 }
 
+/// The name `written` starts with. The `r#` that lets a name of Rust be a word
+/// of the language is part of it. Empty where it starts with none.
+pub(super) fn first_name_in(written: &str) -> &str {
+    let mark = if written.starts_with(RAW) {
+        RAW.len()
+    } else {
+        0
+    };
+    let end = written[mark..].find(|c| !is_word_char(c));
+    &written[..end.map_or(written.len(), |end| mark + end)]
+}
+
+/// The names `written` holds, whatever marks part them.
+pub(super) fn names_in(written: &str) -> impl Iterator<Item = &str> + Clone {
+    let mut rest = written;
+    std::iter::from_fn(move || {
+        rest = rest.trim_start_matches(|c| !is_word_char(c));
+        let name = first_name_in(rest);
+        rest = &rest[name.len()..];
+        (!name.is_empty()).then_some(name)
+    })
+}
+
+/// What a name of Rust that is a word of the language starts with.
+const RAW: &str = "r#";
+
 pub(super) fn is_word_char(c: char) -> bool {
     c.is_alphanumeric() || c == '_' || c == '$'
 }
@@ -280,9 +306,10 @@ pub(super) fn call_head(callee: tree_sitter::Node, content: &str) -> Option<Stri
     };
     // Names and the separators between them, and nothing else.
     let names_alone = written
-        .chars()
+        .split(RAW)
+        .flat_map(str::chars)
         .all(|c| is_word_char(c) || c.is_whitespace() || ".:->?&\\".contains(c));
-    let head = written.split(|c| !is_word_char(c)).next()?;
+    let head = first_name_in(written);
     (names_alone && !head.is_empty()).then(|| head.to_string())
 }
 

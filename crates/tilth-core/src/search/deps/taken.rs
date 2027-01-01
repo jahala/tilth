@@ -25,7 +25,7 @@ use crate::manifests::Manifests;
 use crate::parsed::Parsed;
 use crate::search::bloom_walk::read_with_bloom_check;
 use crate::search::scope::{
-    definition_owner, is_word_char, object_set, owner_it_names, owner_name,
+    definition_owner, is_word_char, names_in, object_set, owner_it_names, owner_name,
 };
 use crate::source::MAX_FILE_SIZE;
 use crate::types::FileType;
@@ -226,10 +226,11 @@ impl<'t> User<'t> {
     }
 
     /// The paths in its code that lead to a file without an import: those
-    /// that start with a word of the language's own, such as Rust's `crate`.
+    /// that start with a word of the language's own, such as Rust's `crate`, or
+    /// with the name of a library.
     pub(super) fn paths(&self) -> impl Iterator<Item = Reference> + use<'_, 't> {
         let words = self.words().values().flatten();
-        let words = words.filter(|word| word.path.len() > 1);
+        let words = words.filter(|word| word.path.len() > 1 && !self.names.gives(word.node));
         words.flat_map(|word| written_out(word.node, self.parsed.text(), self.parsed.lang()))
     }
 
@@ -291,7 +292,7 @@ impl<'t> User<'t> {
         match binding {
             Binding::Member { name, .. } => (path[0] == name).then(|| on(1)),
             Binding::Source { name } => {
-                let module = name.split(|c| !is_word_char(c)).filter(|p| !p.is_empty());
+                let module = names_in(name);
                 let length = module.clone().count();
                 if length == 0 || !module.eq(path.iter().copied().take(length)) {
                     None

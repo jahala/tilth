@@ -16,7 +16,9 @@ use crate::lang::table::spec;
 use crate::lines::line_of;
 use crate::parsed::Parsed;
 use crate::search::callers::CallerMatch;
-use crate::search::scope::{Caller, is_word_char, walk_to_enclosing_definition};
+use crate::search::scope::{
+    Caller, first_name_in, is_word_char, names_in, walk_to_enclosing_definition,
+};
 use crate::source::mentions_of;
 use crate::types::Lang;
 
@@ -332,12 +334,12 @@ impl<'t> Written<'t> {
             .find_map(|separator| rest.trim_start().strip_prefix(separator))
             .map(str::trim_start)
         {
-            let end = name.find(|c| !is_word_char(c)).unwrap_or(name.len());
-            if end == 0 {
+            let next = first_name_in(name);
+            if next.is_empty() {
                 break;
             }
-            after.push(&name[..end]);
-            rest = &name[end..];
+            after.push(next);
+            rest = &name[next.len()..];
         }
         Some(Self {
             before,
@@ -880,11 +882,7 @@ impl Imported {
 
 /// The parts of `name`, whatever marks part them.
 pub(super) fn parts(name: &str) -> Parts {
-    let parts = name.split(|c| !is_word_char(c));
-    parts
-        .filter(|part| !part.is_empty())
-        .map(ToString::to_string)
-        .collect()
+    names_in(name).map(ToString::to_string).collect()
 }
 
 #[cfg(test)]

@@ -179,6 +179,10 @@ pub(crate) struct Resolver {
     pub(crate) target: fn(&Reference, &Path, &Manifests) -> Option<Target>,
     /// Whether what uses the file of the language at this path imports it.
     pub(crate) reached_by_import: fn(&Path, &Manifests) -> bool,
+    /// The path that starts at a node, given its file's text, where it can
+    /// name a module with no import: Rust's `crate::a::b`. `None` for a
+    /// language that has no such path.
+    pub(crate) written_out: Option<fn(Node, &str) -> Option<Reference>>,
     /// How an import that `target` finds nothing for is told to lead out of
     /// the project. `None` for a language where nothing tells it.
     pub(crate) outside: Option<Outside>,

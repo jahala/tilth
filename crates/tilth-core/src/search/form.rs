@@ -3,7 +3,7 @@
 
 use tree_sitter::Node;
 
-use super::scope::{is_word_char, receiver};
+use super::scope::{first_name_in, is_word_char, receiver};
 use crate::lang::definitions::Thing;
 use crate::lang::table::spec;
 use crate::parsed::Parsed;
@@ -59,7 +59,6 @@ pub(super) fn is_after(callee: Node, parsed: &Parsed, word: &str) -> bool {
 /// `None` for a bare call, and where that starts with no name.
 pub(super) fn first_name<'t>(callee: Node, parsed: &'t Parsed) -> Option<Node<'t>> {
     let through = receiver(callee, parsed.text())?;
-    let first = through.split(|c| !is_word_char(c)).next()?;
-    let first = (!first.is_empty()).then_some(first)?;
+    let first = Some(first_name_in(through)).filter(|first| !first.is_empty())?;
     parsed.node_of(first)
 }

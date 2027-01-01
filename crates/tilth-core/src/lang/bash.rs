@@ -130,6 +130,7 @@ const IMPORTS: ImportRules = ImportRules {
     resolver: Some(Resolver {
         target: sourced_file,
         reached_by_import: |_, _| true,
+        written_out: None,
         outside: None,
     }),
     module_name: module_by_stem,

@@ -126,18 +126,11 @@ fn each_statement(parsed: &Parsed, mut each: impl FnMut(Node, Vec<Reference>)) {
     }
 }
 
-/// What the path of `lang` that starts at `node` names without an import:
-/// Rust's `crate::a::b`. Nothing, unless `node` is a word of the language's
-/// own, whose kind is the word.
-pub(crate) fn written_out(node: Node, content: &str, lang: Lang) -> Vec<Reference> {
-    let mut out = Vec::new();
-    if content[node.byte_range()] != *node.kind() {
-        return out;
-    }
-    if let Statements::Tree { read, .. } = spec(lang).imports.statements {
-        read(node, content, &mut out);
-    }
-    out
+/// What the path of `lang` that starts at `node` can name without an import:
+/// Rust's `crate::a::b`, and `shop::a::b` in a library `shop` of the project.
+pub(crate) fn written_out(node: Node, content: &str, lang: Lang) -> Option<Reference> {
+    let resolver = spec(lang).imports.resolver.as_ref()?;
+    (resolver.written_out?)(node, content)
 }
 
 /// Whether `source`, an import of `lang` read alone, names code outside the

@@ -1,6 +1,7 @@
 //! Who depends on a file: every file that uses one of its names, what ties
 //! each use to it, and the order they are told in.
 
+use std::cell::OnceCell;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
@@ -186,9 +187,8 @@ struct Calling<'f> {
     parsed: &'f Parsed,
     /// What it imports of the target.
     importer: Option<&'f Importer>,
-    /// What its own text gives a meaning. `None` where nothing asks: it does
-    /// not import the target, and its packages are no directories.
-    names: Option<Names<'f>>,
+    /// What its own text gives a meaning, read when first asked for.
+    names: OnceCell<Names<'f>>,
     /// A package of its language is a directory.
     is_by_directory: bool,
 }
@@ -198,14 +198,17 @@ impl<'f> Calling<'f> {
         let package = spec(parsed.lang()).imports.package.as_ref();
         let is_by_directory =
             package.is_some_and(|package| matches!(package.members, Members::Directory { .. }));
-        let is_asked = importer.is_some() || is_by_directory;
         Self {
             path,
             parsed,
             importer,
-            names: is_asked.then(|| Names::new(parsed)),
+            names: OnceCell::new(),
             is_by_directory,
         }
+    }
+
+    fn names(&self) -> &Names<'f> {
+        self.names.get_or_init(|| Names::new(self.parsed))
     }
 
     /// What its imports of the target bind.
@@ -218,9 +221,10 @@ impl<'f> Calling<'f> {
     /// that is not the target's, as `os.Open()` is: a package that is a
     /// directory passes on no function of another.
     fn is_elsewhere(&self, callee: Node) -> bool {
-        let Some(names) = self.names.as_ref().filter(|_| self.is_by_directory) else {
+        if !self.is_by_directory {
             return false;
-        };
+        }
+        let names = self.names();
         let module = Binding::source(receiver(callee, self.parsed.text()).unwrap_or_default());
         let first = first_name(callee, self.parsed).unwrap_or(callee);
         !self.bindings().contains(&module) && names.binds(&module) && !names.is_own(first, false)
@@ -247,7 +251,7 @@ impl<'f> Calling<'f> {
     /// meaning of its own. Where a dot follows a value alone, as in Rust, a
     /// call is written through a module by `::`.
     fn binds(&self, callee: Node, site: &CallerMatch, top_level: &HashSet<&str>) -> bool {
-        let (Some(names), Some(head)) = (&self.names, site.head.as_deref()) else {
+        let Some(head) = site.head.as_deref() else {
             return false;
         };
         let text = self.parsed.text();
@@ -265,20 +269,23 @@ impl<'f> Calling<'f> {
             Binding::Glob => site.qualifier.is_none() || top_level.contains(head),
         });
         let first = first_name(callee, self.parsed).unwrap_or(callee);
-        is_bound && !names.is_own(first, is_scoped)
+        is_bound && !self.names().is_own(first, is_scoped)
     }
 
     /// Whether the call of `callee` says by a path from a word of the
-    /// language's own that the file at `target` defines what it calls: Rust's
-    /// `crate::classify::classify()`.
+    /// language's own, or from a library's name, that the file at `target`
+    /// defines what it calls: Rust's `crate::classify::classify()`.
     fn leads_to(&self, target: &Path, callee: Node, manifests: &Manifests) -> bool {
         let (text, lang) = (self.parsed.text(), self.parsed.lang());
-        let start = first_name(callee, self.parsed);
-        let written = start.map_or_else(Vec::new, |start| written_out(start, text, lang));
+        let Some(start) = first_name(callee, self.parsed) else {
+            return false;
+        };
+        let written = written_out(start, text, lang);
         let mut files = written
             .iter()
             .flat_map(|reference| reference.resolve(self.path, lang, manifests));
         files.any(|file| canonical::path(&file).is_ok_and(|file| file == target))
+            && !self.names().gives(start)
     }
 }
 

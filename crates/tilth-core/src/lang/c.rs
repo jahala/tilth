@@ -316,6 +316,7 @@ pub(crate) const IMPORTS: ImportRules = ImportRules {
             let ending = file.extension().map(OsStr::as_encoded_bytes);
             !ending.is_some_and(|ending| matches!(ending, [b'c' | b'C', ..] | b"ixx"))
         },
+        written_out: None,
         outside: None,
     }),
     module_name: module_by_stem,
@@ -528,11 +529,33 @@ fn is_external(source: &str) -> bool {
     !source.starts_with('"')
 }
 
-/// The file a quoted include in `file` names.
+/// The file of the project an include in `file` names: for a quoted one the
+/// file beside it, or else one on the search path. Only the build knows that
+/// path. Nearly every one has the root of the project and the `include`
+/// directories around `file` on it, where a header in angle brackets is looked
+/// for. A quoted one is the project's own as a rule, so any directory around
+/// `file` may be on the path for it.
 fn included_file(reference: &Reference, file: &Path, _: &Manifests) -> Option<Target> {
-    let source = &reference.import()?.source;
-    let candidate = file.parent()?.join(source.trim_matches('"'));
-    (!is_external(source) && candidate.exists()).then(|| candidate.into())
+    let source = reference.import()?.source.as_str();
+    let name = source.trim_matches(['"', '<', '>']);
+    let is_quoted = !is_external(source);
+    let beside = file.parent()?.join(name);
+    if is_quoted && beside.exists() {
+        return Some(beside.into());
+    }
+    if STANDARD_HEADERS.contains(&source) {
+        return None;
+    }
+    let dirs = || file.ancestors().skip(1);
+    let root = dirs().find(|dir| dir.join(".git").exists())?;
+    let found = dirs()
+        .take_while(|dir| dir.starts_with(root))
+        .flat_map(|dir| {
+            let itself = (is_quoted || dir == root).then(|| dir.join(name));
+            itself.into_iter().chain([dir.join("include").join(name)])
+        })
+        .find(|header| header.is_file() && header != file);
+    found.map(Into::into)
 }
 
 /// C definitions of every shape the outline, symbol search and grok must see,
