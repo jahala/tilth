@@ -239,6 +239,20 @@ mod tests {
         }
     }
 
+    /// The Bash grammar hands the character after `{`, `{1`, `{1..` or `{1..2`
+    /// to C's `isdigit`, which a character far from ASCII takes past the end
+    /// of glibc's table: a crash no test can catch (#705).
+    #[test]
+    fn a_far_character_in_a_bash_brace_does_not_end_the_process() {
+        for open in ["\u{b}0{", "echo {", "echo {1", "echo {1..", "echo {1..2"] {
+            for far in ['\u{100}', '\u{3000}', '\u{85104}', '\u{10ffff}'] {
+                let text = format!("{open}{far}}}\nafter() {{ :; }}\n");
+                let tree = parse(&text, Lang::Bash).unwrap();
+                assert_eq!(tree.root_node().end_byte(), text.len(), "{text:?}");
+            }
+        }
+    }
+
     /// The levels of `tree`, counted node by node.
     fn levels(tree: &tree_sitter::Tree) -> usize {
         let mut deepest = 0;
