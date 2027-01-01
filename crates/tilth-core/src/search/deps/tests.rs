@@ -2125,7 +2125,7 @@ fn shown_unit(unit: &Unit, root: &Path) -> String {
 
 /// The local units `rel` uses, relative to `root` (see `shown_unit`),
 /// and the external modules it uses.
-fn uses_of(root: &Path, rel: &str) -> (Vec<String>, Vec<String>) {
+pub(super) fn uses_of(root: &Path, rel: &str) -> (Vec<String>, Vec<String>) {
     let bloom = BloomFilterCache::new();
     let result = analyze_deps(&root.join(rel), root, &bloom, WalkConfig::default()).unwrap();
     let root = &canonical::path(root).unwrap();
@@ -3422,4 +3422,110 @@ fn an_import_ties_no_call_of_a_name_the_file_binds_again() {
         let tied = tied.map(|(line, name, link)| (user.0, line, name, link));
         assert_eq!(calls_of(&files, till.0), owned(&tied), "{}", user.0);
     }
+}
+
+/// The build alone knows its search path, and the root of the project and the
+/// `include` beside what includes are on nearly every one. A header of the
+/// standard library is never the project's, whatever a file is called.
+#[test]
+fn an_include_is_of_the_projects_own_header_wherever_it_stands() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = canonical::path(tmp.path()).unwrap().join("shop");
+    let app = "#include <till.h>\n#include <shop/tax.h>\n#include \"shop/bill.h\"\n#include <string.h>\n#include <outside.h>\n#include <zlib.h>\nint main(void) { return ring(rate()); }\n";
+    std::fs::create_dir_all(root.join(".git")).unwrap();
+    for (rel, content) in [
+        ("till.h", "int ring(int);\n"),
+        ("string.h", "int len(void);\n"),
+        ("include/shop/tax.h", "int rate(void);\n"),
+        ("include/shop/bill.h", "int bill(void);\n"),
+        ("../outside.h", "int outside(void);\n"),
+        ("examples/app.c", app),
+    ] {
+        write(&root, rel, content);
+    }
+    let owned = |items: &[&str]| items.iter().map(ToString::to_string).collect::<Vec<_>>();
+    assert_eq!(
+        uses_of(&root, "examples/app.c"),
+        (
+            owned(&["include/shop/bill.h", "include/shop/tax.h", "till.h"]),
+            owned(&["<outside.h>", "<zlib.h>"])
+        )
+    );
+    for header in ["till.h", "include/shop/tax.h", "include/shop/bill.h"] {
+        let app = ("examples/app.c".to_string(), true, None);
+        assert_eq!(links_of(&root, header), [app], "{header}");
+    }
+}
+
+/// A path that starts at the name of one of the project's libraries needs no
+/// `use`, as one from `crate` does not. What the file gives the name itself is
+/// nearer.
+#[test]
+fn a_path_from_a_librarys_name_leads_to_a_local_file() {
+    let files = [
+        ("Cargo.toml", "[workspace]\nmembers = [\"core\", \"app\"]\n"),
+        ("core/Cargo.toml", "[package]\nname = \"core-lib\"\n"),
+        ("core/src/lib.rs", "pub mod tax;\n"),
+        ("core/src/tax.rs", "pub struct Form;\npub fn file_it() {}\n"),
+        ("app/Cargo.toml", "[package]\nname = \"app\"\n"),
+        ("app/src/main.rs", "mod by_mod;\nmod by_use;\nmod user;\n"),
+        (
+            "app/src/user.rs",
+            "pub fn go(_f: &core_lib::tax::Form) {\n    vec![core_lib::tax::file_it()];\n    Vec::<u8>::new();\n}\n",
+        ),
+        (
+            "app/src/by_mod.rs",
+            "mod core_lib {\n    pub mod tax {\n        pub fn file_it() {}\n    }\n}\nfn go() {\n    core_lib::tax::file_it();\n}\n",
+        ),
+        (
+            "app/src/by_use.rs",
+            "use other::core_lib;\nfn go() {\n    core_lib::tax::file_it();\n}\n",
+        ),
+    ];
+    let tmp = tempfile::tempdir().unwrap();
+    for (rel, content) in files {
+        write(tmp.path(), rel, content);
+    }
+    let names = ["Form", "file_it"].map(str::to_owned).to_vec();
+    assert_eq!(
+        units_used_by(tmp.path(), "app/src/user.rs"),
+        [("core/src/tax.rs".to_owned(), names)]
+    );
+    for shadowed in ["app/src/by_mod.rs", "app/src/by_use.rs"] {
+        assert_eq!(units_used_by(tmp.path(), shadowed), [], "{shadowed}");
+    }
+    assert_eq!(
+        calls_of(&files, "core/src/tax.rs"),
+        owned(&[
+            ("app/src/by_mod.rs", 7, "file_it", Link::ByName),
+            ("app/src/by_use.rs", 3, "file_it", Link::ByName),
+            ("app/src/user.rs", 2, "file_it", Link::Imports),
+        ])
+    );
+}
+
+/// The name a `use` gives a module that is a word of the language.
+#[test]
+fn a_call_through_a_raw_name_is_tied_by_its_import() {
+    let files = [
+        ("src/lib.rs", "pub mod r#type;\nmod user;\n"),
+        ("src/type.rs", "pub struct Till;\npub fn kind() {}\n"),
+        (
+            "src/user.rs",
+            "use crate::r#type;\n\nfn f(_t: r#type::Till) {\n    r#type::kind();\n}\n",
+        ),
+    ];
+    assert_eq!(
+        calls_of(&files, "src/type.rs"),
+        owned(&[("src/user.rs", 4, "kind", Link::Imports)])
+    );
+    let tmp = tempfile::tempdir().unwrap();
+    for (rel, content) in files {
+        write(tmp.path(), rel, content);
+    }
+    let names = ["Till", "kind"].map(str::to_owned).to_vec();
+    assert_eq!(
+        units_used_by(tmp.path(), "src/user.rs"),
+        [("src/type.rs".to_owned(), names)]
+    );
 }

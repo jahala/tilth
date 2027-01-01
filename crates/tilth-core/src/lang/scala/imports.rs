@@ -19,6 +19,7 @@ pub(crate) const IMPORTS: ImportRules = ImportRules {
     resolver: None,
     module_name: module_by_stem,
     around: None,
+    opens: &["package", "package object"],
     package: Some(Package {
         around: chained_packages,
         members: Members::Jvm,

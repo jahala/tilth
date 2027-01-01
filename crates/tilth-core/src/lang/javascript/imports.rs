@@ -32,6 +32,7 @@ pub(crate) const IMPORTS: ImportRules = ImportRules {
     resolver: Some(Resolver {
         target,
         reached_by_import: |_, _| true,
+        written_out: None,
         outside: Some(Outside {
             // A package of the workspace, or what a compiler's settings name,
             // is spelled as a package from outside is.
@@ -55,6 +56,7 @@ pub(crate) const IMPORTS: ImportRules = ImportRules {
         },
         words: &["'.'", "\".\"", "..'", "..\"", "./'", "./\""],
     }),
+    opens: &[],
     package: None,
     names_type: None,
     program_wide: None,

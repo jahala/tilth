@@ -19,8 +19,8 @@ pub(crate) struct ImportRules {
     /// project (`imports::is_external`). Some imports it calls external are
     /// the project's own, which only the disk tells the `resolver`.
     pub(crate) is_external: fn(&str) -> bool,
-    /// How an import finds what it names on disk. `None` where only a build
-    /// system knows.
+    /// How an import finds what it names on disk. `None` where no path leads
+    /// there: see `opens`.
     pub(crate) resolver: Option<Resolver>,
     /// The name an import gives a file's module, which nearly every import
     /// of the file spells.
@@ -28,6 +28,10 @@ pub(crate) struct ImportRules {
     /// How an import names the module around its file without the module's
     /// name. `None` for a language where every import spells one.
     pub(crate) around: Option<Around>,
+    /// The words that open a package, or a module, in a file that an import
+    /// reaches by that name alone. Empty for a language whose imports lead to
+    /// files by a path, and for one whose files do not say what they are in.
+    pub(crate) opens: &'static [&'static str],
     /// The packages its names are in. `None` for a language where a name
     /// says all of it (Elixir), or where only a path leads to a name.
     pub(crate) package: Option<Package>,
@@ -60,6 +64,7 @@ impl ImportRules {
         resolver: None,
         module_name: module_by_stem,
         around: None,
+        opens: &[],
         package: None,
         names_type: None,
         program_wide: None,
@@ -179,6 +184,10 @@ pub(crate) struct Resolver {
     pub(crate) target: fn(&Reference, &Path, &Manifests) -> Option<Target>,
     /// Whether what uses the file of the language at this path imports it.
     pub(crate) reached_by_import: fn(&Path, &Manifests) -> bool,
+    /// The path that starts at a node, given its file's text, where it can
+    /// name a module with no import: Rust's `crate::a::b`. `None` for a
+    /// language that has no such path.
+    pub(crate) written_out: Option<fn(Node, &str) -> Option<Reference>>,
     /// How an import that `target` finds nothing for is told to lead out of
     /// the project. `None` for a language where nothing tells it.
     pub(crate) outside: Option<Outside>,

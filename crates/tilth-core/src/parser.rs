@@ -1,5 +1,6 @@
 //! The one parser: a text and a grammar give a tree, within bounds.
 
+use std::borrow::Cow;
 use std::cell::Cell;
 use std::ops::ControlFlow;
 
@@ -162,6 +163,40 @@ pub fn tree_as_written(grammar: &tree_sitter::Language, text: &str) -> Option<tr
     tree_of(grammar, text, &[])
 }
 
+/// `text` as the lexer of `grammar` is to read it, each byte where it was.
+/// The scanner of the Bash grammar hands the character that ends `{`, `{1` or
+/// `{1..` to C's `isdigit`, which takes one byte: glibc looks a larger value
+/// up past the end of a table, and the process ends where no memory is mapped
+/// there (#705). Such a character reads as a `·`, which is no digit either and
+/// as much a part of a word.
+fn lexed<'t>(grammar: &tree_sitter::Language, text: &'t str) -> Cow<'t, str> {
+    if grammar.name() != Some("bash") {
+        return Cow::Borrowed(text);
+    }
+    let mut lexed = String::new();
+    let mut done = 0;
+    for (brace, _) in text.match_indices('{') {
+        let after = text[brace + 1..].trim_start_matches(|c: char| c.is_ascii_digit() || c == '.');
+        let near = match after.chars().next() {
+            Some(far) if far > '\u{ff}' => match far.len_utf8() {
+                2 => "·",
+                3 => "·_",
+                _ => "··",
+            },
+            _ => continue,
+        };
+        let at = text.len() - after.len();
+        lexed.push_str(&text[done..at]);
+        lexed.push_str(near);
+        done = at + near.len();
+    }
+    if done == 0 {
+        return Cow::Borrowed(text);
+    }
+    lexed.push_str(&text[done..]);
+    Cow::Owned(lexed)
+}
+
 /// The tree of the `ranges` of `text`, or of all of it when there are none,
 /// under the bounds of [`tree`].
 pub(crate) fn tree_of(
@@ -176,6 +211,7 @@ pub(crate) fn tree_of(
     let mut parser = tree_sitter::Parser::new();
     parser.set_language(grammar).ok()?;
     parser.set_included_ranges(ranges).ok()?;
+    let text = lexed(grammar, text);
     let bytes = text.as_bytes();
     let read = ranges
         .iter()
@@ -237,6 +273,39 @@ mod tests {
                 assert!(parse(RUNAWAY_KOTLIN, lang).is_some(), "{lang:?}");
             }
         }
+    }
+
+    /// The Bash grammar hands the character after `{`, `{1`, `{1..` or `{1..2`
+    /// to C's `isdigit`, which a character far from ASCII takes past the end
+    /// of glibc's table (#705). What is mapped there differs by build: the
+    /// fuzz target's ends on the seed of this, where this test may pass.
+    #[test]
+    fn a_far_character_in_a_bash_brace_does_not_end_the_process() {
+        for open in ["\u{b}0{", "echo {", "echo {1", "echo {1..", "echo {1..2"] {
+            for far in ['\u{100}', '\u{3000}', '\u{85104}', '\u{10ffff}'] {
+                let text = format!("{open}{far}}}\nafter() {{ :; }}\n");
+                let tree = parse(&text, Lang::Bash).unwrap();
+                assert_eq!(tree.root_node().end_byte(), text.len(), "{text:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn only_what_isdigit_cannot_take_reads_as_another_character() {
+        let bash = outline_language(Lang::Bash).unwrap();
+        for (text, read) in [
+            ("a() { echo \"日本 {é} ${x}日\"; }", None),
+            (
+                "echo {日本,b} {1Ā {2..3𐀀}",
+                Some("echo {·_本,b} {1· {2..3··}"),
+            ),
+            ("{日", Some("{·_")),
+        ] {
+            assert_eq!(lexed(&bash, text), read.unwrap_or(text));
+            assert_eq!(lexed(&bash, text).len(), text.len());
+        }
+        let javascript = outline_language(Lang::JavaScript).unwrap();
+        assert_eq!(lexed(&javascript, "x = {日: 1}"), "x = {日: 1}");
     }
 
     /// The levels of `tree`, counted node by node.

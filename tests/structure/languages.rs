@@ -23,6 +23,11 @@ const TABLE: &str = "crates/tilth-core/src/lang/table.rs";
 /// The items that may name a language or a file of one, by file and name, and
 /// the rule each holds.
 const NAMED: &[(&str, &str, &str)] = &[
+    (
+        "crates/tilth-core/src/parser.rs",
+        "lexed",
+        "the grammar that a far character ends the process in; the parser is below the table",
+    ),
     ("crates/tilth-core/src/types.rs", "ALL", "the languages"),
     (
         TABLE,

@@ -120,10 +120,12 @@ const IMPORTS: ImportRules = ImportRules {
         target: included_file,
         // An autoloader finds most classes, and no statement names their file.
         reached_by_import: |_, _| false,
+        written_out: None,
         outside: None,
     }),
     module_name: module_by_stem,
     around: None,
+    opens: &["namespace"],
     package: Some(Package {
         around: |node, src| vec![namespace(node, src)],
         members: Members::Namespace,

@@ -202,6 +202,18 @@ impl<'t> Names<'t> {
         imports.all(|import| own.len() <= import.scope.len())
     }
 
+    /// Whether the file says what the name at `node`, before a `::`, means: by
+    /// its own code, or by an import of something else of that name. If not,
+    /// it can be a library's.
+    pub(crate) fn gives(&self, node: Node) -> bool {
+        let name = &self.parsed.text()[node.byte_range()];
+        let is_of_another = |reference: &Reference| {
+            let itself = reference.import().is_some_and(|i| i.source == name);
+            !itself && reference.bound().any(|bound| bound == name)
+        };
+        self.references().any(is_of_another) || self.is_own(node, true)
+    }
+
     fn own_meanings(&self, name: &str) -> Rc<[OwnMeaning]> {
         if let Some(known) = self.own.borrow().get(name) {
             return Rc::clone(known);

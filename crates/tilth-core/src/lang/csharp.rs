@@ -160,6 +160,7 @@ const IMPORTS: ImportRules = ImportRules {
     resolver: None,
     module_name: module_by_stem,
     around: None,
+    opens: &["namespace"],
     package: Some(Package {
         around: namespaces,
         members: Members::Namespace,

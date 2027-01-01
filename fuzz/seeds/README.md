@@ -43,6 +43,9 @@ Each passes: every parse is bounded by the work it does
   method, whose markers and base text the parse leaves out (#616).
 - **`runaway-kotlin`**: the CI finding from #584. 57 bytes on which the
   Kotlin grammar took 37 seconds and 3.9 GB before the bound.
+- **`far-character-in-a-bash-brace`**: the CI finding of #705. Seven bytes on
+  which the Bash grammar hands U+85104 to C's `isdigit`, past the end of
+  glibc's table.
 
 ```bash
 cargo +nightly fuzz run outline fuzz/seeds/outline/*

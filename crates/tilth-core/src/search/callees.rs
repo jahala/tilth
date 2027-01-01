@@ -583,8 +583,8 @@ pub fn resolve_callees(
     let lang = source.lang();
     for word in calls.iter().filter_map(Call::word) {
         // A path that starts with a word of the language's own, such as
-        // Rust's `crate`, needs no import.
-        if word.path.len() > 1 {
+        // Rust's `crate`, or with a library's name, needs no import.
+        if word.path.len() > 1 && !user.names().gives(word.node) {
             let written = written_out(word.node, source.text(), lang);
             let taken = written
                 .iter()

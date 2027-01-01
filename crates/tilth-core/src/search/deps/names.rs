@@ -16,7 +16,9 @@ use crate::lang::table::spec;
 use crate::lines::line_of;
 use crate::parsed::Parsed;
 use crate::search::callers::CallerMatch;
-use crate::search::scope::{Caller, is_word_char, walk_to_enclosing_definition};
+use crate::search::scope::{
+    Caller, first_name_in, is_word_char, names_in, walk_to_enclosing_definition,
+};
 use crate::source::mentions_of;
 use crate::types::Lang;
 
@@ -127,12 +129,70 @@ impl<'a> Exports<'a> {
 
     /// Whether a file of `lang` can name what the target defines.
     fn is_read_from(&self, lang: Lang) -> bool {
-        let is_jvm = |lang| {
-            let package = spec(lang).imports.package.as_ref();
-            package.is_some_and(|package| matches!(package.members, Members::Jvm))
-        };
-        lang == self.lang || (is_jvm(lang) && is_jvm(self.lang))
+        shares_names(lang, self.lang)
     }
+
+    /// The types, each with its package.
+    pub(super) fn types_in_packages(&self) -> impl Iterator<Item = (Parts, String)> {
+        let types = self.items.iter().filter(|item| item.is_type());
+        types.map(|item| (item.package.clone(), item.word.clone()))
+    }
+
+    /// Whether `package` holds a function of the target's called `name`.
+    pub(super) fn has_function(&self, name: &str) -> bool {
+        let mut items = self.items.iter();
+        items.any(|item| !item.is_type() && item.name == name)
+    }
+
+    /// Whether `source`, what an import names, is a package of the target or
+    /// one around it.
+    pub(super) fn is_within(&self, source: &[String]) -> bool {
+        let mut items = self.items.iter();
+        items.any(|item| item.package.starts_with(source))
+    }
+
+    /// The names that `source`, what an import in a file of `lang` names,
+    /// spells of the target: a thing it defines, and the members after it.
+    pub(super) fn named_by(&self, source: &[String], lang: Lang) -> Vec<String> {
+        let rules = &spec(lang).imports;
+        let named = self.items.iter().filter(|i| i.is_named_by(source, rules));
+        let spelled = named.flat_map(|item| {
+            let members = source[item.package.len() + 1..].iter();
+            members.chain([&item.name])
+        });
+        spelled.cloned().collect()
+    }
+}
+
+/// Whether a file of `lang` can name what one of `other` defines.
+pub(super) fn shares_names(lang: Lang, other: Lang) -> bool {
+    let is_jvm = |lang| {
+        let package = spec(lang).imports.package.as_ref();
+        package.is_some_and(|package| matches!(package.members, Members::Jvm))
+    };
+    lang == other || (is_jvm(lang) && is_jvm(other))
+}
+
+/// What `import`, in a file of these `rules`, names. `None` where that is no
+/// one thing, as in `using Tills = List<Till>`.
+pub(super) fn source_of(import: &Import, rules: &ImportRules) -> Option<Parts> {
+    let is_name = |c| is_word_char(c) || matches!(c, '.' | ':' | '\\' | '*');
+    if !import.source.chars().all(is_name) {
+        return None;
+    }
+    let mut source = parts(&import.source);
+    // Scala's wildcard is a word too.
+    let is_glob = rules.package.is_some() && import.bindings == [Binding::Glob];
+    if is_glob && source.last().is_some_and(|last| last == "_") {
+        source.pop();
+    }
+    Some(source)
+}
+
+/// Whether `import` hides what it names, as Scala's selector `Till => _` does
+/// by binding nothing.
+pub(super) fn hides(import: &Import, rules: &ImportRules) -> bool {
+    import.bindings.is_empty() && rules.package.is_some()
 }
 
 /// Reads the definitions of a file as [`Item`]s.
@@ -221,6 +281,9 @@ pub(super) struct Reading {
     /// The uses of the target's types that no call shows, once in each scope,
     /// but for those that mean another thing.
     pub(super) uses: Vec<(Call, Meaning)>,
+    /// The names that follow one of the target's types where the file writes
+    /// it, `MAX` of `Till.MAX`, with what the type means there.
+    pub(super) members: Vec<(String, Meaning)>,
     /// First lines of the imports that name what the target defines, or that
     /// give a use of it its meaning.
     pub(super) import_lines: Vec<u32>,
@@ -332,12 +395,12 @@ impl<'t> Written<'t> {
             .find_map(|separator| rest.trim_start().strip_prefix(separator))
             .map(str::trim_start)
         {
-            let end = name.find(|c| !is_word_char(c)).unwrap_or(name.len());
-            if end == 0 {
+            let next = first_name_in(name);
+            if next.is_empty() {
                 break;
             }
-            after.push(&name[..end]);
-            rest = &name[end..];
+            after.push(next);
+            rest = &name[next.len()..];
         }
         Some(Self {
             before,
@@ -393,7 +456,7 @@ impl Exports<'_> {
         &self,
         path: &Path,
         parsed: &Parsed,
-        sites: &[(String, CallerMatch)],
+        sites: &[(&str, &CallerMatch)],
         importer_bindings: &[Binding],
     ) -> Option<Reading> {
         if !self.is_read_from(parsed.lang()) {
@@ -444,18 +507,10 @@ impl Exports<'_> {
     }
 
     fn imported(&self, import: &Import, rules: &ImportRules) -> Option<Imported> {
-        // `using Tills = List<Till>` names no one thing.
-        let is_name = |c| is_word_char(c) || matches!(c, '.' | ':' | '\\' | '*');
-        // A Scala selector that binds nothing hides the name: `Till => _`.
-        let hides = import.bindings.is_empty() && rules.package.is_some();
-        if hides || !import.source.chars().all(is_name) {
+        if hides(import, rules) {
             return None;
         }
-        let mut source = parts(&import.source);
-        // Scala's wildcard is a word too.
-        if import.bindings == [Binding::Glob] && source.last().is_some_and(|last| last == "_") {
-            source.pop();
-        }
+        let source = source_of(import, rules)?;
         let named = || self.items.iter().filter(|i| i.is_named_by(&source, rules));
         Some(Imported {
             names_item: named().next().is_some(),
@@ -675,7 +730,7 @@ impl<'t> File<'t> {
         &self,
         named: &[Occurrence<'t>],
         own: &[Own],
-        sites: &[(String, CallerMatch)],
+        sites: &[(&str, &CallerMatch)],
         loads_target: bool,
     ) -> Reading {
         // By a word and what follows it, on each line and in the whole file.
@@ -687,6 +742,7 @@ impl<'t> File<'t> {
             .filter_map(|import| import.line)
             .collect();
         let mut uses = Vec::new();
+        let mut members = Vec::new();
         let mut nearer: Vec<Nearer> = Vec::new();
         for at in named {
             let found = self.meaning(at, own);
@@ -715,6 +771,8 @@ impl<'t> File<'t> {
                 *known = meaning.min(*known);
             }
             if let Some(tie) = found {
+                let member = at.written.next();
+                members.extend(member.map(|member| (member.to_owned(), meaning)));
                 let link = match meaning {
                     Meaning::Target(link) => {
                         import_lines.extend(line_of_import(&tie));
@@ -723,26 +781,17 @@ impl<'t> File<'t> {
                     Meaning::UnlessNearer(link, _) => link,
                     _ => Link::ByName,
                 };
-                let call = Call {
-                    caller: self.scope_of(at.node),
-                    name: tie.item.name.clone(),
-                    line,
-                    link,
-                    in_test: spec(self.parsed.lang())
-                        .tests
-                        .is_test_code(at.node, self.parsed.text()),
-                };
-                uses.push((call, meaning));
+                uses.push((self.use_at(at.node, tie.item, link), meaning));
             }
         }
         let calls: Vec<Meaning> = sites
             .iter()
             .map(|(name, m)| {
-                let is_bare = m.qualifier.is_none() && m.head.as_ref() == Some(name);
+                let is_bare = m.qualifier.is_none() && m.head.as_deref() == Some(*name);
                 // A call can stand on a later line than what it is written
                 // through, but its own name stands on its line.
                 let through = m.qualifier.as_deref().and_then(|word| {
-                    let on = |line| meanings.get(&(word, Some(name.as_str()), line));
+                    let on = |line| meanings.get(&(word, Some(*name), line));
                     on(Some(m.line)).or_else(|| on(None))
                 });
                 let known = through.or_else(|| meanings.get(&(name, None, Some(m.line))));
@@ -771,6 +820,7 @@ impl<'t> File<'t> {
         Reading {
             calls,
             uses,
+            members,
             import_lines,
             same_package: first
                 .or_else(|| self.node_at(sites.first()?.1.line))
@@ -841,6 +891,18 @@ impl<'t> File<'t> {
             })
     }
 
+    /// The use of `item` at `node`.
+    fn use_at(&self, node: Node<'t>, item: &Item, link: Link) -> Call {
+        let tests = &spec(self.parsed.lang()).tests;
+        Call {
+            caller: self.scope_of(node),
+            name: item.name.clone(),
+            line: line_of(node),
+            link,
+            in_test: tests.is_test_code(node, self.parsed.text()),
+        }
+    }
+
     fn scope_of(&self, node: Node<'t>) -> Caller {
         walk_to_enclosing_definition(node, &self.lines, self.parsed.lang())
             .map_or(Caller::TopLevel, |(_, _, path)| Caller::Definition(path))
@@ -880,11 +942,7 @@ impl Imported {
 
 /// The parts of `name`, whatever marks part them.
 pub(super) fn parts(name: &str) -> Parts {
-    let parts = name.split(|c| !is_word_char(c));
-    parts
-        .filter(|part| !part.is_empty())
-        .map(ToString::to_string)
-        .collect()
+    names_in(name).map(ToString::to_string).collect()
 }
 
 #[cfg(test)]

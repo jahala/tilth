@@ -370,6 +370,7 @@ const IMPORTS: ImportRules = ImportRules {
     resolver: None,
     module_name: module_by_stem,
     around: None,
+    opens: &["defmodule", "defprotocol"],
     package: None,
     names_type: Some(names_module),
     program_wide: None,

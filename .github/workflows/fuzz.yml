@@ -15,6 +15,7 @@ on:
       - "src/read/outline/**"
       - "crates/tilth-core/src/lang/**"
       - "crates/tilth-core/src/parsed.rs"
+      - "crates/tilth-core/src/parser.rs"
       - "crates/tilth-core/src/test_structure.rs"
       # strip target
       - "src/strip.rs"

@@ -113,7 +113,7 @@ The same rules serve callers, callees, `grok`, dependencies and the warning afte
 
 `deps` answers two questions about a file. What it uses comes from its imports, resolved to files by the rules of its language, with the names it takes from each. What uses it takes two walks: one finds the files that import it, also through files that pass its names on, and one finds the files that call its names or use its types.
 
-Each row says how sure it is: `imports it`, `same package` or `by name`. In Java, Kotlin, Scala, C#, PHP and Elixir an import names a type or a package and no file, so tilth ties uses to the target by package and name, and says that the imports themselves were not looked up.
+Each row says how sure it is: `imports it`, `same package` or `by name`. In Java, Kotlin, Scala, C#, PHP and Elixir an import names a type or a package and no file, so tilth ties uses to the target by package and name. The files a target uses are found by the same reading the other way round: a third walk, of the whole repository, reads what each file says it is in. Swift's files say no such thing, so there the answer says that the imports were not looked up.
 
 ## Showing files
 

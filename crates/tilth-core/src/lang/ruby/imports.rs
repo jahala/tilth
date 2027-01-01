@@ -27,10 +27,12 @@ pub(crate) const IMPORTS: ImportRules = ImportRules {
         // What uses a file finds it through an autoloader, or through any
         // file that was loaded before: names are global.
         reached_by_import: |_, _| false,
+        written_out: None,
         outside: None,
     }),
     module_name: module_by_stem,
     around: None,
+    opens: &[],
     package: Some(Package {
         around: nesting,
         members: Members::Program,
