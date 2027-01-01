@@ -56,6 +56,7 @@ pub(crate) const IMPORTS: ImportRules = ImportRules {
         },
         words: &["'.'", "\".\"", "..'", "..\"", "./'", "./\""],
     }),
+    opens: &[],
     package: None,
     names_type: None,
     program_wide: None,

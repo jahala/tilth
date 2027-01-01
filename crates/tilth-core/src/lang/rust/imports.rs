@@ -42,6 +42,7 @@ pub(crate) const IMPORTS: ImportRules = ImportRules {
         holds: module_dir,
         words: &["super::", "crate::"],
     }),
+    opens: &[],
     package: None,
     names_type: None,
     program_wide: None,

@@ -32,6 +32,7 @@ pub(crate) const IMPORTS: ImportRules = ImportRules {
     }),
     module_name,
     around: None,
+    opens: &[],
     package: Some(Package {
         around: |node, src| one_package(node, "package_clause", src),
         members: Members::Directory {

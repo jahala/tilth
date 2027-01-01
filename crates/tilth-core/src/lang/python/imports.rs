@@ -53,6 +53,7 @@ pub(crate) const IMPORTS: ImportRules = ImportRules {
         },
         words: &["from ."],
     }),
+    opens: &[],
     package: None,
     names_type: None,
     program_wide: None,

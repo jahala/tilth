@@ -8,11 +8,12 @@ mod dependents;
 mod importers;
 mod names;
 mod offers;
+mod reached;
 pub(super) mod taken;
 #[cfg(test)]
 mod tests;
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 
 use dashmap::DashMap;
@@ -21,7 +22,7 @@ use crate::bloom::BloomFilterCache;
 use crate::canonical;
 use crate::error::TilthError;
 use crate::imports::{Unit, is_external, reached_by_import};
-use crate::lang::import_rules::{Import, Members};
+use crate::lang::import_rules::Import;
 use crate::lang::table::spec;
 use crate::lang::{detect_file_type, refine_lang};
 use crate::manifests::Manifests;
@@ -35,6 +36,7 @@ use importers::{PassesOn, Search, importers_of, with_reexport_importers};
 use names::Exports;
 pub use offers::MAX_EXPORTED_SYMBOLS;
 use offers::Offers;
+use reached::reached;
 use taken::{User, Uses};
 
 /// Result of a full dependency analysis for a single file.
@@ -43,8 +45,9 @@ pub struct DepsResult {
     /// The file analysed.
     pub target: PathBuf,
     /// What it uses of the project, sorted by path: the units that its
-    /// imports name, those that a path in its code leads to without one, and
-    /// the files of its package whose names it uses.
+    /// imports name, those that a path or a name in its code leads to without
+    /// one, and the files of its package whose names it uses. Where an import
+    /// names a package, they are the files that define what it uses of it.
     pub uses_local: Vec<LocalDep>,
     /// The modules it imports that lead to no file of the project, sorted,
     /// without those of its language's standard library where tilth knows
@@ -84,17 +87,16 @@ impl DepsResult {
         }
     }
 
-    /// Whether tilth looks for the files that the target's imports name. A
-    /// language whose imports name packages does not say where their files
-    /// are, so one of the project's own is among `uses_external` there.
+    /// Whether tilth looks for the files that the target's imports name. In a
+    /// language whose files do not say what module they are in (Swift), one of
+    /// the project's own is among `uses_external`.
     #[must_use]
     pub fn looks_up_imports(&self) -> bool {
         let FileType::Code(lang) = detect_file_type(&self.target) else {
             return true;
         };
         let imports = &spec(lang).imports;
-        let members = imports.package.as_ref().map(|package| &package.members);
-        imports.resolver.is_some() && !matches!(members, Some(Members::Jvm | Members::Namespace))
+        imports.resolver.is_some() || !imports.opens.is_empty()
     }
 }
 
@@ -273,7 +275,8 @@ pub fn analyze_deps(
 
     let (uses_local, uses_external) = parsed
         .as_ref()
-        .map(|parsed| uses(path, parsed, manifests))
+        .map(|parsed| uses(path, parsed, walk, manifests))
+        .transpose()?
         .unwrap_or_default();
 
     // Files that import the target, whether or not they call it, and the
@@ -368,7 +371,12 @@ pub(super) fn read_code(path: &Path) -> Option<Parsed> {
 
 /// What the file at `path` uses: the local files and packages, by path, each
 /// with the names taken from it, and the external modules, sorted.
-fn uses(path: &Path, parsed: &Parsed, manifests: &Manifests) -> (Vec<LocalDep>, Vec<String>) {
+fn uses(
+    path: &Path,
+    parsed: &Parsed,
+    walk: Walk<'_>,
+    manifests: &Manifests,
+) -> Result<(Vec<LocalDep>, Vec<String>), TilthError> {
     let lang = parsed.lang();
     let user = User::new(path, parsed);
     // What the imports name, whether or not a name is used from it: a file,
@@ -390,14 +398,19 @@ fn uses(path: &Path, parsed: &Parsed, manifests: &Manifests) -> (Vec<LocalDep>, 
     let beside = beside
         .filter(|(_, names)| !names.is_empty())
         .map(|(file, names)| (Unit::File(file), names));
-    let mut uses_local: Vec<LocalDep> = imported
-        .chain(beside)
-        .map(|(unit, names)| LocalDep {
-            unit,
-            symbols: names.into_iter().collect(),
-        })
-        .collect();
-    uses_local.sort_by(|a, b| a.unit.path().cmp(b.unit.path()));
+    let mut units: Vec<(Unit, BTreeSet<String>)> = imported.chain(beside).collect();
+    let reached = reached(path, parsed, walk.scope, walk.config)?;
+    for (file, names) in reached.files {
+        match units.iter_mut().find(|(unit, _)| unit.path() == file) {
+            Some((_, known)) => known.extend(names),
+            None => units.push((Unit::File(file), names)),
+        }
+    }
+    units.sort_by(|(a, _), (b, _)| a.path().cmp(b.path()));
+    let uses_local = units.into_iter().map(|(unit, names)| LocalDep {
+        unit,
+        symbols: names.into_iter().collect(),
+    });
 
     // Rust's `use shop::Till` can name what the file's own `mod shop` holds.
     let is_own = |import: &Import| {
@@ -406,12 +419,15 @@ fn uses(path: &Path, parsed: &Parsed, manifests: &Manifests) -> (Vec<LocalDep>, 
     };
     // External deps: one per module the imports name that is not local
     let external = elsewhere.into_iter().filter(|import| {
-        is_external(&import.source, lang) && !is_own(import) && !is_stdlib(&import.source, lang)
+        is_external(&import.source, lang)
+            && !is_own(import)
+            && !reached.led.contains(&import.source)
+            && !is_stdlib(&import.source, lang)
     });
     let mut uses_external: Vec<String> = external.map(|import| import.source.clone()).collect();
     uses_external.sort();
     uses_external.dedup();
-    (uses_local, uses_external)
+    Ok((uses_local.collect(), uses_external))
 }
 
 /// Returns true if the import source is a standard library module.

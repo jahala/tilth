@@ -125,6 +125,7 @@ const IMPORTS: ImportRules = ImportRules {
     }),
     module_name: module_by_stem,
     around: None,
+    opens: &["namespace"],
     package: Some(Package {
         around: |node, src| vec![namespace(node, src)],
         members: Members::Namespace,

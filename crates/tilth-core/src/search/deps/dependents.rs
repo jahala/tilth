@@ -113,8 +113,12 @@ impl<'a> Target<'a> {
             .unzip();
         let file = Calling::new(path, parsed, importer);
         let exports = self.exports.as_ref();
+        let named: Vec<_> = sites
+            .iter()
+            .map(|(name, site)| (name.as_str(), site))
+            .collect();
         let reading =
-            exports.and_then(|exports| exports.read(path, parsed, &sites, file.bindings()));
+            exports.and_then(|exports| exports.read(path, parsed, &named, file.bindings()));
         let reading = reading.unwrap_or_default();
         let is_apart = self.is_apart_from(path, importer);
         let meanings = reading.calls.into_iter();

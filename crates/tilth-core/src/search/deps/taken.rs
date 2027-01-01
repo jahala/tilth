@@ -231,7 +231,7 @@ impl<'t> User<'t> {
     pub(super) fn paths(&self) -> impl Iterator<Item = Reference> + use<'_, 't> {
         let words = self.words().values().flatten();
         let words = words.filter(|word| word.path.len() > 1 && !self.names.gives(word.node));
-        words.flat_map(|word| written_out(word.node, self.parsed.text(), self.parsed.lang()))
+        words.filter_map(|word| written_out(word.node, self.parsed.text(), self.parsed.lang()))
     }
 
     fn words(&self) -> &HashMap<&'t str, Vec<Word<'t>>> {
@@ -566,7 +566,7 @@ struct Around {
 
 impl Defined {
     /// The names `files` define, but for what their functions hold.
-    fn of<'p>(files: impl IntoIterator<Item = &'p Parsed>) -> Self {
+    pub(super) fn of<'p>(files: impl IntoIterator<Item = &'p Parsed>) -> Self {
         let mut defined = Self::default();
         for (file, parsed) in files.into_iter().enumerate() {
             let (lang, lines) = (parsed.lang(), parsed.lines());
@@ -690,7 +690,8 @@ impl Defined {
         self.modules.contains(name)
     }
 
-    fn has(&self, name: &str) -> bool {
+    /// Whether the files define or declare `name`, in a type or outside any.
+    pub(super) fn has(&self, name: &str) -> bool {
         self.names.contains_key(name) || self.declared.contains_key(name)
     }
 }
@@ -1169,23 +1170,23 @@ mod tests {
         );
     }
 
-    /// Java, Kotlin, Scala and the others whose imports lead to no file list
-    /// no local file, and so no name of one.
+    /// A file of the same package is used without an import. Swift's files do
+    /// not say which module they are in, so none of its is listed.
     #[test]
-    fn a_language_whose_imports_lead_to_no_file_lists_none() {
+    fn a_language_whose_files_name_no_module_lists_no_file() {
         let files = [
             (
                 "a/Main.java",
                 "package a;\nclass Main { Till t = new Till(); }\n",
             ),
             ("a/Till.java", "package a;\nclass Till {}\n"),
-            ("a/Main.kt", "package a\nfun main() { Till() }\n"),
-            ("a/Till.kt", "package a\nclass Till\n"),
-            ("a/Main.scala", "package a\nobject Main { new Till }\n"),
-            ("a/Till.scala", "package a\nclass Till\n"),
+            ("a/Main.scala", "package b\nobject Main { new Till }\n"),
+            ("a/Till.scala", "package b\nclass Till\n"),
+            ("a/Main.swift", "import Shop\nlet till = Till()\n"),
+            ("a/Till.swift", "class Till {}\n"),
         ];
-        for target in ["a/Main.java", "a/Main.kt", "a/Main.scala"] {
-            assert!(takes(target, &files).is_empty(), "{target}");
-        }
+        assert_eq!(takes("a/Main.java", &files), ["a/Till.java: Till"]);
+        assert_eq!(takes("a/Main.scala", &files), ["a/Till.scala: Till"]);
+        assert_eq!(takes("a/Main.swift", &files), Vec::<String>::new());
     }
 }

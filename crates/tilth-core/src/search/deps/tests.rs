@@ -2125,7 +2125,7 @@ fn shown_unit(unit: &Unit, root: &Path) -> String {
 
 /// The local units `rel` uses, relative to `root` (see `shown_unit`),
 /// and the external modules it uses.
-fn uses_of(root: &Path, rel: &str) -> (Vec<String>, Vec<String>) {
+pub(super) fn uses_of(root: &Path, rel: &str) -> (Vec<String>, Vec<String>) {
     let bloom = BloomFilterCache::new();
     let result = analyze_deps(&root.join(rel), root, &bloom, WalkConfig::default()).unwrap();
     let root = &canonical::path(root).unwrap();

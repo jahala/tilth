@@ -32,6 +32,7 @@ pub(crate) const IMPORTS: ImportRules = ImportRules {
     }),
     module_name: module_by_stem,
     around: None,
+    opens: &[],
     package: Some(Package {
         around: nesting,
         members: Members::Program,

@@ -135,6 +135,7 @@ const IMPORTS: ImportRules = ImportRules {
     resolver: None,
     module_name: module_by_stem,
     around: None,
+    opens: &["package"],
     package: Some(Package {
         around: |node, src| one_package(node, "package_header", src),
         members: Members::Jvm,

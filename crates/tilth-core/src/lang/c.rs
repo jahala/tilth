@@ -321,6 +321,7 @@ pub(crate) const IMPORTS: ImportRules = ImportRules {
     }),
     module_name: module_by_stem,
     around: None,
+    opens: &[],
     package: None,
     names_type: None,
     program_wide: None,
