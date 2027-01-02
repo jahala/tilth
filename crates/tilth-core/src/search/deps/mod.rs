@@ -271,6 +271,7 @@ pub fn analyze_deps(
     )?;
     let mut exports = parsed.as_ref().and_then(|parsed| Exports::of(path, parsed));
     let types: HashSet<&str> = exports.iter().flat_map(Exports::types).collect();
+    let unexported = offers.unexported().clone();
     let (searched, unsearched) = offers.chosen(&direct, &types);
 
     let (uses_local, uses_external) = parsed
@@ -283,7 +284,8 @@ pub fn analyze_deps(
     // files that import it through a re-exporting file. The names keep the
     // second kind honest: a file that imports the other for something else
     // does not depend on the target.
-    let every_name: Vec<String> = searched.iter().chain(&unsearched).cloned().collect();
+    let every_name = searched.iter().chain(&unsearched).chain(&unexported);
+    let every_name: Vec<String> = every_name.cloned().collect();
     let importers = with_reexport_importers(
         path,
         direct,
@@ -303,6 +305,7 @@ pub fn analyze_deps(
     }
     let names = Wide {
         searched,
+        unexported,
         every: every_name.into_iter().collect(),
     };
     let target = Target::new(

@@ -26,6 +26,9 @@ pub const MAX_EXPORTED_SYMBOLS: usize = 25;
 pub(super) struct Offers<'a> {
     /// Each as a use spells it, sorted.
     names: Vec<String>,
+    /// Those no other file can name. One that imports it can still get a value
+    /// there, and call a method of the value by such a name.
+    unexported: HashSet<String>,
     /// Those whose calls say less of the file, the least telling last: an
     /// interface's methods, since a call by name may run any implementation;
     /// what the file only declares; and what a class in a namespace holds.
@@ -47,8 +50,12 @@ impl<'a> Offers<'a> {
         let names = parsed.map_or_else(Vec::new, |parsed| {
             exported_names(entries, &prototypes, parsed.lang())
         });
+        let kept = parsed.map_or_else(HashSet::new, |parsed| unexported(parsed, entries));
+        let (unexported, names): (Vec<_>, Vec<_>) =
+            names.into_iter().partition(|name| kept.contains(name));
         Self {
             names: names.into_iter().map(str::to_owned).collect(),
+            unexported: unexported.into_iter().map(str::to_owned).collect(),
             weaker: [
                 declared_only(entries),
                 prototypes.into_iter().collect(),
@@ -60,6 +67,11 @@ impl<'a> Offers<'a> {
     /// How many there are.
     pub(super) fn count(&self) -> usize {
         self.names.len()
+    }
+
+    /// The names it defines and no other file can name.
+    pub(super) fn unexported(&self) -> &HashSet<String> {
+        &self.unexported
     }
 
     /// The names to search for call sites, and the ones left out: all of them
@@ -101,6 +113,30 @@ impl<'a> Offers<'a> {
         let unsearched = searched.split_off(MAX_EXPORTED_SYMBOLS);
         (searched, unsearched)
     }
+}
+
+/// The names that nothing `parsed` shares with other files has, by its outline
+/// `entries`: those it keeps at its top level, and the members of those.
+fn unexported<'a>(parsed: &Parsed, entries: &'a [OutlineEntry]) -> HashSet<&'a str> {
+    let read = spec(parsed.lang()).imports.unexported;
+    let unexported = read.map(|read| read(parsed.root(), parsed.text()));
+    let unexported = unexported.unwrap_or_default();
+    let (mut kept, mut shared) = (HashSet::new(), HashSet::new());
+    for entry in entries {
+        let (own, others): (Vec<_>, Vec<_>) =
+            entry.names().partition(|name| unexported.contains(*name));
+        let members = with_members(&entry.children).into_iter();
+        let with = if own.is_empty() {
+            &mut shared
+        } else {
+            &mut kept
+        };
+        with.extend(members.flat_map(OutlineEntry::names));
+        kept.extend(own);
+        shared.extend(others);
+    }
+    kept.retain(|name| !shared.contains(name));
+    kept
 }
 
 /// The names of the functions `parsed` declares for another file to define.

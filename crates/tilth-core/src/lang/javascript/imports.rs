@@ -2,6 +2,7 @@
 //! re-exports, `require` and `import()` calls, and what a file exports of what
 //! it requires.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use tree_sitter::Node;
@@ -10,6 +11,7 @@ use crate::lang::import_rules::{
     Around, Binding, CommonJsExport, Import, ImportRules, Origin, Outside, Passes, ReExports,
     Reference, Resolver, Statements, Target, module_by_directory, text, unquote,
 };
+use crate::lang::treesitter::bound_parts;
 use crate::manifests::Manifests;
 
 pub(crate) const IMPORTS: ImportRules = ImportRules {
@@ -71,6 +73,7 @@ pub(crate) const IMPORTS: ImportRules = ImportRules {
         exported,
     }),
     private_names: None,
+    unexported: Some(unexported),
     prototypes: None,
 };
 
@@ -624,6 +627,83 @@ fn held_by_exports(value: Node, src: &str) -> Vec<Binding> {
     });
     let is_object = value.kind() == "object";
     held.filter(|_| is_object).collect()
+}
+
+/// The names an ES module declares at its top level and gives no other file.
+/// Empty for a file without an `import` or an `export` statement: the names of
+/// a script are global.
+fn unexported(root: Node, src: &str) -> HashSet<String> {
+    let mut cursor = root.walk();
+    let statements: Vec<Node> = root.named_children(&mut cursor).collect();
+    let makes_module = |s: &Node| matches!(s.kind(), "import_statement" | "export_statement");
+    if !statements.iter().any(makes_module) {
+        return HashSet::new();
+    }
+    let declared = statements.into_iter().flat_map(declared_by);
+    let declared = declared.flat_map(bound_parts).map(|name| text(name, src));
+    let given = given(root, src);
+    let unexported = declared.filter(|name| !given.contains(name));
+    unexported.map(str::to_owned).collect()
+}
+
+/// What a statement at the top level declares in its own module: nothing for a
+/// `declare`, which can be of what every file has.
+fn declared_by(statement: Node) -> Vec<Node> {
+    let named = match statement.kind() {
+        "lexical_declaration" | "variable_declaration" => return super::declared(statement),
+        // TypeScript's `namespace Books {}`.
+        "expression_statement" => statement
+            .named_child(0)
+            .filter(|held| held.kind() == "internal_module"),
+        kind => kind.ends_with("_declaration").then_some(statement),
+    };
+    let name = named.and_then(|named| named.child_by_field_name("name"));
+    name.into_iter().collect()
+}
+
+/// The names a module's exports are written with, `Card` in
+/// `export default memo(Card)`, and those of what it sets on an object other
+/// than `this`, which can be global: `window.open = till`. What a function
+/// does and takes, what a class holds, and the function a call is of are given
+/// to no one.
+fn given<'s>(root: Node, src: &'s str) -> HashSet<&'s str> {
+    let mut names = HashSet::new();
+    let mut nodes = vec![(root, false)];
+    while let Some((node, is_given)) = nodes.pop() {
+        let is_given = is_given || gives(node, src);
+        let is_name = matches!(
+            node.kind(),
+            "identifier" | "type_identifier" | "shorthand_property_identifier"
+        );
+        if is_given && is_name {
+            names.insert(text(node, src));
+        }
+        let mut cursor = node.walk();
+        let mut is_inside = cursor.goto_first_child();
+        while is_inside {
+            let is_own = match cursor.field_name() {
+                Some("body" | "parameters") => true,
+                Some("function") => cursor.node().kind() == "identifier",
+                _ => false,
+            };
+            nodes.push((cursor.node(), is_given && !is_own));
+            is_inside = cursor.goto_next_sibling();
+        }
+    }
+    names
+}
+
+/// Whether `node` gives other files what it is written with.
+fn gives(node: Node, src: &str) -> bool {
+    match node.kind() {
+        "export_statement" => true,
+        "assignment_expression" | "augmented_assignment_expression" => {
+            let set = node.child_by_field_name("left");
+            let object = set.and_then(|set| set.child_by_field_name("object"));
+            object.is_some_and(|object| object.kind() != "this")
+        }
+        _ => is_object_assign(node, src),
+    }
 }
 
 #[cfg(test)]

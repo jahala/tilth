@@ -34,6 +34,9 @@ use crate::types::{Lang, OutlineEntry, OutlineKind};
 pub(super) struct Wide {
     /// In any file.
     pub(super) searched: HashSet<String>,
+    /// Only in a file that imports the target: it can get a value there that
+    /// has a method of the name.
+    pub(super) unexported: HashSet<String>,
     /// In a file that imports the target, where a call that the import ties
     /// says enough of any name.
     pub(super) every: HashSet<String>,
@@ -105,7 +108,11 @@ impl<'a> Target<'a> {
         if path == self.path {
             return None;
         }
-        let Wide { searched, every } = &self.names;
+        let Wide {
+            searched,
+            unexported,
+            every,
+        } = &self.names;
         let looked_for = if importer.is_some() { every } else { searched };
         let (names, sites): (Vec<_>, Vec<_>) = call_sites_at(path, looked_for, parsed)
             .into_iter()
@@ -144,7 +151,8 @@ impl<'a> Target<'a> {
             if reading.same_package && !is_elsewhere {
                 link = link.min(Link::SamePackage);
             }
-            let is_looked_for = link == Link::Imports || searched.contains(&name);
+            let is_looked_for =
+                link == Link::Imports || searched.contains(&name) || unexported.contains(&name);
             let call = Call {
                 caller: site.caller,
                 name,
@@ -379,8 +387,10 @@ pub(super) fn callers_of(
     bloom: &BloomFilterCache,
     skipped_large: &mut Vec<PathBuf>,
 ) -> Result<HashMap<PathBuf, Dependent>, TilthError> {
-    let Wide { searched, every } = &target.names;
-    if searched.is_empty() {
+    let Wide {
+        searched, every, ..
+    } = &target.names;
+    if every.is_empty() {
         return Ok(HashMap::new());
     }
     let importer_of: HashMap<&Path, &Importer> =
