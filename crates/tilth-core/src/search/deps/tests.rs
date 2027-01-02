@@ -3529,3 +3529,55 @@ fn a_call_through_a_raw_name_is_tied_by_its_import() {
         [("src/type.rs".to_owned(), names)]
     );
 }
+
+/// `(await import("./l")).load()` and `import("./l").then(({ load }) => load())`
+/// tie `load` to `l.ts` in both directions of `--deps`, while a wrapped dynamic
+/// import (`await wrap(import("./l"))`) and an unrelated call in another
+/// function stay by name (#755).
+#[test]
+fn dynamic_import_member_access_and_then_tie_their_names() {
+    let files = [
+        ("l.ts", "export async function load() {}\n"),
+        (
+            "d.ts",
+            "async function a() {\n\
+               (await import(\"./l\")).load()\n\
+               import(\"./l\").then(({ load }) => load())\n\
+               const { load } = await wrap(import(\"./l\"))\n\
+               load()\n\
+             }\n\
+             function unrelated() {\n\
+               load()\n\
+             }\n",
+        ),
+        (
+            "ns.ts",
+            "function b() {\n\
+               import(\"./l\").then((m) => m.load())\n\
+             }\n",
+        ),
+    ];
+    assert_eq!(
+        calls_of(&files, "l.ts"),
+        owned(&[
+            ("d.ts", 2, "load", Link::Imports),
+            ("d.ts", 3, "load", Link::Imports),
+            ("d.ts", 5, "load", Link::ByName),
+            ("d.ts", 8, "load", Link::ByName),
+            ("ns.ts", 2, "load", Link::Imports),
+        ])
+    );
+    let tmp = tempfile::tempdir().unwrap();
+    for (rel, content) in files {
+        write(tmp.path(), rel, content);
+    }
+    let names = ["load".to_owned()].to_vec();
+    assert_eq!(
+        units_used_by(tmp.path(), "d.ts"),
+        [("l.ts".to_owned(), names.clone())]
+    );
+    assert_eq!(
+        units_used_by(tmp.path(), "ns.ts"),
+        [("l.ts".to_owned(), names)]
+    );
+}

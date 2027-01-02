@@ -112,7 +112,14 @@ fn read(node: Node, src: &str, out: &mut Vec<Reference>) {
         _ => {
             if let Some(source) = loaded_module(node, src) {
                 let module = module_value(node);
-                let bindings = module.map_or_else(Vec::new, |m| required_bindings(m, src));
+                let bindings = module.map_or_else(
+                    || {
+                        then_callback(node, src)
+                            .and_then(first_parameter)
+                            .map_or_else(Vec::new, |param| pattern_bindings(param, None, src))
+                    },
+                    |m| required_bindings(m, src),
+                );
                 let statement = module.map_or(node, require_statement);
                 let exported = module.and_then(|module| commonjs_export(module, src));
                 out.push(Reference::Import {
@@ -163,6 +170,60 @@ fn module_value(call: Node) -> Option<Node> {
         .parent()
         .filter(|p| p.kind() == "parenthesized_expression");
     Some(in_parentheses.unwrap_or(awaited))
+}
+
+/// The fulfillment callback of `import("m").then(cb)` when `cb` is an inline
+/// function whose first parameter receives the module.
+pub(crate) fn then_callback<'tree>(call: Node<'tree>, src: &str) -> Option<Node<'tree>> {
+    if !is_dynamic_import(call) {
+        return None;
+    }
+    let member = call.parent().filter(|p| {
+        p.kind() == "member_expression"
+            && p.child_by_field_name("object") == Some(call)
+            && p.child_by_field_name("property")
+                .is_some_and(|prop| text(prop, src) == "then")
+    })?;
+    let then_call = member.parent().filter(|p| {
+        p.kind() == "call_expression" && p.child_by_field_name("function") == Some(member)
+    })?;
+    let args = then_call.child_by_field_name("arguments")?;
+    let mut cursor = args.walk();
+    let first = args
+        .named_children(&mut cursor)
+        .find(|arg| arg.kind() != "comment")?;
+    matches!(first.kind(), "arrow_function" | "function_expression").then_some(first)
+}
+
+/// The first parameter pattern of a function node: `m` in `m => …`,
+/// `{ load }` in `({ load }) => …` or `function({ load }) { … }`.
+pub(crate) fn first_parameter(callback: Node) -> Option<Node> {
+    if let Some(param) = callback.child_by_field_name("parameter") {
+        return Some(param);
+    }
+    let params = callback.child_by_field_name("parameters")?;
+    let mut cursor = params.walk();
+    let first = params
+        .named_children(&mut cursor)
+        .find(|child| child.kind() != "comment")?;
+    match first.kind() {
+        "required_parameter" | "optional_parameter" => first.child_by_field_name("pattern"),
+        "assignment_pattern" => first.child_by_field_name("left"),
+        _ => Some(first),
+    }
+}
+
+/// The member access `(await import("m")).x` or `require("m").x` when it is
+/// used directly rather than bound to a variable declarator.
+pub(crate) fn direct_member(call: Node) -> Option<Node> {
+    let module = module_value(call)?;
+    let read = module.parent().filter(|p| {
+        p.kind() == "member_expression" && p.child_by_field_name("object") == Some(module)
+    })?;
+    let is_declared = read.parent().is_some_and(|d| {
+        d.kind() == "variable_declarator" && d.child_by_field_name("value") == Some(read)
+    });
+    (!is_declared).then_some(read)
 }
 
 /// Whether a block or the module around `node` declares a function named
@@ -404,25 +465,34 @@ fn re_exported(statement: Node, src: &str) -> Vec<Binding> {
 }
 
 /// The names that the module a call loads, the value of `module`, is declared
-/// under.
+/// under or read directly through.
 /// `const m = require("m")` binds the module;
-/// `const { a, b: c } = require("m")` and `const a = require("m").a` bind
-/// members of it. A value put anywhere else binds no name.
+/// `const { a, b: c } = require("m")`, `const a = require("m").a`, and
+/// `(await import("m")).a()` bind members of it.
 fn required_bindings(module: Node, src: &str) -> Vec<Binding> {
     let read = module.parent().filter(|p| {
         p.kind() == "member_expression" && p.child_by_field_name("object") == Some(module)
     });
     let value = read.unwrap_or(module);
-    let Some(pattern) = value
+    let member = read.and_then(|r| r.child_by_field_name("property"));
+    let declarator = value
         .parent()
         .filter(|d| {
             d.kind() == "variable_declarator" && d.child_by_field_name("value") == Some(value)
         })
-        .and_then(|declarator| declarator.child_by_field_name("name"))
-    else {
-        return Vec::new();
-    };
-    let member = read.and_then(|r| r.child_by_field_name("property"));
+        .and_then(|declarator| declarator.child_by_field_name("name"));
+    if let Some(pattern) = declarator {
+        return pattern_bindings(pattern, member, src);
+    }
+    member
+        .filter(|prop| prop.kind() == "property_identifier")
+        .map(|prop| vec![Binding::member(text(prop, src), text(prop, src))])
+        .unwrap_or_default()
+}
+
+/// The names a declaration or callback parameter `pattern` binds from a module
+/// (or from `member` read off it).
+fn pattern_bindings(pattern: Node, member: Option<Node>, src: &str) -> Vec<Binding> {
     match (pattern.kind(), member) {
         ("identifier", None) => vec![Binding::source(text(pattern, src))],
         ("identifier", Some(member)) => {
@@ -436,12 +506,22 @@ fn required_bindings(module: Node, src: &str) -> Vec<Binding> {
                     "shorthand_property_identifier_pattern" => {
                         Some(Binding::member(text(property, src), text(property, src)))
                     }
+                    "object_assignment_pattern" => {
+                        let left = property
+                            .child_by_field_name("left")
+                            .filter(|n| n.kind() == "shorthand_property_identifier_pattern")?;
+                        Some(Binding::member(text(left, src), text(left, src)))
+                    }
                     "pair_pattern" => {
                         let key = property.child_by_field_name("key")?;
-                        let local = property
-                            .child_by_field_name("value")
-                            .filter(|v| v.kind() == "identifier")?;
-                        Some(Binding::member(text(local, src), text(key, src)))
+                        let value = property.child_by_field_name("value")?;
+                        let local = if value.kind() == "assignment_pattern" {
+                            value.child_by_field_name("left")?
+                        } else {
+                            value
+                        };
+                        (local.kind() == "identifier")
+                            .then(|| Binding::member(text(local, src), text(key, src)))
                     }
                     _ => None,
                 })
@@ -1022,23 +1102,38 @@ mod tests {
         );
     }
 
-    /// What an `import()` gives is a promise, and the module once it is awaited.
+    /// What an `import()` gives is a promise, and the module once it is awaited
+    /// or passed to `.then()`.
     #[test]
     fn an_awaited_import_binds_the_names_it_is_declared_under() {
         let js = "const fs = await import(\"fs\");\n\
                   const { join, resolve: r } = await import(\"path\");\n\
                   const g = (await import(\"./g\")).g;\n\
+                  (await import(\"./direct\")).load();\n\
+                  import(\"./then-destruct\").then(({ load, run: r }) => load(r));\n\
+                  import(\"./then-ns\").then((m) => m.load());\n\
+                  import(\"./then-bare\").then(m => m.load());\n\
+                  import(\"./then-fn\").then(function ({ load }) { load(); });\n\
+                  const { load } = await wrap(import(\"./wrapped\"));\n\
                   const later = import(\"./later\");\n";
-        assert_binds(
-            js,
-            Lang::JavaScript,
-            &[
-                ("fs", vec![whole("fs")]),
-                ("path", vec![member("join", "join"), member("r", "resolve")]),
-                ("./g", vec![member("g", "g")]),
-                ("./later", vec![]),
-            ],
-        );
+        let expected = [
+            ("fs", vec![whole("fs")]),
+            ("path", vec![member("join", "join"), member("r", "resolve")]),
+            ("./g", vec![member("g", "g")]),
+            ("./direct", vec![member("load", "load")]),
+            (
+                "./then-destruct",
+                vec![member("load", "load"), member("r", "run")],
+            ),
+            ("./then-ns", vec![whole("m")]),
+            ("./then-bare", vec![whole("m")]),
+            ("./then-fn", vec![member("load", "load")]),
+            ("./wrapped", vec![]),
+            ("./later", vec![]),
+        ];
+        for lang in [Lang::JavaScript, Lang::TypeScript, Lang::Tsx] {
+            assert_binds(js, lang, &expected);
+        }
     }
 
     #[test]
