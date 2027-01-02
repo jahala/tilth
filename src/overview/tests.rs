@@ -744,3 +744,14 @@ fn an_empty_folder_has_the_header_alone() {
         )
     );
 }
+
+/// Code that lies below the sampled levels, as in a Java tree, was counted
+/// as `0 directories` (#759).
+#[test]
+fn the_header_counts_no_directories_when_the_sample_reaches_none() {
+    let tmp = tree_of_files(&["src/main/java/com/x/a.py", "src/main/java/com/x/b.py"]);
+    assert_eq!(
+        fingerprint(tmp.path(), WalkConfig::default(), far_off()).text,
+        python_header(tmp.path(), "2 source files")
+    );
+}

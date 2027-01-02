@@ -72,6 +72,9 @@ struct Tree {
     levels: Vec<Level>,
     /// Every file extension the walk saw, sorted.
     extensions: Vec<String>,
+    /// The depth asked for and how many files match below it, set only
+    /// where none matched within it.
+    deeper: Option<(usize, usize)>,
 }
 
 /// The folders and the files at one depth, each in tree order.
@@ -130,7 +133,23 @@ pub(crate) fn list(request: Request<'_>) -> Result<String, Error> {
             fallback,
         } => {
             let tree = tree(request.walk, depth, Some(&patterns), |_| Defines::default())?;
-            Ok(fit::tree(&Tree { fallback, ..tree }, budget))
+            // An empty answer that stopped at a depth must not read as an
+            // empty scope, so look below it.
+            let deeper = match depth {
+                Some(depth) if tree.root.files == 0 => {
+                    let below = found(request.walk, None, Some(&patterns))?.0.len();
+                    (below > 0).then_some((depth, below))
+                }
+                _ => None,
+            };
+            Ok(fit::tree(
+                &Tree {
+                    fallback,
+                    deeper,
+                    ..tree
+                },
+                budget,
+            ))
         }
         Ask::Map { budget } => Ok(fit::tree(
             &tree(request.walk, Some(MAP_DEPTH), None, names::read)?,
@@ -198,6 +217,7 @@ impl Tree {
         }
         Self {
             fallback: None,
+            deeper: None,
             root,
             levels,
             extensions,
@@ -511,6 +531,35 @@ pub(super) mod tests {
                 "{out}"
             );
         }
+    }
+
+    /// A depth that stopped short of every match answered `no matches`, as if
+    /// the scope held none (#759).
+    #[test]
+    fn a_tree_says_when_the_matches_lie_below_the_depth_asked() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(tmp.path().join("a/b")).unwrap();
+        std::fs::write(tmp.path().join("top.md"), "x\n").unwrap();
+        std::fs::write(tmp.path().join("a/b/c.rs"), "fn f() {}\n").unwrap();
+        let answer = |pattern| {
+            list(Request {
+                ask: Ask::Tree {
+                    patterns: vec![matcher(pattern)],
+                    depth: Some(1),
+                    budget: 1000,
+                    fallback: None,
+                },
+                walk: Walk::new(tmp.path(), WalkConfig::default()),
+            })
+            .unwrap()
+        };
+        let out = answer("**/*.rs");
+        assert!(
+            out.ends_with("no matches within depth 1; 1 matching file lies deeper\n"),
+            "{out}"
+        );
+        let out = answer("**/*.nomatch");
+        assert!(out.contains("no matches; found extensions: md"), "{out}");
     }
 
     /// Both answers are read whole before printing: with the files gone,
