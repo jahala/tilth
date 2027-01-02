@@ -663,12 +663,47 @@ fn declared_by(statement: Node) -> Vec<Node> {
 
 /// The names a module's exports are written with, `Card` in
 /// `export default memo(Card)`, and those of what it sets on an object other
-/// than `this`, which can be global: `window.open = till`. What a function
-/// does and takes, what a class holds, and the function a call is of are given
-/// to no one.
+/// than `this`, which can be global: `window.open = till`. A variable among
+/// them gives what its value is written with too, `Till` in
+/// `const till = new Till()`. What a function does and takes, what a class
+/// holds, and the function a call is of are given to no one.
 fn given<'s>(root: Node, src: &'s str) -> HashSet<&'s str> {
     let mut names = HashSet::new();
+    let mut variables = variables(root);
     let mut nodes = vec![(root, false)];
+    loop {
+        add_given(nodes, src, &mut names);
+        let is_given = |(name, _): &(Node, Node)| {
+            let mut parts = bound_parts(*name).into_iter();
+            parts.any(|part| names.contains(text(part, src)))
+        };
+        let (given, others): (Vec<_>, Vec<_>) = variables.into_iter().partition(is_given);
+        if given.is_empty() {
+            return names;
+        }
+        variables = others;
+        nodes = given.into_iter().map(|(_, value)| (value, true)).collect();
+    }
+}
+
+/// The name, or the pattern, and the value of each variable that a statement
+/// of its own sets at the top level.
+fn variables(root: Node) -> Vec<(Node, Node)> {
+    let mut cursor = root.walk();
+    let statements = root.named_children(&mut cursor);
+    let declarations =
+        statements.filter(|s| matches!(s.kind(), "lexical_declaration" | "variable_declaration"));
+    let names = declarations.flat_map(super::declared);
+    let with_value = names.filter_map(|name| {
+        let value = name.parent()?.child_by_field_name("value")?;
+        Some((name, value))
+    });
+    with_value.collect()
+}
+
+/// Adds to `names` those that `nodes`, each with whether it is given, and all
+/// they hold give other files.
+fn add_given<'s>(mut nodes: Vec<(Node, bool)>, src: &'s str, names: &mut HashSet<&'s str>) {
     while let Some((node, is_given)) = nodes.pop() {
         let is_given = is_given || gives(node, src);
         let is_name = matches!(
@@ -690,7 +725,6 @@ fn given<'s>(root: Node, src: &'s str) -> HashSet<&'s str> {
             is_inside = cursor.goto_next_sibling();
         }
     }
-    names
 }
 
 /// Whether `node` gives other files what it is written with.
