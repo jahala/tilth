@@ -62,6 +62,7 @@ pub(crate) const IMPORTS: ImportRules = ImportRules {
         exported: |_, _| Vec::new(),
     }),
     private_names: Some(crate_private_names),
+    unexported: None,
     prototypes: None,
 };
 

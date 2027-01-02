@@ -153,6 +153,7 @@ const IMPORTS: ImportRules = ImportRules {
     program_wide: None,
     reexports: None,
     private_names: None,
+    unexported: None,
     prototypes: None,
 };
 

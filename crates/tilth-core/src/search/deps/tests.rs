@@ -2991,6 +2991,102 @@ fn a_method_of_a_returned_private_class_stays_by_name() {
     }
 }
 
+/// No file can call a name that an ES module keeps to itself, so a call of it
+/// in a file that does not import the module is of another thing:
+/// `"x".startsWith()` was one of the module's own `startsWith` (#753). A script
+/// shares all its names. A module shares those its exports are written with:
+/// an import by a path tilth does not resolve (`@/card`) leaves only them.
+#[test]
+fn a_name_an_es_module_keeps_has_no_caller_without_an_import() {
+    for (module, is_shared) in [
+        ("export const k = 1;\nfunction zed() {}\n", false),
+        ("import fs from \"fs\";\nconst { a: zed } = fs;\n", false),
+        ("export const k = 1;\nclass Till { zed() {} }\n", false),
+        ("function zed() {}\nexport const k = zed();\n", false),
+        (
+            "class Till { zed() {} }\nexport function run(till: Till) { use(Till); }\n",
+            false,
+        ),
+        (
+            "function zed() {}\nexport class Till { constructor() { this.zed = zed; } }\n",
+            false,
+        ),
+        ("const fs = require(\"fs\");\nfunction zed() {}\n", true),
+        ("export const { a: zed } = pair;\n", true),
+        ("function zed() {}\nexport { zed as open };\n", true),
+        ("const zed = () => 1;\nexport default memo(zed);\n", true),
+        ("function zed() {}\nexport const api = { zed };\n", true),
+        (
+            "class Till { zed() {} }\nexport default new Till();\n",
+            true,
+        ),
+        (
+            "class Till { zed() {} }\nconst till = new Till();\nexport default till;\n",
+            true,
+        ),
+        (
+            "class Till { zed() {} }\nconst a = new Till(), b = wrap(a);\nexport { b as till };\n",
+            true,
+        ),
+        (
+            "class Till { zed() {} }\nconst till = new Till();\nexport const k = 1;\n",
+            false,
+        ),
+        (
+            "class Till { zed() {} }\nconst make = () => new Till();\nexport default make;\n",
+            false,
+        ),
+        ("export class Till { zed() {} }\nfunction zed() {}\n", true),
+        (
+            "import \"fs\";\nfunction zed() {}\nwindow.zed = zed;\n",
+            true,
+        ),
+        (
+            "import \"fs\";\nfunction zed() {}\nObject.assign(window, { zed });\n",
+            true,
+        ),
+        (
+            "export {};\ndeclare global { function zed(): void }\n",
+            true,
+        ),
+    ] {
+        let user = "export const two = \"x\".zed(\"y\");\n";
+        let found = calls_of(&[("m.ts", module), ("n.ts", user)], "m.ts");
+        let by_name = [("n.ts", 1, "zed", Link::ByName)];
+        let expected = owned(if is_shared { &by_name } else { &[] });
+        assert_eq!(found, expected, "{module}");
+    }
+}
+
+/// A module can name nothing it exports. Its importers still call the methods
+/// of the class it keeps.
+#[test]
+fn a_call_on_the_value_a_module_exports_is_imported() {
+    let lib = "class Impl { run() {} }\nconst make = () => new Impl();\nexport default make();\n";
+    let user = "import impl from \"./lib\";\nimpl.run();\n";
+    assert_eq!(
+        calls_of(&[("lib.ts", lib), ("user.ts", user)], "lib.ts"),
+        owned(&[("user.ts", 2, "run", Link::Imports)])
+    );
+}
+
+/// The names a module keeps take no place among those searched for, and are
+/// none of those it exports.
+#[test]
+fn past_the_cap_only_what_a_module_exports_is_counted() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = canonical::path(tmp.path()).unwrap();
+    let mut target = String::from("export function run() {}\n");
+    for i in 0..MAX_EXPORTED_SYMBOLS {
+        let _ = writeln!(target, "function aRatherLongHelperName{i:02}() {{}}");
+    }
+    write(&root, "lib.ts", &target);
+    let bloom = BloomFilterCache::new();
+    let result = analyze_deps(&root.join("lib.ts"), &root, &bloom, WalkConfig::default()).unwrap();
+    assert_eq!(result.exported_count, 1);
+    assert!(result.unsearched.is_empty(), "{:?}", result.unsearched);
+}
+
 /// A Python name with a leading underscore, called through its module
 /// (`lib._helper()`), is the import's as any other name is.
 #[test]
