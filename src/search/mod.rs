@@ -464,35 +464,45 @@ fn files_named_as(path: &Path, walk: Walk<'_>) -> Vec<PathBuf> {
 }
 
 /// The text search a query that found nothing may have meant, when it finds
-/// something over the same walk: a pattern as the literal text it is written
-/// with, a text or name with a sign of a pattern as that pattern, and a text
-/// that lists names as any of them.
+/// something over the same walk: a pattern between slashes as what stands
+/// between them, a pattern as the literal text it is written with, a text or
+/// name with a sign of a pattern as that pattern, a text or pattern that
+/// lists names as any of them, and a text as the same text in any case.
 fn other_search(found: &SearchResult, query: &Query<'_>) -> Option<OtherReading> {
     let text = found.query.as_str();
-    let (reading, other) = if let Find::Regex(_) = query.find {
-        // A pattern without syntax is the literal text it was searched for.
-        if regex_syntax::escape(text) == text {
-            return None;
-        }
-        (Reading::Literal, text.to_owned())
-    } else if shape::has_pattern_sign(text) {
-        (Reading::Pattern, text.to_owned())
-    } else if shape::lists_names(text) {
+    let list = || {
         let names: Vec<_> = Names::split(text).map(regex_syntax::escape).collect();
-        (Reading::List, names.join("|"))
-    } else {
-        return None;
+        shape::lists_names(text).then(|| (Reading::List, names.join("|")))
     };
-    // A text that is no valid pattern cannot be read as one.
-    let is_regex = !matches!(reading, Reading::Literal);
-    let matches = content::search(&other, query.walk, is_regex, None, false)
-        .ok()?
-        .total_found;
-    (matches > 0).then_some(OtherReading::Search {
-        reading,
-        query: other,
-        matches,
-        door: query.door,
+    let readings = if let Find::Regex(_) = query.find {
+        let (inner, is_slashed) = parse_pattern(text);
+        let slashless = is_slashed.then(|| (Reading::Slashes, inner.to_owned()));
+        // A pattern without syntax is the literal text it was searched for.
+        let literal = (regex_syntax::escape(text) != text && !is_slashed)
+            .then(|| (Reading::Literal, text.to_owned()));
+        [slashless.or_else(list), literal]
+    } else {
+        let pattern = shape::has_pattern_sign(text).then(|| (Reading::Pattern, text.to_owned()));
+        let any_case = matches!(query.find, Find::Text(_)).then(|| {
+            (
+                Reading::AnyCase,
+                format!("(?i){}", regex_syntax::escape(text)),
+            )
+        });
+        [pattern.or_else(list), any_case]
+    };
+    readings.into_iter().flatten().find_map(|(reading, other)| {
+        // A text that is no valid pattern cannot be read as one.
+        let is_regex = !matches!(reading, Reading::Literal);
+        let matches = content::search(&other, query.walk, is_regex, None, false)
+            .ok()?
+            .total_found;
+        (matches > 0).then_some(OtherReading::Search {
+            reading,
+            query: other,
+            matches,
+            door: query.door,
+        })
     })
 }
 

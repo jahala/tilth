@@ -127,6 +127,12 @@ fn other_reading(out: &mut String, other: &OtherReading, scope: &Path) {
         Reading::Pattern => ("literal text", "regex", "a pattern"),
         Reading::List => ("one text, comma included", "regex", "a list"),
         Reading::Literal => ("a pattern", "content", "literal text"),
+        Reading::Slashes => (
+            "a pattern, slashes included",
+            "regex",
+            "the pattern between them",
+        ),
+        Reading::AnyCase => ("case-sensitive text", "regex", "text in any case"),
     };
     let mut ask = match door {
         Door::Cli => format!("`--kind {kind}`"),

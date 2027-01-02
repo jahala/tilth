@@ -1777,3 +1777,37 @@ fn a_line_cut_at_the_read_bound_counts_at_least_what_it_read() {
     let out = search(dir.path());
     assert!(out.contains("… [500000 chars, 2 more matches]"), "{out}");
 }
+
+/// A pattern in slashes, a list of names sent as a pattern, and text in
+/// another case each found nothing and did not say why (#758).
+#[test]
+fn an_empty_search_names_the_reading_that_finds_something() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("a.rs"),
+        "fn alpha_one() {}\nfn beta_two() {}\nconst M: &str = \"Alert Fired\";\n",
+    )
+    .unwrap();
+    for (query, kind, note) in [
+        (
+            "/alpha_.*/",
+            Kind::Regex,
+            "`kind: \"regex\"` with query `alpha_.*` reads it as the pattern between them: 1 match.",
+        ),
+        (
+            "alpha_one,beta_two",
+            Kind::Regex,
+            "`kind: \"regex\"` with query `alpha_one|beta_two` reads it as a list: 2 matches.",
+        ),
+        (
+            "alert fired",
+            Kind::Content,
+            "`kind: \"regex\"` with query `(?i)alert fired` reads it as text in any case: 1 match.",
+        ),
+    ] {
+        let walk = Walk::new(dir.path(), WalkConfig::default());
+        let find = kind.find(query).unwrap();
+        let out = answer_to(find, walk, 0, u64::MAX);
+        assert!(out.contains(note), "{out}");
+    }
+}

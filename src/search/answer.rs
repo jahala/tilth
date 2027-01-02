@@ -58,6 +58,10 @@ pub(super) enum Reading {
     List,
     /// Itself, as literal text and not as a pattern.
     Literal,
+    /// The pattern between its slashes, and not the slashes.
+    Slashes,
+    /// Itself, as text in any case.
+    AnyCase,
 }
 
 /// What a fit left out of an answer to keep it within `budget` tokens.
