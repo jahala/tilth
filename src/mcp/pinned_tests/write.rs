@@ -37,10 +37,17 @@ fn pins() -> Vec<(&'static str, Value)> {
     let exists = overwrite("notes.txt", "uno\n", false);
     // One echo over the budget alone, so it is shortened and the small one
     // is not.
-    let big = "a line of the large file, echoed whole unless the budget is spent\n".repeat(1500);
+    let big = "a line of the large file, echoed unless the budget is spent\n".repeat(6000);
+    let alike = "| GET | `/api/v1/invoices` | viewer | 120 a minute |\n\
+                 | GET | `/api/v1/invoices/{id}` | viewer | 240 a minute |\n\
+                 | POST | `/api/v1/invoices` | editor | 30 a minute |\n";
     vec![
         ("hash", files(vec![edit(2, "    h * w")])),
         ("overwrite_created", files(vec![created.clone()])),
+        (
+            "overwrite_long_lines",
+            files(vec![overwrite("routes.md", alike, false)]),
+        ),
         (
             "overwrite_replaced",
             files(vec![overwrite("notes.txt", "uno\ndos\n", true)]),

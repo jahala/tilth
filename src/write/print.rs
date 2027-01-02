@@ -156,8 +156,10 @@ fn section(outcome: &Outcome) -> (String, Option<String>) {
         } => {
             let diff = echo.diff.as_ref().map(diff).unwrap_or_default();
             let with = |blocks: &[&str]| joined(&[&heading(path), &joined(blocks, "\n")], "\n");
+            let Sent { lines, cut } = sent(&echo.lines);
+            let did = wrote(said, true) + if cut { CUT } else { "" };
             (
-                with(&[&wrote(said, true), &hashlines(&echo.lines), &diff]),
+                with(&[&did, &lines, &diff]),
                 Some(with(&[&wrote(said, false)])),
             )
         }
@@ -165,7 +167,15 @@ fn section(outcome: &Outcome) -> (String, Option<String>) {
             path, asked, lines, ..
         } => {
             let brief = joined(&[&heading(path), &unchanged(asked)], "\n");
-            (joined(&[&brief, &hashlines(lines)], "\n"), Some(brief))
+            let Sent { lines, cut } = match asked {
+                Asked::Content => sent(lines),
+                Asked::Edits { .. } => Sent {
+                    lines: hashlines(lines),
+                    cut: false,
+                },
+            };
+            let said = brief.clone() + if cut { CUT } else { "" };
+            (joined(&[&said, &lines], "\n"), Some(brief))
         }
         Outcome::Failed { label, error } => (format!("## {label}\n{}", failure(error)), None),
     }
@@ -333,6 +343,72 @@ fn hashlines(runs: &[Lines]) -> String {
         .map(|run| anchored(run.text.iter().map(String::as_str), run.first))
         .collect();
     joined(&runs, "\n---\n")
+}
+
+/// Said of an echo that cuts lines, as an agent reads a bare `…` as an
+/// answer that was cut off, and reads the file to get the rest.
+const CUT: &str = "; long lines are shown cut, the file and the anchors are whole";
+
+/// The characters an echoed line shows at least, and those it shows from
+/// where it differs from every other line.
+const SHOWN: usize = 24;
+const TELLING: usize = 12;
+
+/// The lines a call sent, under their anchors.
+struct Sent {
+    lines: String,
+    /// Whether a line is cut.
+    cut: bool,
+}
+
+/// What a call sent, back for its anchors. The caller holds the text, so a
+/// line shows what tells it from the others and no more.
+fn sent(runs: &[Lines]) -> Sent {
+    let mut sorted: Vec<&str> = runs
+        .iter()
+        .flat_map(|run| run.text.iter().map(String::as_str))
+        .collect();
+    sorted.sort_unstable();
+    sorted.dedup();
+    let mut cut = false;
+    let mut out = String::new();
+    for (i, run) in runs.iter().enumerate() {
+        if i > 0 {
+            out.push_str("---\n");
+        }
+        for (line, text) in (run.first..).zip(&run.text) {
+            let start = telling(text, &sorted);
+            cut |= start.len() < text.len();
+            let more = if start.len() < text.len() { "…" } else { "" };
+            let _ = writeln!(out, "{}|{start}{more}", Anchor::of(line, text));
+        }
+    }
+    Sent { lines: out, cut }
+}
+
+/// The start of `line` that no other line of `sorted` has, or all of it when
+/// a cut would save nothing.
+fn telling<'a>(line: &'a str, sorted: &[&str]) -> &'a str {
+    let at = sorted.partition_point(|other| *other < line);
+    // Of sorted texts, the one that shares the longest start is a neighbour.
+    let beside = [at.checked_sub(1), at.checked_add(1)];
+    let shared = beside
+        .into_iter()
+        .filter_map(|i| sorted.get(i?))
+        .map(|other| {
+            line.chars()
+                .zip(other.chars())
+                .take_while(|(a, b)| a == b)
+                .count()
+        })
+        .max()
+        .unwrap_or(0);
+    let width = SHOWN.max(shared + TELLING);
+    let mut rest = line.char_indices().skip(width);
+    match (rest.next(), rest.next()) {
+        (Some((end, _)), Some(_)) => &line[..end],
+        _ => line,
+    }
 }
 
 fn diff(diff: &Diff) -> String {
@@ -596,6 +672,70 @@ mod tests {
         ]
         .map(at);
         assert!(places.is_sorted(), "{places:?}: {out}");
+    }
+
+    fn texts(sent: &Sent) -> Vec<&str> {
+        let lines = sent.lines.lines();
+        lines.map(|l| l.split_once('|').unwrap().1).collect()
+    }
+
+    #[test]
+    fn a_line_that_was_sent_is_cut_where_it_can_be_told_from_the_others() {
+        let source = "export const words = {\n  \"settings.mail.digest.title\": \"Weekly digest\",\n  \
+                      \"settings.mail.digest.hint\": \"A summary every Monday\",\n  \
+                      \"settings.mail.replies.title\": \"Replies\",\n  \
+                      // Words that no other line starts with, and more of them.\n};";
+        let sent = sent(&lines(source));
+        assert!(sent.cut);
+        assert_eq!(
+            texts(&sent),
+            [
+                "export const words = {",
+                "  \"settings.mail.digest.title\": \"Wee…",
+                "  \"settings.mail.digest.hint\": \"A su…",
+                "  \"settings.mail.replies.titl…",
+                "  // Words that no other…",
+                "};",
+            ]
+        );
+    }
+
+    /// An anchor is of the whole line, or an edit by it would be refused.
+    #[test]
+    fn a_cut_line_keeps_the_anchor_of_the_whole() {
+        let source = "é".repeat(200);
+        let sent = sent(&lines(&source));
+        let anchor = Anchor::of(1, &source);
+        assert_eq!(sent.lines, format!("{anchor}|{}…\n", "é".repeat(24)));
+    }
+
+    #[test]
+    fn lines_that_are_equal_or_short_are_told_apart_by_number_alone() {
+        let long = "x".repeat(60);
+        for (source, shown, cut) in [
+            (
+                format!("{long}\n{long}"),
+                vec!["x".repeat(24) + "…"; 2],
+                true,
+            ),
+            // The start of another line: nothing of it can go.
+            (
+                format!("{long}\n{long}y"),
+                vec![long.clone(), long + "y"],
+                false,
+            ),
+            // `…` in place of the one character it would hide.
+            ("x".repeat(25), vec!["x".repeat(25)], false),
+            (
+                String::new() + "a\n\nb",
+                vec!["a".into(), String::new(), "b".into()],
+                false,
+            ),
+        ] {
+            let sent = sent(&lines(&source));
+            assert_eq!(texts(&sent), shown, "{source}");
+            assert_eq!(sent.cut, cut, "{source}");
+        }
     }
 
     #[test]

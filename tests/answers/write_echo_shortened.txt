@@ -1,5 +1,5 @@
 ## TREE/big.txt
-created: 99000 bytes, 1500 lines
+created: 360000 bytes, 6000 lines
 
 ---
 
