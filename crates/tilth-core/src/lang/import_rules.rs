@@ -4,6 +4,7 @@
 
 use std::collections::HashSet;
 use std::ffi::OsStr;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 use tree_sitter::Node;
@@ -354,17 +355,35 @@ pub struct ModDecl {
     pub line: u32,
 }
 
+/// Where an import's bindings hold when that differs from the enclosing
+/// function or file: a `.then(...)` callback, or an inline member read on
+/// `(await import("m")).load()`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct BindingScope {
+    /// The byte range where this import's bindings hold.
+    pub(crate) range: Range<usize>,
+    /// The byte range of the parameter or pattern that binds the names, so
+    /// `Names::is_own` does not count it as a local variable shadowing the
+    /// import.
+    pub(crate) declares: Option<Range<usize>>,
+    /// The import reads a member directly off the loaded module expression
+    /// rather than binding a name in scope.
+    pub(crate) inline: bool,
+}
+
 /// One module a file names, with what resolving it to a file needs.
 pub(crate) enum Reference {
     /// An import, with the Rust inline modules its statement sits in,
     /// outermost first (empty at a file's top level and in other
     /// languages), the Rust `mod` declarations beside it of the module its
-    /// path starts at (one for each `#[cfg]`), and what the statement passes on.
+    /// path starts at (one for each `#[cfg]`), what the statement passes on,
+    /// and an optional narrower scope where its bindings hold.
     Import {
         import: Import,
         within: Vec<String>,
         modules: Vec<ModDecl>,
         passes: Passes,
+        binding_scope: Option<BindingScope>,
     },
     /// A Rust `mod` declaration.
     Mod(ModDecl),
@@ -378,6 +397,7 @@ impl From<Import> for Reference {
             within: Vec::new(),
             modules: Vec::new(),
             passes: Passes::Nothing,
+            binding_scope: None,
         }
     }
 }
@@ -426,6 +446,13 @@ impl Reference {
         match self {
             Self::Import { passes, .. } => passes,
             Self::Mod(_) => Passes::Nothing,
+        }
+    }
+
+    pub(crate) fn binding_scope(&self) -> Option<&BindingScope> {
+        match self {
+            Self::Import { binding_scope, .. } => binding_scope.as_ref(),
+            Self::Mod(_) => None,
         }
     }
 }

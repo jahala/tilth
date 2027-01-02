@@ -2161,6 +2161,130 @@ fn a_file_loaded_by_a_dynamic_import_has_a_dependent() {
     );
 }
 
+/// Calls directly on `await import()` and inside `.then(...)` callbacks are
+/// tied to the imported file and listed under what the file uses, while calls
+/// through a wrapper or outside those scopes stay by name (#755).
+#[test]
+fn dynamic_import_member_calls_and_then_callbacks_are_tied() {
+    let l = ("l.ts", "export async function load() {}\n");
+    let d = (
+        "d.ts",
+        "async function a() {\n\
+           (await import(\"./l\")).load()\n\
+           import(\"./l\").then(({ load }) => load())\n\
+           const { load } = await wrap(import(\"./l\"))\n\
+           load()\n\
+         }\n",
+    );
+    let files = [l, d];
+    assert_eq!(
+        calls_of(&files, "l.ts"),
+        owned(&[
+            ("d.ts", 2, "load", Link::Imports),
+            ("d.ts", 3, "load", Link::Imports),
+            ("d.ts", 5, "load", Link::ByName),
+        ])
+    );
+    let tmp = tempfile::tempdir().unwrap();
+    for (rel, content) in files {
+        write(tmp.path(), rel, content);
+    }
+    assert_eq!(
+        units_used_by(tmp.path(), "d.ts"),
+        [("l.ts".to_string(), vec!["load".to_string()])]
+    );
+}
+
+/// Other dynamic import forms and scopes: `.then(m => m.load())`, function
+/// expressions, aliased destructuring, chained static calls on `(await import())`,
+/// `require().load()`, barrel re-exports, inner shadowing, and calls outside
+/// the callback or through `.catch` / `wrap`.
+#[test]
+fn dynamic_import_bindings_respect_their_scopes_and_forms() {
+    let files = [
+        (
+            "l.ts",
+            "export async function load() {}\nexport class Till { static open() {} }\n",
+        ),
+        ("mid.ts", "export { load } from \"./l\";\n"),
+        (
+            "then_forms.ts",
+            "async function f() {\n\
+               import(\"./l\").then(m => m.load())\n\
+               import(\"./l\").then(function ({ load }) { load(); })\n\
+               await import(\"./l\").then(({ load: fn }) => fn())\n\
+               import(\"./l\").then(({ load }) => {\n\
+                 function inner(load: () => void) { load(); }\n\
+                 load();\n\
+               })\n\
+               load()\n\
+             }\n\
+             function other(m: any) { m.load(); }\n",
+        ),
+        (
+            "inline_forms.ts",
+            "async function g() {\n\
+               (await import(\"./l\")).Till.open()\n\
+               new (await import(\"./l\")).Till()\n\
+               require(\"./l\").load()\n\
+               load()\n\
+             }\n",
+        ),
+        (
+            "barrel.ts",
+            "async function h() {\n\
+               (await import(\"./mid\")).load()\n\
+               import(\"./mid\").then(({ load }) => load())\n\
+             }\n",
+        ),
+        (
+            "unlinked.ts",
+            "async function u() {\n\
+               wrap(import(\"./l\")).then(({ load }) => load())\n\
+               import(\"./l\").catch(() => load())\n\
+             }\n",
+        ),
+    ];
+    assert_eq!(
+        calls_of(&files, "l.ts"),
+        owned(&[
+            ("barrel.ts", 2, "load", Link::Imports),
+            ("barrel.ts", 3, "load", Link::Imports),
+            ("inline_forms.ts", 2, "open", Link::Imports),
+            ("inline_forms.ts", 3, "Till", Link::Imports),
+            ("inline_forms.ts", 4, "load", Link::Imports),
+            ("inline_forms.ts", 5, "load", Link::ByName),
+            ("then_forms.ts", 2, "load", Link::Imports),
+            ("then_forms.ts", 3, "load", Link::Imports),
+            ("then_forms.ts", 6, "load", Link::ByName),
+            ("then_forms.ts", 7, "load", Link::Imports),
+            ("then_forms.ts", 9, "load", Link::ByName),
+            ("then_forms.ts", 11, "load", Link::ByName),
+            ("unlinked.ts", 2, "load", Link::ByName),
+            ("unlinked.ts", 3, "load", Link::ByName),
+        ])
+    );
+    let tmp = tempfile::tempdir().unwrap();
+    for (rel, content) in files {
+        write(tmp.path(), rel, content);
+    }
+    assert_eq!(
+        units_used_by(tmp.path(), "then_forms.ts"),
+        [("l.ts".to_string(), vec!["load".to_string()])]
+    );
+    assert_eq!(
+        units_used_by(tmp.path(), "inline_forms.ts"),
+        [(
+            "l.ts".to_string(),
+            vec!["Till".to_string(), "load".to_string()]
+        )]
+    );
+    assert_eq!(
+        units_used_by(tmp.path(), "unlinked.ts"),
+        [("l.ts".to_string(), vec![])]
+    );
+}
+
 #[test]
 fn a_file_of_any_kind_has_the_files_that_import_it() {
     for (target, content, importer, import) in [
