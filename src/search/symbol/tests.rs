@@ -2460,6 +2460,40 @@ fn a_file_that_is_not_utf8_keeps_its_definitions_and_usages() {
     );
 }
 
+/// A function declared inside a top-level JavaScript IIFE wrapper is a
+/// definition, not buried below the nesting cap (#757).
+#[test]
+fn a_function_inside_a_js_wrapper_is_a_definition() {
+    let d = tempfile::tempdir().unwrap();
+    std::fs::write(
+        d.path().join("a.js"),
+        "(function () {\n  function wireEvents() { return 1; }\n  wireEvents();\n})();\n",
+    )
+    .unwrap();
+    assert_eq!(
+        symbol_hits(d.path(), "wireEvents"),
+        [
+            ("a.js".to_string(), 2, true),
+            ("a.js".to_string(), 3, false)
+        ]
+    );
+}
+
+/// A qualified query for a C++ operator finds its definition (#757).
+#[test]
+fn a_qualified_cpp_operator_is_a_definition() {
+    let d = tempfile::tempdir().unwrap();
+    std::fs::write(
+        d.path().join("money.cpp"),
+        "struct Money {};\nbool Money::operator==(const Money& o) const { return true; }\n",
+    )
+    .unwrap();
+    assert_eq!(
+        symbol_hits(d.path(), "Money::operator=="),
+        [("money.cpp".to_string(), 2, true)]
+    );
+}
+
 /// A file is binary when a NUL byte falls in its first 512 bytes, the
 /// rule a read uses, and a binary file has no definitions and no usages.
 #[test]
