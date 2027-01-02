@@ -312,6 +312,51 @@ fn a_relative_context_resolves_against_the_root() {
     assert_eq!(with, other, "the context's directory must rank first");
 }
 
+/// An explicit test context still goes ahead of production callers.
+#[test]
+fn a_test_context_still_ranks_ahead_of_production_callers() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::create_dir(root.join("tests")).unwrap();
+    std::fs::write(
+        root.join("lib.ts"),
+        "function till() {}\nfunction product() { till(); }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("tests/context.spec.ts"),
+        "function check() { till(); }\n",
+    )
+    .unwrap();
+
+    let out = tool_search(
+        &serde_json::json!({
+            "query": "till",
+            "kind": "callers",
+            "root": root,
+            "context": "tests/context.spec.ts",
+            "expand": 0,
+        }),
+        &OutlineCache::new(),
+        &Arc::new(BloomFilterCache::new()),
+        WalkConfig::default(),
+        None,
+    )
+    .unwrap();
+    let rows: Vec<_> = out
+        .lines()
+        .filter(|line| line.contains(" [caller: "))
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            "## tests/context.spec.ts:1 [caller: check]",
+            "## lib.ts:2 [caller: product]"
+        ],
+        "{out}"
+    );
+}
+
 /// `context` boosts what is beside it whichever way the caller reached the
 /// project, by its own path or through a link, as `/tmp` is on macOS.
 #[cfg(unix)]
