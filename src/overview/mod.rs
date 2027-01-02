@@ -236,7 +236,9 @@ fn header(
         shown::path(root),
         noun(files, "file", "files")
     );
-    if let Some(dirs) = dirs {
+    // The directories come from a sample of the top of the tree. Where it
+    // found none but there are files, they may lie below it, so say nothing.
+    if let Some(dirs) = dirs.filter(|&dirs| dirs > 0 || files == 0) {
         let _ = write!(
             header,
             ", {dirs} {}",

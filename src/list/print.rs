@@ -168,6 +168,16 @@ fn inside(out: &mut String, folder: &Folder, levels: &[Level], kept: &[Count], i
 /// The line under the tree when nothing matched, naming the extensions
 /// that are there; empty when something matched.
 fn no_match(tree: &Tree) -> String {
+    if let Some((depth, files)) = tree.deeper {
+        let (noun, verb) = if files == 1 {
+            ("file", "lies")
+        } else {
+            ("files", "lie")
+        };
+        return format!(
+            "\nno matches within depth {depth}; {files} matching {noun} {verb} deeper\n"
+        );
+    }
     match (tree.root.files == 0, tree.extensions.is_empty()) {
         (false, _) => String::new(),
         (true, true) => "\nno matches\n".to_owned(),
