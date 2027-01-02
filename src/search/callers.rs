@@ -66,15 +66,13 @@ impl TargetSites {
 /// The call sites of each of `targets`, counted in full, with each target's
 /// first `keep` sites in `rank_callers` order kept.
 ///
-/// Each file offers its first `keep` sites per target by line, and they are
-/// merged into the running first `keep`. That loses nothing: `rank_callers`
-/// compares two sites of one file by line alone, so any site in the overall
-/// first `keep` is in its own file's first `keep`. The order is total across
-/// files, since it ends on path and line, so the result does not depend on
-/// the order files arrive in. Only `keep` sites per target and lead are held
-/// at once, which keeps memory flat on a large tree: each site holds its
-/// file's text. The sites of a lead that reaches no definition are counted
-/// alone. Also returns the code that holds a target and was not read.
+/// Each file trims sites in rank order, so a production call can outrank
+/// earlier test calls in the same file. A site in the overall first `keep`
+/// must also be in its own file's first `keep`. A file buffers at most
+/// twice that many sites per target and lead, and only `keep` are retained
+/// between merges. Path and line break ties across files, so arrival order
+/// does not affect the result. The sites of a lead that reaches no definition
+/// are counted alone. Also returns the code that holds a target and was not read.
 fn collect_sites(
     targets: &HashSet<String>,
     walk: Walk<'_>,
@@ -106,8 +104,10 @@ fn collect_sites(
             entry
                 .named_owners
                 .insert(m.named_owner().map(str::to_string));
-            if entry.kept.len() < keep {
-                entry.kept.push(m);
+            entry.kept.push(m);
+            if entry.kept.len() >= keep * 2 {
+                rank_callers(&mut entry.kept, walk.scope, context);
+                entry.kept.truncate(keep);
             }
         }
         let mut merged = merged
@@ -490,20 +490,23 @@ fn ambiguous(files: &[Hop2File]) -> HashMap<&str, usize> {
         .collect()
 }
 
-/// Orders `callers`: the context file's first, then those nearest to `scope`,
-/// then by path and line. Stable, so two calls on one line keep their order.
+/// The context file's callers come first in line order. Other production
+/// callers precede test callers, then scope depth, path and line break ties.
+/// Stable, so two calls on one line keep their order.
 fn rank_callers(callers: &mut [CallerMatch], scope: &Path, context: Option<&Path>) {
     callers.sort_by(|a, b| {
         if let Some(ctx) = context {
             match (a.path == ctx, b.path == ctx) {
+                (true, true) => return a.line.cmp(&b.line),
                 (true, false) => return std::cmp::Ordering::Less,
                 (false, true) => return std::cmp::Ordering::Greater,
-                _ => {}
+                (false, false) => {}
             }
         }
 
-        path_depth(&a.path, scope)
-            .cmp(&path_depth(&b.path, scope))
+        a.is_of_a_test(scope)
+            .cmp(&b.is_of_a_test(scope))
+            .then_with(|| path_depth(&a.path, scope).cmp(&path_depth(&b.path, scope)))
             .then_with(|| a.path.cmp(&b.path))
             .then_with(|| a.line.cmp(&b.line))
     });

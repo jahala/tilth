@@ -224,6 +224,70 @@ fn run_at_home<S: AsRef<OsStr>>(
     )
 }
 
+/// The nearest tests must not fill the displayed rows before a production caller.
+#[test]
+fn callers_rank_production_before_nearer_tests() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    for folder in ["src/core", "src/ui", "tests"] {
+        std::fs::create_dir_all(root.join(folder)).unwrap();
+    }
+    std::fs::write(root.join("src/core/lib.ts"), "export function till() {}\n").unwrap();
+    let mut tests = String::new();
+    for i in 0..12 {
+        writeln!(tests, "function test_{i}() {{ till(); }}").unwrap();
+    }
+    std::fs::write(root.join("tests/a.spec.ts"), tests).unwrap();
+    let args = ["till", "--kind", "callers"];
+
+    let (code, out, stderr) = run(&args, root);
+    assert_eq!(code, Some(0), "{stderr}");
+    assert!(out.contains("— 10 of 12 call sites"), "{out}");
+    let rows: Vec<_> = out
+        .lines()
+        .filter(|line| line.starts_with("## tests/"))
+        .collect();
+    let expected: Vec<_> = (0..10)
+        .map(|i| format!("## tests/a.spec.ts:{} [caller: test_{i}]", i + 1))
+        .collect();
+    assert_eq!(rows, expected, "{out}");
+
+    std::fs::write(
+        root.join("src/ui/zed.ts"),
+        "export function zed() { till(); }\n",
+    )
+    .unwrap();
+    let (code, out, stderr) = run(&args, root);
+    assert_eq!(code, Some(0), "{stderr}");
+    assert!(out.contains("— 10 of 13 call sites"), "{out}");
+    let first = out.lines().find(|line| line.contains(" [caller: "));
+    assert_eq!(first, Some("## src/ui/zed.ts:1 [caller: zed]"), "{out}");
+    assert_eq!(out.matches("\n## tests/a.spec.ts:").count(), 9, "{out}");
+    assert!(
+        out.contains("\n## Every location\nsrc/ui/zed.ts:1\ntests/a.spec.ts:1-12\n"),
+        "{out}"
+    );
+}
+
+/// A file can have more than ten test calls before its first production call.
+#[test]
+fn callers_keep_later_production_calls_in_the_same_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut source =
+        String::from("fn till() {}\n#[cfg(test)]\nmod tests {\n    use super::till;\n");
+    for i in 0..22 {
+        writeln!(source, "    #[test]\n    fn test_{i}() {{ till(); }}").unwrap();
+    }
+    source.push_str("}\nfn product() { till(); }\n");
+    std::fs::write(dir.path().join("lib.rs"), source).unwrap();
+
+    let (code, out, stderr) = run(&["till", "--kind", "callers"], dir.path());
+    assert_eq!(code, Some(0), "{stderr}");
+    assert!(out.contains("— 10 of 23 call sites"), "{out}");
+    let first = out.lines().find(|line| line.contains(" [caller: "));
+    assert_eq!(first, Some("## lib.rs:50 [caller: product]"), "{out}");
+}
+
 /// #515: `--scope <file>` searches that file on every search path, and the
 /// header names it. `src/lib.rs` defines and calls `shared_helper` too, so
 /// a search that widened past the file would show it.
