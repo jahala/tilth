@@ -29,6 +29,7 @@ const DEFINES: Definitions = Definitions::by_kind(&[
     Row::new("class_declaration", Thing::Interface).when(|node| has_child(node, "interface")),
     Row::new("class_declaration", Thing::Enum).when(is_enum),
     Row::new("class_declaration", Thing::Class),
+    Row::new("type_alias", Thing::Type).named_at(|node, _| node.child_by_field_name("type")),
     Row::new("object_declaration", Thing::Object),
     // A companion without a name is the class's own.
     Row::new("companion_object", Thing::Object).named(extract_definition_name),
