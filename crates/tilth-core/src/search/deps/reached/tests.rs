@@ -148,6 +148,20 @@ fn a_kotlin_import_leads_to_a_type_or_a_function() {
     assert_eq!(external, ["kotlin.math.max"]);
 }
 
+#[test]
+fn a_kotlin_import_leads_to_the_file_of_a_type_alias() {
+    let files = [
+        ("A.kt", "package a\n\ntypealias Cents = Int\n"),
+        (
+            "B.kt",
+            "package b\n\nimport a.Cents\nimport currency.Dollars\n\nfun fee(d: Dollars): Cents = d.cents\n",
+        ),
+    ];
+    let (local, external) = used("B.kt", &files);
+    assert_eq!(local, ["A.kt: Cents"]);
+    assert_eq!(external, ["currency.Dollars"]);
+}
+
 /// Scala's selectors, a renamed one, a hidden one, and clauses that chain.
 #[test]
 fn a_scala_import_leads_to_the_file_of_its_type() {

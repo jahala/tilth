@@ -35,6 +35,10 @@ annotation class Audited
 // class_declaration
 data class Line(val amount: Int)
 
+// type_alias
+typealias Cents = Int
+public typealias Rates<T> = Map<T, Cents>
+
 // object_declaration
 object Books {
 }
