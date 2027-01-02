@@ -83,8 +83,22 @@ pub(super) fn resolve_by_name(
     // enough; the count of the others comes from the exact total. Grok's own
     // caps come from `GrokCaps`.
     let result = crate::search::symbol::search(name, walk, None, false)?;
-    let mut definitions = result.matches.iter();
-    let Some((top, range)) = definitions.find_map(|m| Some((m, m.range()?))) else {
+    let first_def = result.matches.iter().find_map(|m| Some((m, m.range()?)));
+    let top_def = first_def.map(|(first, first_range)| {
+        if first.weight() > 50 {
+            return (first, first_range);
+        }
+        let first_in_test = tilth_core::is_test_file(&first.path, walk.scope);
+        result
+            .matches
+            .iter()
+            .filter_map(|m| Some((m, m.range()?)))
+            .find(|(m, _)| {
+                m.weight() > 50 && (first_in_test || !tilth_core::is_test_file(&m.path, walk.scope))
+            })
+            .unwrap_or((first, first_range))
+    });
+    let Some((top, range)) = top_def else {
         let suggestion = (!result.other_owners.is_empty())
             .then(|| crate::search::owner_candidates(name, &result.other_owners, walk.scope));
         return Err(if result.skipped.is_empty() {

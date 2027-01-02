@@ -230,11 +230,30 @@ pub(super) fn is_word_char(c: char) -> bool {
 
 /// A name a member can have: an identifier, optionally led by `#` (a JS
 /// private member) or `~` (a C++ destructor), and optionally ending in `?`,
-/// `!` or `=` (Ruby's `valid?`, `save!` and `name=`).
+/// `!` or `=` (Ruby's `valid?`, `save!` and `name=`), or a C++ operator name
+/// (`operator==`, `operator[]`, `operator bool`).
 fn is_member_name(s: &str) -> bool {
+    if is_cpp_operator(s) {
+        return true;
+    }
     let s = s.strip_prefix(['#', '~']).unwrap_or(s);
     let s = s.strip_suffix(['?', '!', '=']).unwrap_or(s);
     is_word(s)
+}
+
+/// Whether `s` is a C++ operator name such as `operator==`, `operator[]`,
+/// `operator->` or `operator bool`.
+fn is_cpp_operator(s: &str) -> bool {
+    let Some(rest) = s.strip_prefix("operator") else {
+        return false;
+    };
+    if rest.is_empty() || rest.contains("::") || rest.contains(NAME_SEPARATORS) {
+        return false;
+    }
+    if let Some(after_space) = rest.strip_prefix(' ') {
+        return !after_space.is_empty();
+    }
+    rest.chars().all(|c| c.is_ascii_punctuation())
 }
 
 /// Whether `word` names, in some language, the object or the type the code is

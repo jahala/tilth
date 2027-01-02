@@ -325,11 +325,72 @@ fn adds_nesting(
     // The parent of `parent` would say so too, but it is found from the root.
     let at_top = parent == root;
     let free = (at_top && !defines.nests_at_top(node, lines))
+        || is_file_wrapper(node, root)
         || defines.is_module(node, lines)
         || (defines.is_module(parent, lines) && is_body_of(node, parent))
         || is_or_body_of(node, Some(parent), PASS_THROUGH_KINDS)
         || defines.is_type(parent, lines);
     !free
+}
+
+/// Whether `node` is part of a top-level immediately invoked function
+/// expression (IIFE) wrapping a JavaScript/TypeScript file, such as
+/// `(function () { ... })();`, `(function () { ... }());`, `(() => { ... })();`
+/// or `!function () { ... }();`. Declarations inside its body stand at the
+/// file's top level rather than buried below the nesting cap.
+fn is_file_wrapper(node: tree_sitter::Node, root: tree_sitter::Node) -> bool {
+    if !matches!(
+        node.kind(),
+        "call_expression"
+            | "parenthesized_expression"
+            | "unary_expression"
+            | "function_expression"
+            | "arrow_function"
+            | "statement_block"
+    ) {
+        return false;
+    }
+    let mut cur = node;
+    let mut saw_iife_call = is_iife_call(cur);
+    while let Some(parent) = cur.parent() {
+        if parent == root {
+            return cur.kind() == "expression_statement" && saw_iife_call;
+        }
+        match parent.kind() {
+            "call_expression" => {
+                if !is_iife_call(parent) {
+                    return false;
+                }
+                saw_iife_call = true;
+            }
+            "parenthesized_expression"
+            | "unary_expression"
+            | "function_expression"
+            | "arrow_function"
+            | "expression_statement" => {}
+            _ => return false,
+        }
+        cur = parent;
+    }
+    false
+}
+
+/// Whether `node` is a `call_expression` whose callee (through parentheses) is
+/// a `function_expression` or `arrow_function`.
+fn is_iife_call(node: tree_sitter::Node) -> bool {
+    if node.kind() != "call_expression" {
+        return false;
+    }
+    let Some(mut callee) = node.child_by_field_name("function") else {
+        return false;
+    };
+    while callee.kind() == "parenthesized_expression" {
+        let Some(inner) = callee.named_child(0) else {
+            return false;
+        };
+        callee = inner;
+    }
+    matches!(callee.kind(), "function_expression" | "arrow_function")
 }
 
 /// The last segment of a name a definition carries: `User` for Ruby's

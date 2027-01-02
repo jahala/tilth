@@ -751,3 +751,41 @@ fn resolve_by_name_refusal_names_the_query_not_the_path() {
         other => panic!("expected InvalidQuery, got {other}"),
     }
 }
+
+/// When a C++ header holds a struct member prototype and a source file holds
+/// its body, `grok` opens the body even if the header's filename matches the
+/// symbol name (#757).
+#[test]
+fn grok_opens_cpp_body_over_header_prototype() {
+    let tmp = tempfile::tempdir().unwrap();
+    write_fixture(
+        tmp.path(),
+        "open_till.h",
+        "struct Till {\n  int open_till(int x);\n};\n",
+    );
+    let mut impl_src = String::from("#include \"../open_till.h\"\n");
+    for _ in 0..210 {
+        impl_src.push_str("// filler\n");
+    }
+    impl_src.push_str("int Till::open_till(int x) { return x + 1; }\n");
+    write_fixture(tmp.path(), "src/impl.cpp", &impl_src);
+
+    let target = grok_target(tmp.path(), "open_till").unwrap();
+    assert_eq!(target.path, tmp.path().join("src/impl.cpp"));
+    assert_eq!(target.lines.first(), 212);
+    assert_eq!(target.other_def_count, 1);
+}
+
+/// `grok` resolves a function defined inside a top-level JS IIFE wrapper (#757).
+#[test]
+fn grok_finds_function_in_js_wrapper() {
+    let tmp = tempfile::tempdir().unwrap();
+    write_fixture(
+        tmp.path(),
+        "a.js",
+        "(function () {\n  function wireEvents() { return 1; }\n  wireEvents();\n})();\n",
+    );
+    let target = grok_target(tmp.path(), "wireEvents").unwrap();
+    assert_eq!(target.path, tmp.path().join("a.js"));
+    assert_eq!(target.lines.first(), 2);
+}
