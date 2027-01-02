@@ -3020,6 +3020,22 @@ fn a_name_an_es_module_keeps_has_no_caller_without_an_import() {
             "class Till { zed() {} }\nexport default new Till();\n",
             true,
         ),
+        (
+            "class Till { zed() {} }\nconst till = new Till();\nexport default till;\n",
+            true,
+        ),
+        (
+            "class Till { zed() {} }\nconst a = new Till(), b = wrap(a);\nexport { b as till };\n",
+            true,
+        ),
+        (
+            "class Till { zed() {} }\nconst till = new Till();\nexport const k = 1;\n",
+            false,
+        ),
+        (
+            "class Till { zed() {} }\nconst make = () => new Till();\nexport default make;\n",
+            false,
+        ),
         ("export class Till { zed() {} }\nfunction zed() {}\n", true),
         (
             "import \"fs\";\nfunction zed() {}\nwindow.zed = zed;\n",
