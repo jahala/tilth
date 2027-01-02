@@ -855,7 +855,7 @@ dependencies = [
 
 [[package]]
 name = "tilth"
-version = "0.18.0"
+version = "0.18.1"
 dependencies = [
  "clap",
  "clap_complete",
@@ -888,7 +888,7 @@ dependencies = [
 
 [[package]]
 name = "tilth-core"
-version = "0.18.0"
+version = "0.18.1"
 dependencies = [
  "dashmap",
  "fastbloom",
