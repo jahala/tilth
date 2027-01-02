@@ -12,6 +12,8 @@ use toml_edit::{DocumentMut, Item, Table, TableLike, Value};
 pub(super) enum Format {
     /// JSON, a server as `{"command": "tilth", "args": ["--mcp"]}`.
     Json(&'static str),
+    /// JSON, as above with an explicit `"transport": "stdio"`.
+    StdioJson(&'static str),
     /// JSON, a server as `{"type": "local", "command": ["tilth", "--mcp"]}`.
     LocalJson(&'static str),
     /// TOML, a server as a table of `command` and `args`.
@@ -49,6 +51,15 @@ pub(super) fn with_tilth(
             let args = CstInputValue::Array(args.collect());
             in_json(text, key, [("command", command), ("args", args)])
         }
+        Format::StdioJson(key) => in_json(
+            text,
+            key,
+            [
+                ("command", command),
+                ("args", CstInputValue::Array(args.collect())),
+                ("transport", "stdio".into()),
+            ],
+        ),
         Format::LocalJson(key) => {
             let command = CstInputValue::Array(std::iter::once(command).chain(args).collect());
             in_json(text, key, [("type", "local".into()), ("command", command)])
@@ -59,10 +70,10 @@ pub(super) fn with_tilth(
 
 /// Some hosts take comments in their JSON, and a text is read by the widest
 /// rules of any: what it holds beside tilth is between its owner and the host.
-fn in_json(
+fn in_json<const N: usize>(
     text: &str,
     key: &'static str,
-    entry: [(&str, CstInputValue); 2],
+    entry: [(&str, CstInputValue); N],
 ) -> Result<String, ConfigError> {
     let root = CstRootNode::parse(text, &ParseOptions::default())?;
     let config = root.object_value_or_create();

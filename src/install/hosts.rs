@@ -4,7 +4,7 @@
 use std::path::PathBuf;
 
 use super::InstallError;
-use super::config::Format::{self, Json, LocalJson, Toml};
+use super::config::Format::{self, Json, LocalJson, StdioJson, Toml};
 use Place::{ClaudeDesktop, CodeExtension, Home, Project};
 
 pub(super) struct Host {
@@ -110,6 +110,7 @@ const HOSTS: &[Host] = &[
     host("qwen-code", Home(".qwen/settings.json"), Json("mcpServers")),
     host("crush", Home(".config/crush/crush.json"), Json("mcp")),
     host("pi", Home(".pi/agent/mcp.json"), Json("mcpServers")),
+    host("rovo", Home(".rovo/mcp.json"), StdioJson("mcpServers")),
 ];
 
 const fn host(name: &'static str, place: Place, format: Format) -> Host {
@@ -224,6 +225,7 @@ mod tests {
                 ("amp", &Json("amp.mcpServers")),
                 ("zed", &Json("context_servers")),
                 ("crush", &Json("mcp")),
+                ("rovo", &StdioJson("mcpServers")),
             ]
         );
     }

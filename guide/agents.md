@@ -28,6 +28,7 @@ tilth install trae             # .trae/mcp.json (project scope)
 tilth install qwen-code        # ~/.qwen/settings.json
 tilth install crush            # ~/.config/crush/crush.json
 tilth install pi               # ~/.pi/agent/mcp.json
+tilth install rovo             # ~/.rovo/mcp.json
 ```
 
 The settings hold the path of the program, so run the command again if you move it.
