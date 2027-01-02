@@ -2,7 +2,7 @@
 //! they take of it.
 
 use std::collections::{HashMap, HashSet};
-use std::ops::ControlFlow;
+use std::ops::{ControlFlow, Range};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -25,6 +25,21 @@ use crate::search::walk::Walk;
 use crate::source::{mentions, mentions_of};
 use crate::types::FileType;
 
+/// Where an import's binding holds.
+#[derive(Clone)]
+pub(super) enum BoundIn {
+    /// Lexical scope (file, function, or `.then(...)` callback).
+    Scope(Range<usize>),
+    /// Direct member read on a loaded module expression (`(await import("m")).load()`).
+    Inline(Range<usize>),
+}
+
+/// A binding an import gives, with where it holds.
+pub(super) struct ScopedBinding {
+    pub(super) binding: Binding,
+    pub(super) bound_in: BoundIn,
+}
+
 /// A file found to import one of the files it was searched for.
 pub(super) struct Importer {
     pub(super) path: PathBuf,
@@ -32,8 +47,8 @@ pub(super) struct Importer {
     pub(super) lines: Vec<ImportLine>,
     /// The text of those statements, which names what the file imports.
     pub(super) statements: String,
-    /// What those statements take from it.
-    pub(super) bindings: Vec<Binding>,
+    /// What those statements take from it, with the scope where each holds.
+    pub(super) bindings: Vec<ScopedBinding>,
     /// A Rust `mod name;` among them declares it.
     pub(super) declares: bool,
     /// The re-exporting file the import goes through, `None` for the target.
@@ -444,7 +459,12 @@ fn importer_from(file: &Path, wanted: &[Wanted<'_>], search: Search<'_>) -> Opti
         importer.passes_on.add(passes_on);
         importer.statements.push_str(&statement);
         importer.statements.push('\n');
-        importer.bindings.extend(bindings);
+        importer
+            .bindings
+            .extend(bindings.into_iter().map(|binding| ScopedBinding {
+                binding,
+                bound_in: import.bound_in.clone(),
+            }));
         importer.declares |= import.declares;
     }
     if importer.lines.is_empty() {
@@ -477,6 +497,8 @@ struct FileImport {
     in_test: bool,
     /// It is a Rust `mod name;`.
     declares: bool,
+    /// Where the names it binds hold.
+    bound_in: BoundIn,
 }
 
 impl FileImports {
@@ -490,11 +512,16 @@ impl FileImports {
         let exported = reexports.map(|rules| (rules.exported)(parsed.root(), content));
         let statements = Names::new(&parsed).into_imports().into_iter();
         let imports = statements.flat_map(|statement| {
-            let (is_of_file, in_test) = (statement.is_of_file(), statement.in_test);
-            statement
-                .names
-                .into_iter()
-                .map(move |reference| FileImport {
+            let (is_of_file, in_test, scope) =
+                (statement.is_of_file(), statement.in_test, statement.scope);
+            statement.names.into_iter().map(move |reference| {
+                let inline = reference.binding_scope().is_some_and(|s| s.inline);
+                let bound_in = if inline {
+                    BoundIn::Inline(scope.clone())
+                } else {
+                    BoundIn::Scope(scope.clone())
+                };
+                FileImport {
                     lines: reference.lines(),
                     names: reference.bound().map(str::to_owned).collect(),
                     taken: reference.takes(file, lang, manifests),
@@ -502,7 +529,9 @@ impl FileImports {
                     in_test,
                     declares: matches!(reference, Reference::Mod(_)),
                     passes: reference.into_passes(),
-                })
+                    bound_in,
+                }
+            })
         });
         Some(Self {
             imports: imports.collect(),

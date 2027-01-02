@@ -7,9 +7,9 @@ use std::path::{Path, PathBuf};
 
 use tree_sitter::Node;
 
-use super::bound::Names;
+use super::bound::{Names, is_in};
 use super::definers::{Definers, defined_in};
-use super::importers::Importer;
+use super::importers::{BoundIn, Importer, ScopedBinding};
 use super::names::{Exports, Meaning, Nearer, Parts, parts};
 use super::taken::things_named;
 use super::{Call, Dependent, ImportLine, Link};
@@ -117,8 +117,11 @@ impl<'a> Target<'a> {
             .iter()
             .map(|(name, site)| (name.as_str(), site))
             .collect();
-        let reading =
-            exports.and_then(|exports| exports.read(path, parsed, &named, file.bindings()));
+        let reading = exports.and_then(|exports| {
+            let bindings: Vec<Binding> =
+                file.bindings().iter().map(|s| s.binding.clone()).collect();
+            exports.read(path, parsed, &named, &bindings)
+        });
         let reading = reading.unwrap_or_default();
         let is_apart = self.is_apart_from(path, importer);
         let meanings = reading.calls.into_iter();
@@ -216,7 +219,7 @@ impl<'f> Calling<'f> {
     }
 
     /// What its imports of the target bind.
-    fn bindings(&self) -> &'f [Binding] {
+    fn bindings(&self) -> &'f [ScopedBinding] {
         self.importer
             .map_or(&[], |importer| importer.bindings.as_slice())
     }
@@ -231,7 +234,9 @@ impl<'f> Calling<'f> {
         let names = self.names();
         let module = Binding::source(receiver(callee, self.parsed.text()).unwrap_or_default());
         let first = first_name(callee, self.parsed).unwrap_or(callee);
-        !self.bindings().contains(&module) && names.binds(&module) && !names.is_own(first, false)
+        !self.bindings().iter().any(|s| s.binding == module)
+            && names.binds(&module)
+            && !names.is_own(first, false)
     }
 
     /// How the way the call `site` of `callee` is written ties it to `target`.
@@ -255,22 +260,35 @@ impl<'f> Calling<'f> {
     /// meaning of its own. Where a dot follows a value alone, as in Rust, a
     /// call is written through a module by `::`.
     fn binds(&self, callee: Node, site: &CallerMatch, top_level: &HashSet<&str>) -> bool {
-        let Some(head) = site.head.as_deref() else {
-            return false;
-        };
         let text = self.parsed.text();
         let is_scoped = text[..callee.start_byte()].trim_end().ends_with("::");
         let dot_follows_value = spec(self.parsed.lang()).call_forms.dot_follows_value;
         let can_name_module = is_scoped || !dot_follows_value;
         let mut written = parts(receiver(callee, text).unwrap_or_default());
         written.push(text[callee.byte_range()].to_string());
-        let is_bound = self.bindings().iter().any(|binding| match binding {
-            Binding::Source { name } => {
-                let module = parts(name);
-                can_name_module && !module.is_empty() && written.starts_with(&module)
+        let callee_range = callee.byte_range();
+        let is_bound = self.bindings().iter().any(|scoped| {
+            let (range, inline) = match &scoped.bound_in {
+                BoundIn::Scope(range) => (range, false),
+                BoundIn::Inline(range) => (range, true),
+            };
+            if !is_in(&callee_range, range) {
+                return false;
             }
-            Binding::Member { name, .. } => name == head,
-            Binding::Glob => site.qualifier.is_none() || top_level.contains(head),
+            if inline {
+                return true;
+            }
+            let Some(head) = site.head.as_deref() else {
+                return false;
+            };
+            match &scoped.binding {
+                Binding::Source { name } => {
+                    let module = parts(name);
+                    can_name_module && !module.is_empty() && written.starts_with(&module)
+                }
+                Binding::Member { name, .. } => name == head,
+                Binding::Glob => site.qualifier.is_none() || top_level.contains(head),
+            }
         });
         let first = first_name(callee, self.parsed).unwrap_or(callee);
         is_bound && !self.names().is_own(first, is_scoped)

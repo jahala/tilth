@@ -1,5 +1,6 @@
 //! From references to the files and packages they name.
 
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 use super::references;
@@ -66,6 +67,10 @@ pub(crate) struct Taken {
     pub(crate) files: Vec<PathBuf>,
     /// The names it binds, by what they stand for in those files.
     pub(crate) bindings: Vec<Binding>,
+    /// For each entry in `bindings`, an optional narrower byte range where it
+    /// holds (such as a `.then(...)` callback). `None` means the enclosing
+    /// statement's scope.
+    pub(crate) scopes: Vec<Option<Range<usize>>>,
     /// The names it passes on without binding them in its file.
     pub(crate) passes: Vec<Binding>,
 }
@@ -98,14 +103,19 @@ impl Reference {
     /// more than once.
     pub(crate) fn takes(&self, file_path: &Path, lang: Lang, manifests: &Manifests) -> Vec<Taken> {
         let bound = || self.import().map_or_else(Vec::new, |i| i.bindings.clone());
-        let of_file = |file: PathBuf, bindings| Taken {
-            unit: Unit::File(file.clone()),
-            files: vec![file],
-            bindings,
-            passes: match self.passes() {
-                Passes::Names(names) => names.clone(),
-                _ => Vec::new(),
-            },
+        let scope = self.binding_scope().map(|s| s.range.clone());
+        let of_file = |file: PathBuf, bindings: Vec<Binding>| {
+            let scopes = vec![scope.clone(); bindings.len()];
+            Taken {
+                unit: Unit::File(file.clone()),
+                files: vec![file],
+                bindings,
+                scopes,
+                passes: match self.passes() {
+                    Passes::Names(names) => names.clone(),
+                    _ => Vec::new(),
+                },
+            }
         };
         match self.target(file_path, lang, manifests) {
             Some(Target::Files(files)) => files
@@ -116,12 +126,17 @@ impl Reference {
                 .into_iter()
                 .map(|(file, binding)| of_file(file, vec![binding]))
                 .collect(),
-            Some(Target::Package { dir, files }) => vec![Taken {
-                unit: Unit::Package(dir),
-                files,
-                bindings: bound(),
-                passes: Vec::new(),
-            }],
+            Some(Target::Package { dir, files }) => {
+                let bindings = bound();
+                let scopes = vec![scope; bindings.len()];
+                vec![Taken {
+                    unit: Unit::Package(dir),
+                    files,
+                    bindings,
+                    scopes,
+                    passes: Vec::new(),
+                }]
+            }
             None => Vec::new(),
         }
     }

@@ -49,15 +49,32 @@ impl Statement {
     }
 
     fn new(at: Node, names: Vec<Reference>, parsed: &Parsed) -> Self {
-        let mut around = ancestors(at);
-        let declarator = around.find(|around| around.kind() == "variable_declarator");
-        let declares = declarator.and_then(|declarator| declarator.child_by_field_name("name"));
-        let scope = ancestors(at)
-            .find(|around| FUNCTION_KINDS.contains(&around.kind()) || around.kind() == "mod_item");
+        let scope_override = names.iter().find_map(Reference::binding_scope);
+        let (declares, scope) = scope_override.map_or_else(
+            || {
+                let binds_any = names
+                    .iter()
+                    .any(|r| r.import().is_some_and(|i| !i.bindings.is_empty()));
+                let declares = binds_any.then(|| {
+                    ancestors(at)
+                        .find(|around| around.kind() == "variable_declarator")
+                        .and_then(|declarator| declarator.child_by_field_name("name"))
+                        .map(|name| name.byte_range())
+                });
+                let scope = ancestors(at).find(|around| {
+                    FUNCTION_KINDS.contains(&around.kind()) || around.kind() == "mod_item"
+                });
+                (
+                    declares.flatten(),
+                    scope.map_or(WHOLE_FILE, |scope| scope.byte_range()),
+                )
+            },
+            |over| (over.declares.clone(), over.range.clone()),
+        );
         Self {
             at: at.byte_range(),
-            declares: declares.map(|name| name.byte_range()),
-            scope: scope.map_or(WHOLE_FILE, |scope| scope.byte_range()),
+            declares,
+            scope,
             names,
             in_test: spec(parsed.lang()).tests.is_test_code(at, parsed.text()),
         }

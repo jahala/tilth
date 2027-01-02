@@ -100,6 +100,7 @@ fn written_out(node: Node, src: &str) -> Option<Reference> {
         import: Import::new(node, node, path, Vec::new()),
         within: inline_modules(node, src),
         passes: Passes::Nothing,
+        binding_scope: None,
     })
 }
 
@@ -125,6 +126,7 @@ fn read(node: Node, src: &str, out: &mut Vec<Reference>) {
         } else {
             Passes::Nothing
         },
+        binding_scope: None,
     }));
 }
 
