@@ -12,6 +12,7 @@ use super::taken::is_name;
 use crate::imports::statements;
 use crate::lang::definitions::{Definition, Reader};
 use crate::lang::import_rules::{Binding, Members, Reference, ancestors, is_under};
+use crate::lang::javascript::imports::{direct_member, first_parameter, then_callback};
 use crate::lang::table::spec;
 use crate::lang::treesitter::{FUNCTION_KINDS, declares_function, is_pattern};
 use crate::parsed::Parsed;
@@ -49,11 +50,30 @@ impl Statement {
     }
 
     fn new(at: Node, names: Vec<Reference>, parsed: &Parsed) -> Self {
-        let mut around = ancestors(at);
-        let declarator = around.find(|around| around.kind() == "variable_declarator");
-        let declares = declarator.and_then(|declarator| declarator.child_by_field_name("name"));
-        let scope = ancestors(at)
-            .find(|around| FUNCTION_KINDS.contains(&around.kind()) || around.kind() == "mod_item");
+        let has_bindings = names.iter().any(|r| r.bound().next().is_some());
+        let (declares, scope) = then_callback(at, parsed.text()).map_or_else(
+            || {
+                direct_member(at).map_or_else(
+                    || {
+                        let mut around = ancestors(at);
+                        let declarator =
+                            around.find(|around| around.kind() == "variable_declarator");
+                        let declares = declarator
+                            .filter(|_| has_bindings)
+                            .and_then(|declarator| declarator.child_by_field_name("name"));
+                        let scope = ancestors(at).find(|around| {
+                            FUNCTION_KINDS.contains(&around.kind()) || around.kind() == "mod_item"
+                        });
+                        (declares, scope)
+                    },
+                    |member| (None, Some(member)),
+                )
+            },
+            |callback| {
+                let param = first_parameter(callback).filter(|_| has_bindings);
+                (param, Some(callback))
+            },
+        );
         Self {
             at: at.byte_range(),
             declares: declares.map(|name| name.byte_range()),
@@ -110,6 +130,29 @@ impl<'t> Names<'t> {
     pub(crate) fn binds(&self, binding: &Binding) -> bool {
         let mut imports = self.references().filter_map(Reference::import);
         imports.any(|import| import.bindings.contains(binding))
+    }
+
+    /// Whether `binding` is in scope at `at`: true if an import statement
+    /// binding its name encloses `at`, or if no import statement in the file
+    /// directly binds that name (e.g. a name rewritten through a re-export).
+    pub(crate) fn is_binding_in_scope(&self, at: &Range<usize>, binding: &Binding) -> bool {
+        let matches_binding = |reference: &Reference| match binding {
+            Binding::Member { name, .. } | Binding::Source { name } => {
+                reference.bound().any(|bound| bound == name)
+            }
+            Binding::Glob => reference
+                .import()
+                .is_some_and(|import| import.bindings.contains(&Binding::Glob)),
+        };
+        let mut matching = self
+            .imports
+            .iter()
+            .filter(|import| import.names.iter().any(matches_binding))
+            .peekable();
+        if matching.peek().is_none() {
+            return true;
+        }
+        matching.any(|import| is_in(at, &import.scope))
     }
 
     fn lines(&self) -> &[&'t str] {

@@ -20,7 +20,7 @@ use crate::lang::import_rules::{Binding, Import, Members, Reference, is_under};
 use crate::lang::spec::{Bases, LangSpec};
 use crate::lang::table::spec;
 use crate::lang::treesitter::{FUNCTION_KINDS, has_child};
-use crate::lines::{LineRange, line_of, lines_of};
+use crate::lines::{LineRange, lines_of};
 use crate::manifests::Manifests;
 use crate::parsed::Parsed;
 use crate::search::bloom_walk::read_with_bloom_check;
@@ -699,8 +699,6 @@ impl Defined {
 /// Where each path of names starts that `parsed` writes outside its imports,
 /// but for the variables its functions declare.
 fn words<'t>(parsed: &'t Parsed, names: &Names) -> HashMap<&'t str, Vec<Word<'t>>> {
-    let mut imports: Vec<LineRange> = names.references().map(Reference::lines).collect();
-    imports.sort_unstable();
     let text = parsed.text();
     let mut found = Vec::new();
     let mut variables = HashSet::new();
@@ -711,10 +709,7 @@ fn words<'t>(parsed: &'t Parsed, names: &Names) -> HashMap<&'t str, Vec<Word<'t>
         let mut cursor = node.walk();
         let children = node.named_children(&mut cursor);
         nodes.extend(children.map(|child| (child, Some(node), function)));
-        let line = line_of(node);
-        let import = imports.partition_point(|import| import.first() <= line);
-        let in_import = import > 0 && imports[import - 1].holds(line);
-        if in_import || !is_name(node) {
+        if names.is_of_an_import(&node.byte_range()) || !is_name(node) {
             continue;
         }
         let name = &text[node.byte_range()];

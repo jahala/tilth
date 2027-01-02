@@ -243,6 +243,7 @@ impl<'f> Calling<'f> {
         manifests: &Manifests,
     ) -> Link {
         let is_tied = self.binds(callee, site, &target.top_level)
+            || self.on_import(target.path, callee, manifests)
             || self.leads_to(target.path, callee, manifests);
         if is_tied { Link::Imports } else { Link::ByName }
     }
@@ -264,16 +265,72 @@ impl<'f> Calling<'f> {
         let can_name_module = is_scoped || !dot_follows_value;
         let mut written = parts(receiver(callee, text).unwrap_or_default());
         written.push(text[callee.byte_range()].to_string());
-        let is_bound = self.bindings().iter().any(|binding| match binding {
-            Binding::Source { name } => {
-                let module = parts(name);
-                can_name_module && !module.is_empty() && written.starts_with(&module)
-            }
-            Binding::Member { name, .. } => name == head,
-            Binding::Glob => site.qualifier.is_none() || top_level.contains(head),
-        });
         let first = first_name(callee, self.parsed).unwrap_or(callee);
+        let at = first.byte_range();
+        let is_bound = self.bindings().iter().any(|binding| {
+            let matches = match binding {
+                Binding::Source { name } => {
+                    let module = parts(name);
+                    can_name_module && !module.is_empty() && written.starts_with(&module)
+                }
+                Binding::Member { name, .. } => name == head,
+                Binding::Glob => site.qualifier.is_none() || top_level.contains(head),
+            };
+            matches && self.names().is_binding_in_scope(&at, binding)
+        });
         is_bound && !self.names().is_own(first, is_scoped)
+    }
+
+    /// Whether `callee` is a property called directly on an imported module
+    /// value, such as `(await import("./l")).load()` or `require("./l").load()`.
+    fn on_import(&self, target: &Path, callee: Node, manifests: &Manifests) -> bool {
+        let Some(member) = callee.parent().filter(|p| {
+            p.kind() == "member_expression" && p.child_by_field_name("property") == Some(callee)
+        }) else {
+            return false;
+        };
+        let Some(mut inner) = member.child_by_field_name("object") else {
+            return false;
+        };
+        while inner.kind() == "parenthesized_expression" {
+            let Some(child) = inner.named_child(0) else {
+                return false;
+            };
+            inner = child;
+        }
+        if inner.kind() == "await_expression" {
+            let Some(child) = inner.named_child(0) else {
+                return false;
+            };
+            inner = child;
+        }
+        let at = inner.byte_range();
+        let lang = self.parsed.lang();
+        let target_or_via = self
+            .importer
+            .and_then(|importer| importer.via.as_deref())
+            .unwrap_or(target);
+        let matched = self
+            .names()
+            .imports()
+            .iter()
+            .filter(|stmt| stmt.at == at)
+            .flat_map(|stmt| &stmt.names)
+            .any(|reference| {
+                reference
+                    .resolve(self.path, lang, manifests)
+                    .into_iter()
+                    .any(|file| canonical::path(&file).is_ok_and(|file| file == target_or_via))
+            });
+        if !matched {
+            return false;
+        }
+        let called = &self.parsed.text()[callee.byte_range()];
+        self.importer.is_none_or(|i| i.via.is_none())
+            || self.bindings().iter().any(|binding| match binding {
+                Binding::Member { member, .. } => member == called,
+                Binding::Source { .. } | Binding::Glob => true,
+            })
     }
 
     /// Whether the call of `callee` says by a path from a word of the
